@@ -55,6 +55,9 @@ type Config struct {
 	// TelegramAPIURL is the Bot API base (a self-hosted Bot API server or a
 	// proxy); empty means https://api.telegram.org.
 	TelegramAPIURL string
+	// NotionAPIURL is the Notion API base for library sources (tests, a
+	// proxy); empty means https://api.notion.com.
+	NotionAPIURL string
 
 	// MasterKey is the 32-byte root key: it wraps per-orbit data keys and
 	// derives the JWT signing key. Never logged.
@@ -125,6 +128,13 @@ func Load(args []string) (*Config, error) {
 	if c.TelegramAPIURL != "" {
 		if u, err := url.Parse(c.TelegramAPIURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			return nil, fmt.Errorf("invalid MERCURY_TELEGRAM_API_URL %q", c.TelegramAPIURL)
+		}
+	}
+
+	c.NotionAPIURL = strings.TrimSpace(os.Getenv("MERCURY_NOTION_API_URL"))
+	if c.NotionAPIURL != "" {
+		if u, err := url.Parse(c.NotionAPIURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return nil, fmt.Errorf("invalid MERCURY_NOTION_API_URL %q", c.NotionAPIURL)
 		}
 	}
 

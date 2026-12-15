@@ -23,6 +23,7 @@ import {
   librarySummary,
   useCatalog,
 } from "./Libraries";
+import { LibrarySources, SourceBadge, SourceFileBadge, isSourced } from "./LibrarySources";
 
 const ACCEPT = ".pdf,.docx,.pptx,.xlsx,.html,.htm,.md,.markdown,.txt,.csv";
 type Pane = "documents" | "search" | "settings";
@@ -155,6 +156,9 @@ export function LibraryPage(props: {
         id={`lib-panel-${pane}`}
       >
         {pane === "documents" && (
+          <LibrarySources orbit={orbit} library={library} docs={docs} onChanged={loadDocs} />
+        )}
+        {pane === "documents" && (
           <Documents
             orbit={orbit}
             library={library}
@@ -186,7 +190,7 @@ function upsert(list: LibraryDocument[], d: LibraryDocument) {
   const i = list.findIndex((x) => x.id === d.id);
   if (i < 0) return [d, ...list];
   const next = list.slice();
-  next[i] = d;
+  next[i] = { ...list[i], ...d }; // keeps fields only the list carries (a document's source)
   return next;
 }
 
@@ -474,10 +478,11 @@ function DocRow(props: {
   return (
     <div className="doc-item" data-off={!doc.enabled || undefined}>
       <div className="doc-row">
-        <FileBadge name={doc.name} />
+        {isSourced(doc) ? <SourceFileBadge doc={doc} /> : <FileBadge name={doc.name} />}
         <div className="doc-main">
           <span className="doc-name">{doc.name}</span>
           <span className="doc-meta">{meta.join(", ")}</span>
+          <SourceBadge doc={doc} />
           {doc.status === "error" && (
             <span className="doc-error">{codeText(t, code, detail)}</span>
           )}

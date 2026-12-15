@@ -106,6 +106,9 @@ func run(args []string) error {
 		},
 	})
 	studioSvc.SetRetriever(libraryRetriever(librarySvc))
+	// Website and Notion sources: every request goes through the egress client.
+	librarySvc.EnableSources(library.SourceOptions{Keys: keys, NotionURL: cfg.NotionAPIURL,
+		Client: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots})})
 	flowTools := &flowRunner{} // flows are set up below; they call connectors too
 	connectorSvc := connector.New(db, keys, ids,
 		egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
@@ -156,8 +159,9 @@ func run(args []string) error {
 		if err := sched.Add("maintenance.cleanup", "@every 1h", "maintenance.cleanup", nil); err != nil {
 			return err
 		}
-		wg.Add(4)
+		wg.Add(5)
 		go func() { defer wg.Done(); queue.Run(ctx, cfg.Workers) }()
+		go func() { defer wg.Done(); librarySvc.RunSources(ctx) }()
 		go func() { defer wg.Done(); sched.Run(ctx) }()
 		go func() { defer wg.Done(); triggerSvc.Run(ctx) }()
 		go func() { defer wg.Done(); flowSvc.RunWaits(ctx) }()
