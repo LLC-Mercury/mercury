@@ -43,7 +43,7 @@ func (d *docExtractNode) check(c *checker, n *cnode, cg *compiled) {
 	checkRefs(c, n, cg, "source", d.Source)
 	checkRefs(c, n, cg, "filename", d.Filename)
 	if d.MaxChars < 0 || d.MaxChars > maxDocChars {
-		c.err("bad_range", n.ID, "max_chars", fmt.Sprintf("from 1 to %d characters", maxDocChars))
+		c.err("bad_range", n.ID, "max_chars", fmt.Sprintf("from 0 (the default, %d) to %d characters", defaultDocChars, maxDocChars))
 	}
 }
 
