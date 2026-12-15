@@ -76,8 +76,10 @@
 | `stream` | bool | `true` по умолчанию |
 
 Итог (ответ без потока и событие `done`):
-`{run_id, conversation_id?, status: "succeeded"|"failed"|"stopped", outputs, answer?, error?, error_code?, error_node?, usage, cost?, steps, elapsed_ms}`.
+`{run_id, conversation_id?, status: "succeeded"|"failed"|"stopped"|"waiting", outputs, answer?, error?, error_code?, error_node?, waits?, usage, cost?, steps, elapsed_ms}`.
 Обратите внимание: неудачный прогон — это **`200`** со `status: "failed"`, а не HTTP-ошибка.
+
+`status: "waiting"` — прогон дошёл до шага «Ждать человека» и стоит на паузе: он не закончен и не провален. В `waits` — кого и где ждут: `[{id, node_id, title, link, expires_at}]`, `link` — форма, которую заполняет человек. Когда человек ответит, прогон продолжится на сервере сам. В TypeScript это тип `RunStatus` и поле `waits?: RunWait[]`, в Python — те же ключи словаря.
 
 События потока:
 
@@ -204,7 +206,8 @@ mercuryctl version
 - `-user` по умолчанию `cli`.
 - **Ctrl+C** останавливает работу на сервере: у процесса — запросом `stop` (и дочитывает итог `stopped`),
   у ассистента — закрытием соединения (частичный ответ сохраняется).
-- Коды выхода: `0` — успех; `1` — ошибка API, неудачный или остановленный прогон; `2` — ошибка в аргументах.
+- Если прогон ждёт человека, `run` пишет в stderr `run is waiting for a person: <ссылка>` (по строке на каждую ожидающую форму) и выходит с кодом `0`.
+- Коды выхода: `0` — успех или прогон ждёт человека; `1` — ошибка API, неудачный или остановленный прогон; `2` — ошибка в аргументах.
 
 ## Тесты (для CI)
 

@@ -257,7 +257,8 @@ class FlowStream(EventStream):
         self._flows.stop(self.run_id)
 
     def final(self) -> Dict[str, Any]:
-        """Reads the rest and returns the run's result."""
+        """Reads the rest and returns the run's result (see ``Flows.run`` for
+        ``status`` values, including "waiting" with ``waits``)."""
         result: Optional[Dict[str, Any]] = None
         failure: Optional[Event] = None
         for ev in self:
@@ -397,7 +398,13 @@ class Flows:
         query: Optional[str] = None,
         conversation_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Runs the live version and waits for the result."""
+        """Runs the live version and waits for the result.
+
+        ``status`` is "succeeded", "failed", "stopped" or "waiting". A
+        "waiting" run paused at a «wait for a person» step and is not
+        finished: ``waits`` lists ``{"id", "node_id", "title", "link",
+        "expires_at"}``, where ``link`` is the form the person answers in.
+        """
         return self._c._json("POST", _SERVICE + "/flows/run", body=self._body(inputs, user, query, conversation_id, False))
 
     def stream(

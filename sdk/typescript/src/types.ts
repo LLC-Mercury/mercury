@@ -121,13 +121,32 @@ export interface NodeEvent {
   seq: number;
 }
 
-/** A finished flow run (blocking answer or the `done` event). */
+/**
+ * How a run ended. "waiting" means it paused at a «wait for a person» step:
+ * it is not finished, `waits` tells who is asked and where.
+ */
+export type RunStatus = "succeeded" | "failed" | "stopped" | "waiting";
+
+/** A «wait for a person» step a paused run is waiting on. */
+export interface RunWait {
+  id: string;
+  node_id: string;
+  title: string;
+  /** The form the person answers in. */
+  link: string;
+  /** RFC 3339; the step gives up after this. */
+  expires_at?: string;
+}
+
+/** A finished or paused flow run (blocking answer or the `done` event). */
 export interface RunResult {
   run_id: string;
   /** Set for chat flows. */
   conversation_id?: string;
-  /** "succeeded", "failed" or "stopped". */
-  status: string;
+  /** "succeeded", "failed", "stopped" or "waiting" (paused for a person; see `waits`). */
+  status: RunStatus | (string & {});
+  /** Set when status is "waiting": the steps that wait for a person. */
+  waits?: RunWait[];
   outputs: Record<string, unknown>;
   /** Text of the Answer steps (chat flows). */
   answer?: string;

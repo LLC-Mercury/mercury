@@ -50,7 +50,7 @@ Configuration:
   -key  API key          (or MERCURY_KEY)
 
 Ctrl+C stops the answer or the run on the server.
-Exit codes: 0 ok, 1 API error or failed run, 2 usage error.
+Exit codes: 0 ok (or the run waits for a person), 1 API error or failed run, 2 usage error.
 `
 
 func main() {
@@ -440,6 +440,11 @@ type runResult struct {
 	Error          string         `json:"error"`
 	ErrorCode      string         `json:"error_code"`
 	ErrorNode      string         `json:"error_node"`
+	// Waits is set when the run paused at a «wait for a person» step.
+	Waits []struct {
+		Title string `json:"title"`
+		Link  string `json:"link"`
+	} `json:"waits"`
 }
 
 // stopGrace is how long Ctrl+C waits for the server's final event after
@@ -573,6 +578,16 @@ func runFlow(ctx context.Context, c *client, o *options, inputs map[string]any, 
 	}
 	if result.ConversationID != "" {
 		fmt.Fprintf(stderr, "conversation: %s\n", result.ConversationID)
+	}
+	if result.Status == "waiting" {
+		// Not a failure: the run goes on once someone answers the form.
+		for _, w := range result.Waits {
+			fmt.Fprintf(stderr, "run is waiting for a person: %s\n", w.Link)
+		}
+		if len(result.Waits) == 0 {
+			fmt.Fprintln(stderr, "run is waiting for a person")
+		}
+		return exitOK
 	}
 	if result.Status != "succeeded" {
 		msg := "run " + result.Status

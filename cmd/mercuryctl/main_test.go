@@ -203,6 +203,10 @@ func (f *fakeServer) handler(t *testing.T) http.HandlerFunc {
 				send("done", `{"run_id":"r1","status":"stopped","outputs":{}}`)
 				return
 			}
+			if in, _ := body["inputs"].(map[string]any); in["approve"] != nil {
+				send("done", `{"run_id":"r1","status":"waiting","outputs":{},"waits":[{"id":"w1","node_id":"ask","title":"Approve","link":"https://m.example/w/w1","expires_at":"2026-12-17T10:00:00Z"}]}`)
+				return
+			}
 			send("done", `{"run_id":"r1","status":"succeeded","outputs":{"result":"hi","n":2}}`)
 		case "/api/v1/service/flows/runs/r1/stop":
 			close(f.stopped)
@@ -261,6 +265,15 @@ func TestRunCommand(t *testing.T) {
 	var res map[string]any
 	if code != exitOK || json.Unmarshal(out.Bytes(), &res) != nil || res["status"] != "succeeded" {
 		t.Fatalf("json: %d %q", code, out.String())
+	}
+}
+
+func TestRunWaitingIsExitZero(t *testing.T) {
+	_, srv := newFake(t)
+	var out, errb bytes.Buffer
+	code := run(context.Background(), []string{"run", "-url", srv.URL, "-key", "mf-good", "-i", "approve=1"}, env(nil), &out, &errb)
+	if code != exitOK || !strings.Contains(errb.String(), "run is waiting for a person: https://m.example/w/w1") {
+		t.Fatalf("code %d out %q err %q", code, out.String(), errb.String())
 	}
 }
 
