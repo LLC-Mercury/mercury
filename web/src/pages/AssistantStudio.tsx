@@ -6,7 +6,6 @@ import {
   consoleChat,
   type Assistant,
   type AssistantConfig,
-  type Model,
   type Orbit,
   type Provider,
 } from "../api";
@@ -14,6 +13,8 @@ import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { Access } from "./Access";
 import { Chat } from "./Chat";
+import { Compare } from "./Compare";
+import { ModelPicker } from "./ModelPicker";
 
 type Draft = { name: string; config: AssistantConfig };
 type SaveState =
@@ -43,6 +44,7 @@ export function AssistantStudio(props: {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pane, setPane] = useState<"setup" | "access">("setup");
   const [publishing, setPublishing] = useState(false);
+  const [mode, setMode] = useState<"preview" | "compare">("preview");
   const canEdit = orbit.role !== "viewer";
 
   const dirty = useRef(false);
@@ -209,7 +211,9 @@ export function AssistantStudio(props: {
         </div>
       </header>
 
-      <div className="studio-body">
+      <div
+        className={`studio-body ${mode === "compare" ? "is-comparing" : ""}`}
+      >
         <section className="studio-config" aria-label={t.instructions}>
           <div className="tabs studio-tabs" role="tablist">
             {tabs.map(([id, label]) => (
@@ -250,6 +254,19 @@ export function AssistantStudio(props: {
                     setConfig({ credential_id, model })
                   }
                 />
+                <div className="fallback-block">
+                  <span className="field-label">{t.fallbackModel}</span>
+                  <span className="field-hint">{t.fallbackHint}</span>
+                  <ModelPicker
+                    orbitId={orbit.id}
+                    providers={providers}
+                    credentialId={c.fallback_credential_id ?? ""}
+                    model={c.fallback_model ?? ""}
+                    onChange={(fallback_credential_id, fallback_model) =>
+                      setConfig({ fallback_credential_id, fallback_model })
+                    }
+                  />
+                </div>
 
                 <label className="field">
                   <span className="field-label">{t.instructions}</span>
@@ -390,90 +407,61 @@ export function AssistantStudio(props: {
           )}
         </section>
 
-        <section className="studio-chat" aria-label={t.preview}>
-          <Chat
-            backend={consoleChat(orbit.id, assistant.id)}
-            scope={assistant.id}
-            title={t.preview}
-            details
-            greeting={c.greeting}
-            variables={variablesOf(c.prompt)}
-            ready={ready}
-            beforeSend={flush}
-          />
+        <section
+          className="studio-chat"
+          aria-label={mode === "compare" ? t.modeCompare : t.preview}
+        >
+          <div className="mode-switch" role="tablist">
+            {(
+              [
+                ["preview", t.modePreview],
+                ["compare", t.modeCompare],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={mode === id}
+                onClick={() => flush().then(() => setMode(id))}
+              >
+                {mode === id && (
+                  <m.span
+                    className="mode-pill"
+                    layoutId="studio-mode"
+                    transition={{ type: "spring", stiffness: 500, damping: 40 }}
+                  />
+                )}
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+          {mode === "compare" ? (
+            <Compare
+              orbitId={orbit.id}
+              assistantId={assistant.id}
+              providers={providers}
+              current={{ credentialId: c.credential_id, model: c.model }}
+              variables={variablesOf(c.prompt)}
+              canEdit={canEdit}
+              beforeSend={flush}
+              onUseModel={(credential_id, model) =>
+                setConfig({ credential_id, model })
+              }
+            />
+          ) : (
+            <Chat
+              backend={consoleChat(orbit.id, assistant.id)}
+              scope={assistant.id}
+              title={t.preview}
+              details
+              greeting={c.greeting}
+              variables={variablesOf(c.prompt)}
+              ready={ready}
+              beforeSend={flush}
+            />
+          )}
         </section>
       </div>
     </main>
-  );
-}
-
-function ModelPicker(props: {
-  orbitId: string;
-  providers: Provider[];
-  credentialId: string;
-  model: string;
-  onChange: (credentialId: string, model: string) => void;
-}) {
-  const { orbitId, providers, credentialId, model, onChange } = props;
-  const { t } = useI18n();
-  const [models, setModels] = useState<Model[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setModels(null);
-    setError(null);
-    if (!credentialId) return;
-    let live = true;
-    api.models(orbitId, credentialId).then(
-      (list) => live && setModels(list),
-      (e) => live && setError(errorText(t, e)),
-    );
-    return () => {
-      live = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orbitId, credentialId]);
-
-  const options = models ? [...models] : [];
-  if (model && !options.some((m) => m.id === model))
-    options.unshift({ id: model });
-
-  return (
-    <div className="field-pair">
-      <label className="field">
-        <span className="field-label">{t.provider}</span>
-        <select
-          value={credentialId}
-          onChange={(e) => onChange(e.target.value, "")}
-        >
-          <option value="">{t.chooseProvider}</option>
-          {providers.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="field">
-        <span className="field-label">{t.model}</span>
-        <select
-          value={model}
-          disabled={!credentialId || (!models && !error)}
-          onChange={(e) => onChange(credentialId, e.target.value)}
-        >
-          <option value="">
-            {credentialId && !models && !error
-              ? t.loadingModels
-              : t.chooseModel}
-          </option>
-          {options.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id}
-            </option>
-          ))}
-        </select>
-        {error && <span className="field-hint form-error">{error}</span>}
-      </label>
-    </div>
   );
 }

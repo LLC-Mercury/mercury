@@ -2,7 +2,9 @@ package studio
 
 import (
 	"context"
+	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,12 +15,26 @@ import (
 
 // Credential is a connected provider as members see it: never the key itself.
 type Credential struct {
-	ID        string    `json:"id"`
-	Kind      llm.Kind  `json:"kind"`
-	Name      string    `json:"name"`
-	BaseURL   string    `json:"base_url,omitempty"`
-	KeyHint   string    `json:"key_hint,omitempty"`
+	ID      string   `json:"id"`
+	Kind    llm.Kind `json:"kind"`
+	Name    string   `json:"name"`
+	BaseURL string   `json:"base_url,omitempty"`
+	KeyHint string   `json:"key_hint,omitempty"`
+	// Options are the provider's extra settings, such as the Yandex Cloud folder.
+	Options map[string]string `json:"options,omitempty"`
+	// Local is true when the provider runs on this machine or in the local
+	// network, so prompts sent to it never leave it.
+	Local     bool      `json:"local"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+func (c *Credential) fill(optionsJSON string) {
+	_ = json.Unmarshal([]byte(optionsJSON), &c.Options)
+	base := c.BaseURL
+	if info, ok := llm.Info(c.Kind); ok && base == "" {
+		base = info.DefaultBaseURL
+	}
+	c.Local = llm.IsLocal(base)
 }
 
 // CredentialInput is what someone types to connect a provider.
@@ -27,6 +43,30 @@ type CredentialInput struct {
 	Name    string
 	BaseURL string
 	APIKey  string
+	Options map[string]string
+}
+
+// cleanOptions keeps the settings the provider declares, with defaults filled in.
+func cleanOptions(info llm.ProviderInfo, in map[string]string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, o := range info.Options {
+		v := strings.TrimSpace(in[o.Key])
+		if v == "" {
+			v = o.Default
+		}
+		switch {
+		case v == "" && o.Required:
+			return nil, validation(o.Key, "required", "required")
+		case v == "":
+			continue
+		case len(v) > 200:
+			return nil, validation(o.Key, "too_long", "too long")
+		case len(o.Choices) > 0 && !slices.Contains(o.Choices, v):
+			return nil, validation(o.Key, "invalid", "not one of the allowed values")
+		}
+		out[o.Key] = v
+	}
+	return out, nil
 }
 
 const modelsTTL = 10 * time.Minute
@@ -36,7 +76,7 @@ func (s *Service) ListCredentials(ctx context.Context, orbitID, actor string) ([
 	if _, err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT id, kind, name, base_url, key_hint, created_at
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, kind, name, base_url, key_hint, options_json, created_at
 		FROM provider_credentials WHERE orbit_id = ? ORDER BY created_at`, orbitID)
 	if err != nil {
 		return nil, err
@@ -46,10 +86,12 @@ func (s *Service) ListCredentials(ctx context.Context, orbitID, actor string) ([
 	for rows.Next() {
 		var c Credential
 		var created int64
-		if err := rows.Scan(&c.ID, &c.Kind, &c.Name, &c.BaseURL, &c.KeyHint, &created); err != nil {
+		var opts string
+		if err := rows.Scan(&c.ID, &c.Kind, &c.Name, &c.BaseURL, &c.KeyHint, &opts, &created); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = time.UnixMilli(created)
+		c.fill(opts)
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -67,6 +109,10 @@ func (s *Service) AddCredential(ctx context.Context, orbitID, actor string, in C
 	}
 	if strings.TrimSpace(in.Name) == "" {
 		in.Name = info.Name
+		// A self-hosted server is better known by its address than by "OpenAI-compatible".
+		if u, err := url.Parse(strings.TrimSpace(in.BaseURL)); err == nil && info.NeedsBaseURL && u.Host != "" {
+			in.Name = u.Host
+		}
 	}
 	name, err := cleanText("name", in.Name, 1, 80)
 	if err != nil {
@@ -89,8 +135,23 @@ func (s *Service) AddCredential(ctx context.Context, orbitID, actor string, in C
 	if len(key) > 4096 {
 		return nil, nil, validation("api_key", "too_long", "too long")
 	}
+	opts, err := cleanOptions(info, in.Options)
+	if err != nil {
+		return nil, nil, err
+	}
+	c := &Credential{ID: newID(), Kind: in.Kind, Name: name, BaseURL: base, Options: opts, CreatedAt: s.now()}
+	optsJSON, _ := json.Marshal(opts)
+	c.fill(string(optsJSON))
+	if !c.Local {
+		// Checking the key would already send it to the cloud.
+		if local, err := s.localOnly(ctx, orbitID); err != nil {
+			return nil, nil, err
+		} else if local {
+			return nil, nil, ErrLocalOnly
+		}
+	}
 
-	p, err := llm.New(llm.Config{Kind: in.Kind, APIKey: key, BaseURL: base}, s.client)
+	p, err := llm.New(llm.Config{Kind: in.Kind, APIKey: key, BaseURL: base, Options: opts}, s.client)
 	if err != nil {
 		return nil, nil, validation("base_url", "invalid", err.Error())
 	}
@@ -105,7 +166,6 @@ func (s *Service) AddCredential(ctx context.Context, orbitID, actor string, in C
 	if err != nil {
 		return nil, nil, err
 	}
-	c := &Credential{ID: newID(), Kind: in.Kind, Name: name, BaseURL: base, CreatedAt: s.now()}
 	var enc []byte
 	if key != "" {
 		if enc, err = s.keys.Encrypt(dek, []byte(key), credentialAD(c.ID)); err != nil {
@@ -115,8 +175,8 @@ func (s *Service) AddCredential(ctx context.Context, orbitID, actor string, in C
 			c.KeyHint = key[len(key)-4:]
 		}
 	}
-	_, err = s.db.W.ExecContext(ctx, `INSERT INTO provider_credentials(id, orbit_id, kind, name, base_url, enc_key, key_hint, created_by, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, orbitID, c.Kind, c.Name, c.BaseURL, enc, c.KeyHint, actor, c.CreatedAt.UnixMilli())
+	_, err = s.db.W.ExecContext(ctx, `INSERT INTO provider_credentials(id, orbit_id, kind, name, base_url, enc_key, key_hint, options_json, created_by, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, orbitID, c.Kind, c.Name, c.BaseURL, enc, c.KeyHint, string(optsJSON), actor, c.CreatedAt.UnixMilli())
 	if err != nil {
 		if store.IsUniqueViolation(err) {
 			return nil, nil, validation("name", "taken", "a provider with this name already exists")
@@ -182,21 +242,31 @@ type storedCredential struct {
 func (s *Service) credential(ctx context.Context, orbitID, credID string) (*storedCredential, error) {
 	var c storedCredential
 	var created int64
-	err := s.db.R.QueryRowContext(ctx, `SELECT id, kind, name, base_url, key_hint, enc_key, created_at
+	var opts string
+	err := s.db.R.QueryRowContext(ctx, `SELECT id, kind, name, base_url, key_hint, enc_key, options_json, created_at
 		FROM provider_credentials WHERE id = ? AND orbit_id = ?`, credID, orbitID).
-		Scan(&c.ID, &c.Kind, &c.Name, &c.BaseURL, &c.KeyHint, &c.encKey, &created)
+		Scan(&c.ID, &c.Kind, &c.Name, &c.BaseURL, &c.KeyHint, &c.encKey, &opts, &created)
 	if err != nil {
 		return nil, notFound(err)
 	}
 	c.CreatedAt = time.UnixMilli(created)
+	c.fill(opts)
 	return &c, nil
 }
 
-// provider decrypts a credential and builds a client for it.
+// provider decrypts a credential and builds a client for it. In a local-only
+// orbit, cloud providers are refused before anything is sent.
 func (s *Service) provider(ctx context.Context, orbitID, credID string) (llm.Provider, error) {
 	c, err := s.credential(ctx, orbitID, credID)
 	if err != nil {
 		return nil, err
+	}
+	if !c.Local {
+		if local, err := s.localOnly(ctx, orbitID); err != nil {
+			return nil, err
+		} else if local {
+			return nil, ErrLocalOnly
+		}
 	}
 	var key string
 	if len(c.encKey) > 0 {
@@ -210,7 +280,7 @@ func (s *Service) provider(ctx context.Context, orbitID, credID string) (llm.Pro
 		}
 		key = string(plain)
 	}
-	return llm.New(llm.Config{Kind: c.Kind, APIKey: key, BaseURL: c.BaseURL}, s.client)
+	return llm.New(llm.Config{Kind: c.Kind, APIKey: key, BaseURL: c.BaseURL, Options: c.Options}, s.client)
 }
 
 // credentialAD binds a ciphertext to its row, so it cannot be swapped into another.

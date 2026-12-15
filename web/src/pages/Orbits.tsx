@@ -1,6 +1,15 @@
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api, streamOrbit, type Account, type Assistant, type Invite, type Member, type Orbit, type Provider } from "../api";
+import {
+  api,
+  streamOrbit,
+  type Account,
+  type Assistant,
+  type Invite,
+  type Member,
+  type Orbit,
+  type Provider,
+} from "../api";
 import { AssistantStudio } from "./AssistantStudio";
 import { Assistants } from "./Assistants";
 import { Providers } from "./Providers";
@@ -10,20 +19,31 @@ import { OrbitGlyph } from "../components/OrbitGlyph";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 
-export function Orbits({ account, focus }: { account: Account; focus?: string }) {
+export function Orbits({
+  account,
+  focus,
+}: {
+  account: Account;
+  focus?: string;
+}) {
   const { t, lang } = useI18n();
   const [orbits, setOrbits] = useState<Orbit[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [studio, setStudio] = useState<{ assistantId: string; providers: Provider[] } | null>(null);
+  const [studio, setStudio] = useState<{
+    assistantId: string;
+    providers: Provider[];
+  } | null>(null);
 
   const reload = () =>
     api
       .orbits()
       .then((list) => {
         setOrbits(list);
-        setSelected((s) => (s && list.some((o) => o.id === s) ? s : (list[0]?.id ?? null)));
+        setSelected((s) =>
+          s && list.some((o) => o.id === s) ? s : (list[0]?.id ?? null),
+        );
       })
       .catch((e) => setError(errorText(t, e)));
 
@@ -34,11 +54,20 @@ export function Orbits({ account, focus }: { account: Account; focus?: string })
   }, []);
 
   const current = orbits?.find((o) => o.id === selected) ?? null;
-  const dateFmt = new Intl.DateTimeFormat(lang, { day: "numeric", month: "long", year: "numeric" });
+  const dateFmt = new Intl.DateTimeFormat(lang, {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
 
   if (studio && current) {
     return (
-      <AssistantStudio orbit={current} assistantId={studio.assistantId} providers={studio.providers} onClose={() => setStudio(null)} />
+      <AssistantStudio
+        orbit={current}
+        assistantId={studio.assistantId}
+        providers={studio.providers}
+        onClose={() => setStudio(null)}
+      />
     );
   }
 
@@ -112,7 +141,9 @@ export function Orbits({ account, focus }: { account: Account; focus?: string })
                   reload();
                 }}
                 onRoleChanged={reload}
-                onOpenAssistant={(assistantId, providers) => setStudio({ assistantId, providers })}
+                onOpenAssistant={(assistantId, providers) =>
+                  setStudio({ assistantId, providers })
+                }
               />
             </m.div>
           )}
@@ -122,7 +153,13 @@ export function Orbits({ account, focus }: { account: Account; focus?: string })
   );
 }
 
-function CreateOrbit({ onCreated, onCancel }: { onCreated: (o: Orbit) => void; onCancel: () => void }) {
+function CreateOrbit({
+  onCreated,
+  onCancel,
+}: {
+  onCreated: (o: Orbit) => void;
+  onCancel: () => void;
+}) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -134,7 +171,11 @@ function CreateOrbit({ onCreated, onCancel }: { onCreated: (o: Orbit) => void; o
     setBusy(true);
     setError(null);
     try {
-      onCreated(await api.createOrbit(String(new FormData(e.currentTarget).get("name") ?? "")));
+      onCreated(
+        await api.createOrbit(
+          String(new FormData(e.currentTarget).get("name") ?? ""),
+        ),
+      );
     } catch (err) {
       setError(errorText(t, err));
       setBusy(false);
@@ -142,10 +183,21 @@ function CreateOrbit({ onCreated, onCancel }: { onCreated: (o: Orbit) => void; o
   }
 
   return (
-    <m.form className="create-orbit" onSubmit={submit} initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }}>
+    <m.form
+      className="create-orbit"
+      onSubmit={submit}
+      initial={{ opacity: 0, y: -4 }}
+      animate={{ opacity: 1, y: 0 }}
+    >
       <label className="field" htmlFor="orbit-name">
         <span className="field-label">{t.orbitName}</span>
-        <input id="orbit-name" name="name" ref={input} maxLength={100} required />
+        <input
+          id="orbit-name"
+          name="name"
+          ref={input}
+          maxLength={100}
+          required
+        />
       </label>
       {error && (
         <p className="form-error" role="alert">
@@ -174,23 +226,41 @@ function OrbitDetail(props: {
   onRoleChanged: () => void;
   onOpenAssistant: (id: string, providers: Provider[]) => void;
 }) {
-  const { orbit, account, created, onLeft, onRoleChanged, onOpenAssistant } = props;
+  const { orbit, account, created, onLeft, onRoleChanged, onOpenAssistant } =
+    props;
   const { t } = useI18n();
   const [tab, setTab] = useState<Tab>("assistants");
   const [members, setMembers] = useState<Member[]>([]);
   const [invites, setInvites] = useState<Invite[]>([]);
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [providersLoaded, setProvidersLoaded] = useState(false);
   const [assistants, setAssistants] = useState<Assistant[]>([]);
   const [live, setLive] = useState(false);
   const canSeeInvites = orbit.role === "owner" || orbit.role === "admin";
 
   const loadMembers = () => {
-    api.members(orbit.id).then(setMembers).catch(() => setMembers([]));
-    if (canSeeInvites) api.invites(orbit.id).then(setInvites).catch(() => setInvites([]));
+    api
+      .members(orbit.id)
+      .then(setMembers)
+      .catch(() => setMembers([]));
+    if (canSeeInvites)
+      api
+        .invites(orbit.id)
+        .then(setInvites)
+        .catch(() => setInvites([]));
     else setInvites([]);
   };
-  const loadProviders = () => api.providers(orbit.id).then(setProviders).catch(() => setProviders([]));
-  const loadAssistants = () => api.assistants(orbit.id).then(setAssistants).catch(() => setAssistants([]));
+  const loadProviders = () =>
+    api
+      .providers(orbit.id)
+      .then(setProviders)
+      .catch(() => setProviders([]))
+      .finally(() => setProvidersLoaded(true));
+  const loadAssistants = () =>
+    api
+      .assistants(orbit.id)
+      .then(setAssistants)
+      .catch(() => setAssistants([]));
 
   useEffect(() => {
     loadMembers();
@@ -202,7 +272,12 @@ function OrbitDetail(props: {
         const about = (data as { account_id?: string } | null)?.account_id;
         if (about === account.id && type === "member.removed") return onLeft();
         if (about === account.id && type === "member.updated") onRoleChanged();
-        if (type === "reset" || type.startsWith("member.") || type.startsWith("invite.")) loadMembers();
+        if (
+          type === "reset" ||
+          type.startsWith("member.") ||
+          type.startsWith("invite.")
+        )
+          loadMembers();
         if (type === "reset" || type.startsWith("provider.")) loadProviders();
         if (type === "reset" || type.startsWith("assistant.")) loadAssistants();
       },
@@ -229,7 +304,10 @@ function OrbitDetail(props: {
             {t.created} {created}, {t.role[orbit.role].toLowerCase()}
           </p>
         </div>
-        <span className={`live ${live ? "is-live" : ""}`} title={live ? t.live : t.offline}>
+        <span
+          className={`live ${live ? "is-live" : ""}`}
+          title={live ? t.live : t.offline}
+        >
           <span className="live-dot" aria-hidden="true" />
           <span className="sr-only">{live ? t.live : t.offline}</span>
         </span>
@@ -237,28 +315,61 @@ function OrbitDetail(props: {
 
       <div className="tabs" role="tablist">
         {tabs.map(([id, label, n]) => (
-          <button key={id} role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls={`panel-${id}`} onClick={() => setTab(id)}>
+          <button
+            key={id}
+            role="tab"
+            id={`tab-${id}`}
+            aria-selected={tab === id}
+            aria-controls={`panel-${id}`}
+            onClick={() => setTab(id)}
+          >
             {label}
             {n > 0 && <span className="tab-count">{n}</span>}
-            {tab === id && <m.span className="tab-rule" layoutId="tab-rule" transition={{ type: "spring", stiffness: 500, damping: 40 }} />}
+            {tab === id && (
+              <m.span
+                className="tab-rule"
+                layoutId="tab-rule"
+                transition={{ type: "spring", stiffness: 500, damping: 40 }}
+              />
+            )}
           </button>
         ))}
       </div>
 
-      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="tab-panel">
+      <div
+        role="tabpanel"
+        id={`panel-${tab}`}
+        aria-labelledby={`tab-${tab}`}
+        className="tab-panel"
+      >
         {tab === "assistants" && (
           <Assistants
             orbit={orbit}
             assistants={assistants}
             providers={providers}
+            loaded={providersLoaded}
             onOpen={(id) => onOpenAssistant(id, providers)}
             onGoProviders={() => setTab("providers")}
+            onProvidersChanged={loadProviders}
           />
         )}
-        {tab === "providers" && <Providers orbit={orbit} providers={providers} onChanged={loadProviders} />}
+        {tab === "providers" && (
+          <Providers
+            orbit={orbit}
+            providers={providers}
+            onChanged={loadProviders}
+          />
+        )}
         {tab === "spend" && <Spend orbit={orbit} />}
         {tab === "members" && (
-          <Members orbit={orbit} account={account} members={members} invites={invites} onChanged={loadMembers} onLeft={onLeft} />
+          <Members
+            orbit={orbit}
+            account={account}
+            members={members}
+            invites={invites}
+            onChanged={loadMembers}
+            onLeft={onLeft}
+          />
         )}
       </div>
     </>

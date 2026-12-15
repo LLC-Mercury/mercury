@@ -76,7 +76,14 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	studioSvc := studio.New(db, keys, ids, egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress}), nil)
+	roots, err := egress.ExtraRoots(cfg.ExtraCAFile)
+	if err != nil {
+		return err
+	}
+	if roots != nil {
+		log.Info("extra root certificates loaded for providers", "file", cfg.ExtraCAFile)
+	}
+	studioSvc := studio.New(db, keys, ids, egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}), nil)
 	bus := events.NewBus(1024)
 	reg := metrics.New()
 	queue := jobs.NewQueue(db, log)

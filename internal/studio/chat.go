@@ -54,6 +54,9 @@ type ChatResult struct {
 	Usage          llm.Usage `json:"usage"`
 	Cost           *float64  `json:"cost"`
 	LatencyMS      int64     `json:"latency_ms"`
+	// Model is the model that answered; Fallback is set when it was the fallback one.
+	Model    string `json:"model,omitempty"`
+	Fallback bool   `json:"fallback,omitempty"`
 }
 
 // owner says whose conversations these are: a console account, or an end user
@@ -195,6 +198,22 @@ func (s *Service) deleteConversation(ctx context.Context, assistantID string, o 
 // estimateTokens is a cheap upper-ish bound that works for Latin and Cyrillic text.
 func estimateTokens(s string) int { return utf8.RuneCountInString(s)/3 + 4 }
 
+// fillUsage estimates token counts the provider did not report: some providers
+// never send them in a stream, and a stopped answer ends before they arrive.
+// The provider still bills for it, so spend and limits must count it.
+func fillUsage(u llm.Usage, answer, system, query string, hist []llm.Message) llm.Usage {
+	if u.OutputTokens == 0 && answer != "" {
+		u.OutputTokens = estimateTokens(answer)
+	}
+	if u.InputTokens == 0 && u.OutputTokens > 0 {
+		u.InputTokens = estimateTokens(system) + estimateTokens(query)
+		for _, m := range hist {
+			u.InputTokens += estimateTokens(m.Content)
+		}
+	}
+	return u
+}
+
 // history returns earlier turns that fit in budget tokens, oldest first.
 func (s *Service) history(ctx context.Context, convID string, budget int) ([]llm.Message, error) {
 	if budget <= 0 {
@@ -309,6 +328,7 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 		}
 	}
 	res := &ChatResult{ConversationID: conv.ID, MessageID: newID()}
+	var credID string
 	if err := onStart(res.ConversationID, res.MessageID); err != nil {
 		return nil, err
 	}
@@ -317,18 +337,31 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	defer s.Active.Add(-1)
 	started := s.now()
 	var answer strings.Builder
-	usage, genErr := p.Stream(ctx, llm.Request{
-		Model:    rt.config.Model,
+	req := llm.Request{
 		System:   render(rt.config.Prompt, conv.Inputs),
 		Messages: append(hist, llm.Message{Role: "user", Content: query}),
 		Params:   rt.config.Params,
-	}, func(delta string) error {
-		answer.WriteString(delta)
-		return onDelta(delta)
-	})
-	res.Usage = usage
+	}
+	stream := func(p llm.Provider, model string) (llm.Usage, error) {
+		req.Model = model
+		return p.Stream(ctx, req, func(delta string) error {
+			answer.WriteString(delta)
+			return onDelta(delta)
+		})
+	}
+	credID, res.Model = rt.config.CredentialID, rt.config.Model
+	usage, genErr := stream(p, res.Model)
+	// The main model failed before saying anything: let the fallback answer.
+	if genErr != nil && answer.Len() == 0 && ctx.Err() == nil && rt.config.hasFallback() {
+		if fp, err := s.provider(ctx, rt.orbitID, rt.config.FallbackCredentialID); err == nil {
+			credID, res.Model, res.Fallback = rt.config.FallbackCredentialID, rt.config.FallbackModel, true
+			usage, genErr = stream(fp, res.Model)
+		}
+	}
 	res.LatencyMS = s.now().Sub(started).Milliseconds()
 	res.Answer = answer.String()
+	usage = fillUsage(usage, res.Answer, render(rt.config.Prompt, conv.Inputs), query, hist)
+	res.Usage = usage
 
 	res.Status, genErr = "done", classify(genErr)
 	errText := ""
@@ -344,7 +377,7 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	// Record the turn even when the client went away mid-answer.
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	cost, priced := s.costOf(saveCtx, rt.config.CredentialID, rt.config.Model, usage)
+	cost, priced := s.costOf(saveCtx, credID, res.Model, usage)
 	var costCol any
 	if priced {
 		costCol = cost
@@ -355,7 +388,7 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	err = s.db.Tx(saveCtx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(saveCtx, `INSERT INTO messages(id, conversation_id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, res.MessageID, conv.ID, query, res.Answer, res.Status, errText,
-			rt.config.Model, usage.InputTokens, usage.OutputTokens, res.LatencyMS, costCol, at.UnixMilli()); err != nil {
+			res.Model, usage.InputTokens, usage.OutputTokens, res.LatencyMS, costCol, at.UnixMilli()); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(saveCtx, `UPDATE conversations SET updated_at = ? WHERE id = ?`, at.UnixMilli(), conv.ID); err != nil {

@@ -9,7 +9,8 @@ export type Role = "owner" | "admin" | "editor" | "viewer";
 export type Invite = { id: string; orbit_id: string; email: string; role: Role; invited_by: string; expires_at: string; created_at: string };
 export type InvitePreview = { orbit_name: string; inviter_name: string; email: string; role: Role; expires_at: string };
 
-export type ProviderKind = "gemini" | "anymodel" | "apilsin" | "openai" | "anthropic" | "openai_compatible";
+export type ProviderKind = "gemini" | "yandex" | "gigachat" | "anymodel" | "apilsin" | "openai" | "anthropic" | "openai_compatible";
+export type ProviderOption = { key: string; required: boolean; choices?: string[]; default?: string };
 export type ProviderInfo = {
   kind: ProviderKind;
   name: string;
@@ -17,8 +18,27 @@ export type ProviderInfo = {
   needs_base_url: boolean;
   key_optional: boolean;
   keys_url?: string;
+  options?: ProviderOption[];
+  capabilities: string[];
 };
-export type Provider = { id: string; kind: ProviderKind; name: string; base_url?: string; key_hint?: string; created_at: string };
+export type Provider = {
+  id: string;
+  kind: ProviderKind;
+  name: string;
+  base_url?: string;
+  key_hint?: string;
+  options?: Record<string, string>;
+  local: boolean;
+  created_at: string;
+};
+export type OrbitSettings = { local_only: boolean; default_credential_id: string; default_model: string };
+export type CompareBody = {
+  credential_id: string;
+  model: string;
+  query: string;
+  inputs?: Record<string, string>;
+  history: { role: "user" | "assistant"; content: string }[];
+};
 export type Model = { id: string; name?: string };
 export type ModelParams = { temperature?: number; top_p?: number; max_tokens?: number };
 export type AssistantConfig = {
@@ -28,6 +48,8 @@ export type AssistantConfig = {
   model: string;
   params: ModelParams;
   history_tokens: number;
+  fallback_credential_id?: string;
+  fallback_model?: string;
 };
 export type Assistant = {
   id: string;
@@ -56,6 +78,7 @@ export type ChatMessage = {
   tokens_out: number;
   latency_ms: number;
   cost?: number | null;
+  fallback?: boolean;
   created_at: string;
 };
 export type ChatEnd = {
@@ -65,6 +88,8 @@ export type ChatEnd = {
   usage: { input_tokens: number; output_tokens: number };
   cost: number | null;
   latency_ms: number;
+  model?: string;
+  fallback?: boolean;
 };
 export type UsageLine = { messages: number; unpriced: number; tokens_in: number; tokens_out: number; cost: number };
 export type Usage = {
@@ -200,7 +225,11 @@ export const api = {
 
   providerCatalog: () => call<{ data: ProviderInfo[] }>("GET", "/api/v1/providers/catalog").then((r) => r.data),
   providers: (orbitId: string) => call<{ data: Provider[] }>("GET", `/api/v1/orbits/${orbitId}/providers`).then((r) => r.data),
-  addProvider: (orbitId: string, b: { kind: ProviderKind; name: string; base_url: string; api_key: string }) =>
+  settings: (orbitId: string) => call<OrbitSettings>("GET", `/api/v1/orbits/${orbitId}/settings`),
+  setSettings: (orbitId: string, s: OrbitSettings) => call<OrbitSettings>("PUT", `/api/v1/orbits/${orbitId}/settings`, s),
+  compare: (orbitId: string, assistantId: string, body: CompareBody, on: ChatHandlers, signal: AbortSignal) =>
+    streamChat(`/api/v1/orbits/${orbitId}/assistants/${assistantId}/compare`, true, body, on, signal),
+  addProvider: (orbitId: string, b: { kind: ProviderKind; name: string; base_url: string; api_key: string; options?: Record<string, string> }) =>
     call<{ provider: Provider; models: Model[] }>("POST", `/api/v1/orbits/${orbitId}/providers`, b),
   deleteProvider: (orbitId: string, id: string) => call<void>("DELETE", `/api/v1/orbits/${orbitId}/providers/${id}`),
   models: (orbitId: string, id: string) =>
@@ -283,7 +312,7 @@ async function plain<T>(method: string, path: string): Promise<T> {
  * streamChat sends one message and streams the answer. Aborting the signal
  * stops generation on the server; the partial answer is kept there.
  */
-async function streamChat(path: string, authed: boolean, body: ChatBody, on: ChatHandlers, signal: AbortSignal): Promise<void> {
+async function streamChat(path: string, authed: boolean, body: ChatBody | CompareBody, on: ChatHandlers, signal: AbortSignal): Promise<void> {
   const send = () =>
     fetch(path, {
       method: "POST",

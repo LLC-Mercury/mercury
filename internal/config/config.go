@@ -42,6 +42,9 @@ type Config struct {
 	// AllowPrivateEgress lets provider URLs point at private networks
 	// (a local Ollama). Off by default: it would expose internal services.
 	AllowPrivateEgress bool
+	// ExtraCAFile adds root certificates (PEM) for outbound calls, such as
+	// the Russian Trusted Root CA that GigaChat's servers use.
+	ExtraCAFile string
 
 	// MasterKey is the 32-byte root key: it wraps per-orbit data keys and
 	// derives the JWT signing key. Never logged.
@@ -71,6 +74,7 @@ func Load(args []string) (*Config, error) {
 	fs.BoolVar(&c.TrustProxy, "trust-proxy", envBool("MERCURY_TRUST_PROXY", false), "trust X-Forwarded-For from a reverse proxy")
 	fs.StringVar(&c.MetricsToken, "metrics-token", env("MERCURY_METRICS_TOKEN", ""), "bearer token required for /metrics (empty: open)")
 	fs.BoolVar(&c.AllowPrivateEgress, "allow-private-egress", envBool("MERCURY_ALLOW_PRIVATE_EGRESS", false), "allow provider URLs in private networks (local Ollama, LM Studio)")
+	fs.StringVar(&c.ExtraCAFile, "extra-ca", env("MERCURY_EXTRA_CA_FILE", ""), "PEM file with extra root certificates for providers (e.g. Russian Trusted Root CA for GigaChat)")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}

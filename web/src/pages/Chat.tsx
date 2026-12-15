@@ -134,6 +134,8 @@ export function Chat({
               tokens_out: r.usage.output_tokens,
               latency_ms: r.latency_ms,
               cost: r.cost,
+              model: r.model ?? x.model,
+              fallback: r.fallback,
             })),
           error: (code, message) =>
             patchLast((x) => ({
@@ -248,6 +250,7 @@ export function Chat({
                   `${t.tokens(msg.tokens_in, msg.tokens_out)}, `}
                 {msg.cost != null && `${t.money(msg.cost)}, `}
                 {msg.latency_ms > 0 && t.seconds(msg.latency_ms)}
+                {msg.fallback && `, ${t.answeredByFallback(msg.model)}`}
               </p>
             )}
           </div>

@@ -27,6 +27,9 @@ func (s *Server) registerStudio(api *http.ServeMux) {
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/assistants/{assistantID}/conversations/{convID}/messages", s.authed(s.listMessages))
 	api.HandleFunc("DELETE /api/v1/orbits/{orbitID}/assistants/{assistantID}/conversations/{convID}", s.authed(s.deleteConversation))
 	api.HandleFunc("POST /api/v1/orbits/{orbitID}/assistants/{assistantID}/chat", s.authed(s.chat))
+	api.HandleFunc("POST /api/v1/orbits/{orbitID}/assistants/{assistantID}/compare", s.authed(s.compare))
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/settings", s.authed(s.getSettings))
+	api.HandleFunc("PUT /api/v1/orbits/{orbitID}/settings", s.authed(s.putSettings))
 	s.registerPublish(api)
 	s.registerSpend(api)
 }
@@ -38,7 +41,7 @@ func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) 
 	case errors.As(err, &pf):
 		status := http.StatusBadGateway
 		switch pf.Code {
-		case "provider_key_invalid", "egress_blocked", "provider_no_funds":
+		case "provider_key_invalid", "egress_blocked", "provider_no_funds", "provider_tls_untrusted":
 			status = http.StatusUnprocessableEntity
 		case "provider_rate_limited":
 			status = http.StatusTooManyRequests
@@ -46,6 +49,8 @@ func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) 
 		writeError(w, status, pf.Code, pf.Detail)
 	case errors.Is(err, studio.ErrNotConfigured):
 		writeError(w, http.StatusConflict, "assistant_not_configured", "choose a provider and a model for this assistant first")
+	case errors.Is(err, studio.ErrLocalOnly):
+		writeError(w, http.StatusConflict, "local_only", "this orbit only allows providers in the local network")
 	case errors.Is(err, studio.ErrSpendLimit):
 		writeError(w, http.StatusPaymentRequired, "spend_limit_reached", "the orbit has reached its monthly spend limit")
 	case errors.Is(err, studio.ErrNotPublished):
@@ -77,10 +82,11 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) addProvider(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Kind    llm.Kind `json:"kind"`
-		Name    string   `json:"name"`
-		BaseURL string   `json:"base_url"`
-		APIKey  string   `json:"api_key"`
+		Kind    llm.Kind          `json:"kind"`
+		Name    string            `json:"name"`
+		BaseURL string            `json:"base_url"`
+		APIKey  string            `json:"api_key"`
+		Options map[string]string `json:"options"`
 	}
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -88,7 +94,7 @@ func (s *Server) addProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	orbitID := r.PathValue("orbitID")
 	c, models, err := s.d.Studio.AddCredential(r.Context(), orbitID, accountID(r),
-		studio.CredentialInput{Kind: in.Kind, Name: in.Name, BaseURL: in.BaseURL, APIKey: in.APIKey})
+		studio.CredentialInput{Kind: in.Kind, Name: in.Name, BaseURL: in.BaseURL, APIKey: in.APIKey, Options: in.Options})
 	if err != nil {
 		s.studioError(w, r, err)
 		return
@@ -227,6 +233,52 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	s.streamChat(w, r, func(onStart func(string, string) error, onDelta func(string) error) (*studio.ChatResult, error) {
 		return s.d.Studio.Chat(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"), in.input(), onStart, onDelta)
 	})
+}
+
+// compare answers with another model using the assistant's draft setup, for
+// side-by-side comparison. Same stream as chat; nothing is stored as a conversation.
+func (s *Server) compare(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		CredentialID string            `json:"credential_id"`
+		Model        string            `json:"model"`
+		Query        string            `json:"query"`
+		Inputs       map[string]string `json:"inputs"`
+		History      []llm.Message     `json:"history"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	s.streamChat(w, r, func(onStart func(string, string) error, onDelta func(string) error) (*studio.ChatResult, error) {
+		return s.d.Studio.Compare(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"),
+			studio.CompareInput{CredentialID: in.CredentialID, Model: in.Model, Query: in.Query, Inputs: in.Inputs, History: in.History},
+			onStart, onDelta)
+	})
+}
+
+func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
+	st, err := s.d.Studio.GetSettings(r.Context(), r.PathValue("orbitID"), accountID(r))
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
+	var in studio.Settings
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	orbitID := r.PathValue("orbitID")
+	st, err := s.d.Studio.UpdateSettings(r.Context(), orbitID, accountID(r), in)
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	s.publishOrbit(orbitID, "settings.updated", st)
+	writeJSON(w, http.StatusOK, st)
 }
 
 type chatRequest struct {

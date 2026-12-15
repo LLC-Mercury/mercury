@@ -5,11 +5,14 @@
 package egress
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"syscall"
 	"time"
 )
@@ -21,6 +24,29 @@ var ErrBlocked = errors.New("egress: destination address is not allowed")
 type Options struct {
 	// AllowPrivate permits loopback and private networks (needed for a local Ollama).
 	AllowPrivate bool
+	// RootCAs, when set, replaces the system roots (see ExtraRoots).
+	RootCAs *x509.CertPool
+}
+
+// ExtraRoots returns the system roots plus the certificates in a PEM file, or
+// nil when path is empty. Some Russian providers (GigaChat) use certificates of
+// the Russian Trusted Root CA, which operating systems do not trust by default.
+func ExtraRoots(path string) (*x509.CertPool, error) {
+	if path == "" {
+		return nil, nil
+	}
+	pem, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("extra root certificates: %w", err)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("extra root certificates: no PEM certificates in %s", path)
+	}
+	return pool, nil
 }
 
 // NewClient returns a client with SSRF protection and sane timeouts. It has no
@@ -50,6 +76,9 @@ func NewClient(o Options) *http.Client {
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 90 * time.Second,
 		ExpectContinueTimeout: time.Second,
+	}
+	if o.RootCAs != nil {
+		tr.TLSClientConfig = &tls.Config{RootCAs: o.RootCAs, MinVersion: tls.VersionTLS12}
 	}
 	return &http.Client{
 		Transport: tr,

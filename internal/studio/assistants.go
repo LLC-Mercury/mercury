@@ -24,7 +24,13 @@ type Config struct {
 	Params       llm.Params `json:"params"`
 	// HistoryTokens is how much of the earlier conversation the model sees.
 	HistoryTokens int `json:"history_tokens"`
+	// The fallback model answers when the main one fails before saying anything:
+	// the provider is down, out of money or rate-limited.
+	FallbackCredentialID string `json:"fallback_credential_id,omitempty"`
+	FallbackModel        string `json:"fallback_model,omitempty"`
 }
+
+func (c Config) hasFallback() bool { return c.FallbackCredentialID != "" && c.FallbackModel != "" }
 
 // Assistant is a configured chat assistant.
 type Assistant struct {
@@ -148,8 +154,8 @@ func (s *Service) assistant(ctx context.Context, orbitID, id string) (*Assistant
 	return a, nil
 }
 
-// CreateAssistant makes a new assistant. If the orbit has a connected provider,
-// the assistant starts on it, so it can answer straight away once a model is picked.
+// CreateAssistant makes a new assistant. It starts on the orbit's default model,
+// or else on the first connected provider, so it can answer straight away.
 func (s *Service) CreateAssistant(ctx context.Context, orbitID, actor, name string) (*Assistant, error) {
 	if _, err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return nil, err
@@ -159,9 +165,17 @@ func (s *Service) CreateAssistant(ctx context.Context, orbitID, actor, name stri
 		return nil, err
 	}
 	cfg := Config{HistoryTokens: defaultHistoryTokens}
-	err = s.db.R.QueryRowContext(ctx, `SELECT id FROM provider_credentials WHERE orbit_id = ? ORDER BY created_at LIMIT 1`, orbitID).Scan(&cfg.CredentialID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	st, err := s.settings(ctx, orbitID)
+	if err != nil {
 		return nil, err
+	}
+	if st.DefaultCredentialID != "" {
+		cfg.CredentialID, cfg.Model = st.DefaultCredentialID, st.DefaultModel
+	} else {
+		err = s.db.R.QueryRowContext(ctx, `SELECT id FROM provider_credentials WHERE orbit_id = ? ORDER BY created_at LIMIT 1`, orbitID).Scan(&cfg.CredentialID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 	}
 	now := s.now()
 	a := &Assistant{ID: newID(), OrbitID: orbitID, Name: name, Config: cfg, Variables: []string{}, CreatedAt: now, UpdatedAt: now, Changed: true}
@@ -213,6 +227,14 @@ func (s *Service) validateConfig(ctx context.Context, orbitID string, c *Config)
 	if c.CredentialID != "" {
 		if _, err := s.credential(ctx, orbitID, c.CredentialID); err != nil {
 			return validation("credential_id", "invalid", "unknown provider")
+		}
+	}
+	if c.FallbackModel, err = cleanText("fallback_model", c.FallbackModel, 0, 200); err != nil {
+		return err
+	}
+	if c.FallbackCredentialID != "" {
+		if _, err := s.credential(ctx, orbitID, c.FallbackCredentialID); err != nil {
+			return validation("fallback_credential_id", "invalid", "unknown provider")
 		}
 	}
 	p := c.Params

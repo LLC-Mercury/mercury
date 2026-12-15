@@ -4,6 +4,8 @@ package studio
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -93,6 +95,14 @@ func (s *Service) wrappedDEK(ctx context.Context, orbitID string) ([]byte, error
 }
 
 // classify turns a provider call error into a ProviderFailure people can act on.
+// untrustedCert reports a provider certificate the system does not trust.
+func untrustedCert(err error) bool {
+	var unknown x509.UnknownAuthorityError
+	var verify *tls.CertificateVerificationError
+	return errors.As(err, &unknown) || errors.As(err, &verify) ||
+		strings.Contains(err.Error(), "certificate signed by unknown authority")
+}
+
 func classify(err error) error {
 	var pe *llm.ProviderError
 	switch {
@@ -108,6 +118,8 @@ func classify(err error) error {
 		return &ProviderFailure{Code: "provider_error", Detail: pe.Message}
 	case egress.IsBlocked(err):
 		return &ProviderFailure{Code: "egress_blocked", Detail: "the address is in a private network"}
+	case untrustedCert(err):
+		return &ProviderFailure{Code: "provider_tls_untrusted", Detail: shortErr(err)}
 	case errors.Is(err, context.Canceled):
 		return err
 	default:
