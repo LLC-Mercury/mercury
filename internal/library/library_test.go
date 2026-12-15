@@ -447,3 +447,25 @@ func TestSplitKeepsPageBoundary(t *testing.T) {
 		t.Fatalf("content = %q: pages ran together", got[0].Content)
 	}
 }
+
+// A passage of another document must stay unreadable through this one, even
+// with an empty edit.
+func TestUpdatePassageScopedToDocument(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	lib, _ := e.s.CreateLibrary(ctx, e.orbit, "owner", LibraryInput{Name: "L"})
+	other := e.upload(t, lib.ID, "secret.md", returns)
+	mine := e.upload(t, lib.ID, "mine.md", delivery)
+	e.wait(t, lib.ID)
+	ps, _, err := e.s.ListPassages(ctx, e.orbit, lib.ID, other.ID, "viewer", 0, 50)
+	if err != nil || len(ps) == 0 {
+		t.Fatalf("passages: %v", err)
+	}
+	on := true
+	for _, in := range []PassageInput{{}, {Enabled: &on}} {
+		p, err := e.s.UpdatePassage(ctx, e.orbit, lib.ID, mine.ID, "owner", ps[0].ID, in)
+		if err == nil {
+			t.Fatalf("read another document's passage with %+v: %q", in, p.Content)
+		}
+	}
+}

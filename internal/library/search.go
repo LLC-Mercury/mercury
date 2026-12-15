@@ -511,6 +511,11 @@ func (s *Service) UpdatePassage(ctx context.Context, orbitID, libraryID, documen
 	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return nil, err
 	}
+	if in.Content == nil && in.Enabled == nil {
+		// Nothing to change would skip the updates that prove the passage
+		// belongs to this document.
+		return nil, validation("content", "required", "give content or enabled")
+	}
 	d, err := s.document(ctx, s.db.R, orbitID, libraryID, documentID)
 	if err != nil {
 		return nil, err
@@ -577,7 +582,7 @@ func (s *Service) UpdatePassage(ctx context.Context, orbitID, libraryID, documen
 		return nil, err
 	}
 	var p Passage
-	err = s.db.R.QueryRowContext(ctx, `SELECT id, position, page, content, tokens, enabled, edited, hits, COALESCE(parent_id, 0) FROM passages WHERE id = ?`, id).
+	err = s.db.R.QueryRowContext(ctx, `SELECT id, position, page, content, tokens, enabled, edited, hits, COALESCE(parent_id, 0) FROM passages WHERE id = ? AND document_id = ?`, id, documentID).
 		Scan(&p.ID, &p.Position, &p.Page, &p.Content, &p.Tokens, &p.Enabled, &p.Edited, &p.Hits, &p.ParentID)
 	return &p, notFound(err)
 }
