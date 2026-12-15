@@ -1,0 +1,190 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"mercury/internal/blueprint"
+	"mercury/internal/flow"
+	"mercury/internal/launch"
+	"mercury/internal/studio"
+)
+
+func (s *Server) registerBlueprints(api *http.ServeMux) {
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/apps/{appID}/blueprint", s.authed(s.exportBlueprint))
+	api.HandleFunc("POST /api/v1/orbits/{orbitID}/blueprints", s.authed(s.importBlueprint))
+}
+
+// orbitItems lists what an export may refer to and an import may match.
+func (s *Server) orbitItems(r *http.Request, orbitID string) (blueprint.Orbit, error) {
+	var o blueprint.Orbit
+	creds, err := s.d.Studio.ListCredentials(r.Context(), orbitID, accountID(r))
+	if err != nil {
+		return o, err
+	}
+	for _, c := range creds {
+		o.Providers = append(o.Providers, blueprint.Item{ID: c.ID, Kind: string(c.Kind), Name: c.Name})
+	}
+	if s.d.Library != nil {
+		if libs, err := s.d.Library.ListLibraries(r.Context(), orbitID, accountID(r)); err == nil {
+			for _, l := range libs {
+				o.Libraries = append(o.Libraries, blueprint.Item{ID: l.ID, Name: l.Name})
+			}
+		}
+	}
+	if s.d.Connectors != nil {
+		if list, err := s.d.Connectors.List(r.Context(), orbitID, accountID(r)); err == nil {
+			for _, c := range list {
+				o.Connectors = append(o.Connectors, blueprint.Item{ID: c.ID, Kind: c.Kind, Name: c.Name})
+			}
+		}
+	}
+	return o, nil
+}
+
+var unsafeName = regexp.MustCompile(`[^\p{L}\p{N}_-]+`)
+
+func (s *Server) exportBlueprint(w http.ResponseWriter, r *http.Request) {
+	orbitID, appID := r.PathValue("orbitID"), r.PathValue("appID")
+	app, err := s.d.Launch.App(r.Context(), orbitID, accountID(r), appID)
+	if err != nil {
+		s.launchError(w, r, err)
+		return
+	}
+	var raw json.RawMessage
+	var desc string
+	if app.Kind == launch.KindAssistant {
+		a, err := s.d.Studio.GetAssistant(r.Context(), orbitID, accountID(r), appID)
+		if err != nil {
+			s.launchError(w, r, err)
+			return
+		}
+		raw, _ = json.Marshal(a.Config)
+	} else {
+		f, err := s.d.Flows.Get(r.Context(), orbitID, accountID(r), appID)
+		if err != nil {
+			s.launchError(w, r, err)
+			return
+		}
+		raw, _ = json.Marshal(f.Graph)
+		desc = f.Description
+	}
+	site, err := s.d.Launch.Site(r.Context(), orbitID, accountID(r), appID)
+	if err != nil {
+		s.launchError(w, r, err)
+		return
+	}
+	items, err := s.orbitItems(r, orbitID)
+	if err != nil {
+		s.launchError(w, r, err)
+		return
+	}
+	out, err := blueprint.Export(app.Kind, app.Name, desc, raw, site, items)
+	if err != nil {
+		s.launchError(w, r, err)
+		return
+	}
+	name := strings.Trim(unsafeName.ReplaceAllString(app.Name, "-"), "-")
+	if name == "" {
+		name = "app"
+	}
+	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="app.mercury.yaml"; filename*=UTF-8''%s.mercury.yaml`, url.PathEscape(strings.ReplaceAll(name, " ", "-"))))
+	_, _ = w.Write(out)
+}
+
+func (s *Server) importBlueprint(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Blueprint string `json:"blueprint"`
+		Name      string `json:"name"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	if len(in.Blueprint) > 1<<20 {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large", "a blueprint is at most 1 MB")
+		return
+	}
+	orbitID, actor := r.PathValue("orbitID"), accountID(r)
+	items, err := s.orbitItems(r, orbitID)
+	if err != nil {
+		s.launchError(w, r, err)
+		return
+	}
+	p, err := blueprint.Import([]byte(in.Blueprint), items)
+	if errors.Is(err, blueprint.ErrFormat) {
+		writeError(w, http.StatusUnprocessableEntity, "blueprint_invalid", "the file is not a Mercury blueprint")
+		return
+	}
+	if err != nil {
+		s.launchError(w, r, err)
+		return
+	}
+	if strings.TrimSpace(in.Name) != "" {
+		p.Name = in.Name
+	}
+	var id string
+	switch p.Kind {
+	case launch.KindAssistant:
+		var cfg studio.Config
+		if err := json.Unmarshal(p.Body, &cfg); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, "blueprint_invalid", "the assistant settings in the file are broken")
+			return
+		}
+		tools := cfg.Agent.Tools[:0]
+		for _, t := range cfg.Agent.Tools {
+			if t.Connector != "" {
+				tools = append(tools, t)
+			}
+		}
+		cfg.Agent.Tools = tools
+		a, err := s.d.Studio.CreateAssistant(r.Context(), orbitID, actor, p.Name)
+		if err != nil {
+			s.launchError(w, r, err)
+			return
+		}
+		if _, err := s.d.Studio.UpdateAssistant(r.Context(), orbitID, actor, a.ID, a.Name, cfg); err != nil {
+			_ = s.d.Studio.DeleteAssistant(r.Context(), orbitID, actor, a.ID)
+			s.launchError(w, r, err)
+			return
+		}
+		id = a.ID
+	default:
+		if s.d.Flows == nil {
+			writeError(w, http.StatusNotFound, "not_found", "flows are off on this server")
+			return
+		}
+		kind := "flow"
+		if p.Kind == launch.KindChatFlow {
+			kind = "chat"
+		}
+		f, err := s.d.Flows.Create(r.Context(), orbitID, actor, flow.CreateInput{Name: p.Name, Kind: kind, Description: p.Description})
+		if err != nil {
+			s.launchError(w, r, err)
+			return
+		}
+		if _, err := s.d.Flows.Save(r.Context(), orbitID, actor, f.ID, flow.SaveInput{Graph: p.Body, Revision: f.Revision}); err != nil {
+			_ = s.d.Flows.Delete(r.Context(), orbitID, actor, f.ID)
+			s.launchError(w, r, err)
+			return
+		}
+		id = f.ID
+	}
+	if len(p.Site) > 0 {
+		var site launch.Site
+		if json.Unmarshal(p.Site, &site) == nil {
+			_, _ = s.d.Launch.SaveSite(r.Context(), orbitID, actor, id, site)
+		}
+	}
+	warnings := p.Warnings
+	if warnings == nil {
+		warnings = []blueprint.Warning{}
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"kind": p.Kind, "id": id, "name": p.Name, "warnings": warnings})
+}

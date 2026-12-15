@@ -1,11 +1,8 @@
 package httpapi
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"net/http"
 	"strings"
-	"time"
 
 	"mercury/internal/studio"
 )
@@ -19,14 +16,6 @@ func (s *Server) registerPublish(api *http.ServeMux) {
 	api.HandleFunc("GET "+a+"/api-keys", s.authed(s.listAPIKeys))
 	api.HandleFunc("POST "+a+"/api-keys", s.authed(s.createAPIKey))
 	api.HandleFunc("DELETE "+a+"/api-keys/{keyID}", s.authed(s.deleteAPIKey))
-
-	// The public chat page: anyone with the link, told apart by a cookie.
-	const p = "/api/v1/public/{code}"
-	api.HandleFunc("GET "+p, s.public(s.appInfo))
-	api.HandleFunc("POST "+p+"/chat", s.public(s.appChat))
-	api.HandleFunc("GET "+p+"/conversations", s.public(s.appConversations))
-	api.HandleFunc("GET "+p+"/conversations/{convID}/messages", s.public(s.appMessages))
-	api.HandleFunc("DELETE "+p+"/conversations/{convID}", s.public(s.appDeleteConversation))
 
 	// The Service API: other programs, with an assistant's API key. Each call
 	// names its end user, whose conversations are kept apart from everyone else's.
@@ -137,28 +126,6 @@ func (s *Server) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
 type appHandler func(w http.ResponseWriter, r *http.Request, v studio.Visitor)
 
 const visitorCookie = "mercury_visitor"
-
-// public identifies a public-page visitor by a random cookie it hands out.
-func (s *Server) public(h appHandler) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && !s.appLimit.allow("ip:"+s.clientIP(r)) {
-			w.Header().Set("Retry-After", "60")
-			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many messages, try again in a minute")
-			return
-		}
-		id := ""
-		if c, err := r.Cookie(visitorCookie); err == nil && len(c.Value) == 22 {
-			id = c.Value
-		} else {
-			b := make([]byte, 16)
-			_, _ = rand.Read(b)
-			id = base64.RawURLEncoding.EncodeToString(b)
-			http.SetCookie(w, &http.Cookie{Name: visitorCookie, Value: id, Path: "/api/v1/public/",
-				MaxAge: int((365 * 24 * time.Hour).Seconds()), HttpOnly: true, Secure: s.d.Secure, SameSite: http.SameSiteLaxMode})
-		}
-		h(w, r, studio.PublicVisitor(r.PathValue("code"), id))
-	}
-}
 
 // service authenticates a Service API call by its key; the end user is the
 // "user" query parameter or body field.

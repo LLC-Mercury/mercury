@@ -12,6 +12,8 @@ import {
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { Access } from "./Access";
+import { SitePanel } from "../launch/SitePanel";
+import { useLaunchText } from "../launch/strings";
 import { Chat } from "./Chat";
 import { Compare } from "./Compare";
 import { KnowledgePicker } from "./KnowledgePicker";
@@ -44,7 +46,8 @@ export function AssistantStudio(props: {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [save, setSave] = useState<SaveState>({ kind: "idle" });
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [pane, setPane] = useState<"setup" | "access">("setup");
+  const [pane, setPane] = useState<"setup" | "access" | "site">("setup");
+  const lt = useLaunchText();
   const [publishing, setPublishing] = useState(false);
   const [mode, setMode] = useState<"preview" | "compare">("preview");
   const canEdit = orbit.role !== "viewer";
@@ -157,9 +160,10 @@ export function AssistantStudio(props: {
     : assistant.changed
       ? t.unpublished
       : t.liveVersion(assistant.live.number);
-  const tabs: ["setup" | "access", string][] = [
+  const tabs: ["setup" | "access" | "site", string][] = [
     ["setup", t.tabSetup],
     ["access", t.tabAccess],
+    ["site", lt.pageTitle],
   ];
 
   return (
@@ -236,7 +240,16 @@ export function AssistantStudio(props: {
               </button>
             ))}
           </div>
-          {pane === "access" ? (
+          {pane === "site" ? (
+            <SitePanel
+              orbitId={orbit.id}
+              appId={assistant.id}
+              kind="assistant"
+              canEdit={canEdit}
+              code={assistant.public.enabled ? assistant.public.code : undefined}
+              appName={assistant.name}
+            />
+          ) : pane === "access" ? (
             <Access orbit={orbit} assistant={assistant} onChange={adopt} />
           ) : (
             <>

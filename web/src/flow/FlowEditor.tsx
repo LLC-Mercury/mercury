@@ -23,6 +23,8 @@ import { NodePanel } from "./NodePanel";
 import { ApiKeys, type KeyOps } from "../pages/Access";
 import { RunPanel, type RunView } from "./RunPanel";
 import { fieldLabel, useFlowText } from "./strings";
+import { FlowShare } from "../launch/FlowShare";
+import { useLaunchText } from "../launch/strings";
 
 type Props = { orbit: Orbit; flowId: string; providers: Provider[]; onClose: () => void };
 type SaveState = "idle" | "saving" | "saved" | "error" | "conflict";
@@ -43,6 +45,7 @@ function normalize(g?: FlowGraph): FlowGraph {
 
 function Editor({ orbit, flowId, providers, onClose }: Props) {
   const ft = useFlowText();
+  const lt = useLaunchText();
   const { t } = useI18n();
   const rf = useReactFlow();
   const canEdit = orbit.role !== "viewer";
@@ -59,7 +62,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
   const [selectedEdges, setSelectedEdges] = useState<Set<string>>(new Set());
   const [pane, setPane] = useState<"step" | "run">("run");
   const [save, setSave] = useState<SaveState>("idle");
-  const [menu, setMenu] = useState<"add" | "check" | "versions" | "api" | null>(null);
+  const [menu, setMenu] = useState<"add" | "check" | "versions" | "api" | "share" | null>(null);
   const [view, setView] = useState<RunView>({ nodes: [], live: false });
   const [publishing, setPublishing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -602,6 +605,9 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
           {save === "saving" ? ft.saving : save === "saved" ? ft.saved : save === "error" ? ft.saveFailed : ""}
         </span>
         <div className="publish-box">
+          <button className="btn-text" onClick={() => setMenu(menu === "share" ? null : "share")} aria-expanded={menu === "share"}>
+            {lt.share}
+          </button>
           <button className="btn-text" onClick={() => setMenu(menu === "api" ? null : "api")} aria-expanded={menu === "api"}>
             {ft.apiButton}
           </button>
@@ -764,6 +770,9 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
                   </ul>
                 )}
               </m.div>
+            )}
+            {menu === "share" && (
+              <FlowShare orbitId={orbit.id} flow={flow} canEdit={canEdit} onChange={(pub) => setFlow((cur) => (cur ? { ...cur, public: pub } : cur))} />
             )}
             {menu === "api" && <FlowApi orbitId={orbit.id} flow={flow} graph={graph} canEdit={canEdit} />}
             {menu === "versions" && <Versions orbitId={orbit.id} flowId={flowId} canEdit={canEdit} onRestore={(f) => {

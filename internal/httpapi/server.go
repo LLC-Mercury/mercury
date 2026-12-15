@@ -16,6 +16,7 @@ import (
 	"mercury/internal/events"
 	"mercury/internal/flow"
 	"mercury/internal/identity"
+	"mercury/internal/launch"
 	"mercury/internal/library"
 	"mercury/internal/metrics"
 	"mercury/internal/store"
@@ -33,6 +34,8 @@ type Deps struct {
 	Connectors *connector.Service
 	// Flows run flows; nil turns the endpoints off.
 	Flows *flow.Service
+	// Launch keeps app pages, feedback, ready answers and usage reports.
+	Launch *launch.Service
 	// MaxUpload is the largest document upload in bytes.
 	MaxUpload    int64
 	Bus          *events.Bus
@@ -57,6 +60,12 @@ type Server struct {
 
 // New builds the root handler.
 func New(d Deps) http.Handler {
+	if d.Launch == nil {
+		d.Launch = launch.New(d.DB, d.Identity, d.Log)
+		if d.Studio != nil {
+			d.Studio.SetAnnotator(d.Launch)
+		}
+	}
 	s := &Server{d: d, authLimit: newRateLimiter(10, time.Minute, 5),
 		appLimit: newRateLimiter(20, time.Minute, 10), keyLimit: newRateLimiter(600, time.Minute, 120)}
 	if u, err := url.Parse(d.PublicURL); err == nil {
@@ -85,6 +94,7 @@ func New(d Deps) http.Handler {
 	s.registerStudio(api)
 	s.registerLibrary(api)
 	s.registerConnectors(api)
+	s.registerLaunch(api)
 	if d.Flows != nil {
 		s.flowRoutes(api)
 	}
@@ -96,6 +106,8 @@ func New(d Deps) http.Handler {
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	root.HandleFunc("GET /readyz", s.ready)
 	root.HandleFunc("GET /metrics", s.metrics)
+	root.HandleFunc("GET /embed.js", s.embedScript)
+	s.registerMCP(root)
 	root.Handle("/api/", s.apiGuard(api))
 	root.Handle("/", d.SPA)
 
@@ -223,10 +235,17 @@ func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("Permissions-Policy", "camera=(), geolocation=(), microphone=(self)")
-		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		// Public app pages may sit in a frame on any site (the embed widget);
+		// everything else, the console above all, never may.
+		ancestors := "'none'"
+		if framable(r.URL.Path) {
+			ancestors = "*"
+		} else {
+			h.Set("X-Frame-Options", "DENY")
+		}
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors "+ancestors+"; base-uri 'self'; form-action 'self'")
 		next.ServeHTTP(w, r)
 	})
 }

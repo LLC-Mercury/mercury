@@ -26,6 +26,7 @@ import (
 	"mercury/internal/httpapi"
 	"mercury/internal/identity"
 	"mercury/internal/jobs"
+	"mercury/internal/launch"
 	"mercury/internal/library"
 	"mercury/internal/memlimit"
 	"mercury/internal/metrics"
@@ -93,7 +94,6 @@ func run(args []string) error {
 	bus := events.NewBus(1024)
 	reg := metrics.New()
 	queue := jobs.NewQueue(db, log)
-	registerMaintenance(queue, ids, log)
 	librarySvc := library.New(db, ids, studioSvc, queue, library.Options{
 		FilesDir:  filepath.Join(cfg.DataDir, "files"),
 		MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20,
@@ -113,6 +113,9 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	launchSvc := launch.New(db, ids, log)
+	studioSvc.SetAnnotator(launchSvc)
+	registerMaintenance(queue, ids, launchSvc, log)
 	flowSvc := flow.New(db, ids, &flowServices{studio: studioSvc, connectors: connectorSvc, box: box,
 		private: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
 		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log})
@@ -140,7 +143,7 @@ func run(args []string) error {
 	var srv *http.Server
 	if cfg.RunsHTTP() {
 		handler := httpapi.New(httpapi.Deps{
-			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(),
+			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, Launch: launchSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(),
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken,
 		})
@@ -197,7 +200,7 @@ func run(args []string) error {
 	return nil
 }
 
-func registerMaintenance(q *jobs.Queue, ids *identity.Service, log *slog.Logger) {
+func registerMaintenance(q *jobs.Queue, ids *identity.Service, launchSvc *launch.Service, log *slog.Logger) {
 	q.Register("maintenance.cleanup", func(ctx context.Context, _ jobs.Job) error {
 		jobsDeleted, err := q.Cleanup(ctx, 7*24*time.Hour)
 		if err != nil {
@@ -207,7 +210,11 @@ func registerMaintenance(q *jobs.Queue, ids *identity.Service, log *slog.Logger)
 		if err != nil {
 			return err
 		}
-		log.Info("maintenance cleanup", "jobs_deleted", jobsDeleted, "sessions_deleted", sessions)
+		logs, err := launchSvc.ApplyRetention(ctx)
+		if err != nil {
+			return err
+		}
+		log.Info("maintenance cleanup", "jobs_deleted", jobsDeleted, "sessions_deleted", sessions, "logs_deleted", logs)
 		return nil
 	})
 }

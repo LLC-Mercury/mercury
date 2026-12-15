@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { api, refresh, setSignedOutHandler, type Account } from "./api";
 import { Droplet } from "./components/Droplet";
 import { useI18n } from "./i18n";
 import { Auth } from "./pages/Auth";
 import { InvitePage } from "./pages/InvitePage";
-import { Orbits } from "./pages/Orbits";
-import { PublicChat } from "./pages/PublicChat";
+import { PublicApp } from "./launch/PublicApp";
 import { useTheme } from "./theme";
+
+// The console loads apart, so a public app page or the widget stays light.
+const Orbits = lazy(() => import("./pages/Orbits").then((x) => ({ default: x.Orbits })));
 
 type State = { phase: "loading" } | { phase: "out"; allowSignup: boolean } | { phase: "in"; account: Account };
 
@@ -23,10 +25,11 @@ function publicCode(): string | null {
 export function App() {
   const code = publicCode();
   if (code) {
+    const embed = new URLSearchParams(location.search).get("embed") === "1";
     return (
       <>
-        <TopBar />
-        <PublicChat code={code} />
+        {!embed && <TopBar />}
+        <PublicApp code={code} embed={embed} />
       </>
     );
   }
@@ -78,6 +81,12 @@ function Console() {
       </>
     );
   }
+  // Back to a members-only app page once signed in.
+  const next = new URLSearchParams(location.search).get("next");
+  if (state.phase === "in" && next && /^\/c\/[A-Za-z0-9_-]+(\?[^#]*)?$/.test(next)) {
+    location.replace(next);
+    return null;
+  }
   if (state.phase === "out") {
     return (
       <>
@@ -95,7 +104,15 @@ function Console() {
           setState({ phase: "out", allowSignup: true });
         }}
       />
-      <Orbits key={focus ?? "home"} account={state.account} focus={focus} />
+      <Suspense
+        fallback={
+          <div className="splash" aria-busy="true">
+            <Droplet size={96} />
+          </div>
+        }
+      >
+        <Orbits key={focus ?? "home"} account={state.account} focus={focus} />
+      </Suspense>
     </>
   );
 }

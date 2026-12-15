@@ -61,6 +61,7 @@ type Flow struct {
 	Nodes       int          `json:"nodes"`
 	Live        *VersionInfo `json:"live,omitempty"`
 	Changed     bool         `json:"changed"`
+	Public      PublicLink   `json:"public"`
 	CreatedAt   time.Time    `json:"created_at"`
 	UpdatedAt   time.Time    `json:"updated_at"`
 	UpdatedBy   string       `json:"updated_by"`
@@ -94,6 +95,7 @@ type Service struct {
 type activeRun struct {
 	orbitID string
 	flowID  string
+	endUser string
 	cancel  context.CancelFunc
 }
 
@@ -162,6 +164,7 @@ func cleanName(v string) (string, error) {
 }
 
 const flowColumns = `f.id, f.orbit_id, f.kind, f.name, f.description, f.graph_json, f.revision, f.created_at, f.updated_at, f.updated_by,
+	COALESCE(f.public_code, ''), f.public_enabled,
 	v.id, v.number, v.notes, v.published_at, v.published_by, v.graph_json
 	FROM flows f LEFT JOIN flow_versions v ON v.id = f.live_version_id`
 
@@ -174,7 +177,7 @@ func scanFlow(r scanner, withGraph bool) (*Flow, error) {
 	var vID, vNotes, vBy, vGraph sql.NullString
 	var vNum, vAt sql.NullInt64
 	if err := r.Scan(&f.ID, &f.OrbitID, &f.Kind, &f.Name, &f.Description, &graph, &f.Revision, &created, &updated, &f.UpdatedBy,
-		&vID, &vNum, &vNotes, &vAt, &vBy, &vGraph); err != nil {
+		&f.Public.Code, &f.Public.Enabled, &vID, &vNum, &vNotes, &vAt, &vBy, &vGraph); err != nil {
 		return nil, err
 	}
 	f.CreatedAt, f.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
@@ -658,7 +661,7 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 	stopCtx, stop := context.WithCancel(runCtx)
 	defer stop()
 	s.mu.Lock()
-	s.active[runID] = activeRun{orbitID: orbitID, flowID: id, cancel: stop}
+	s.active[runID] = activeRun{orbitID: orbitID, flowID: id, endUser: in.EndUser, cancel: stop}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()

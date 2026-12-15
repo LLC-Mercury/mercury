@@ -37,7 +37,11 @@ type Message struct {
 	Cost      *float64   `json:"cost"`
 	Citations []Citation `json:"citations,omitempty"`
 	// Steps are what an agent did before answering.
-	Steps     []Step    `json:"steps,omitempty"`
+	Steps []Step `json:"steps,omitempty"`
+	// Annotated is set when a ready answer was given instead of the model's.
+	Annotated bool `json:"annotated,omitempty"`
+	// Rating is the end user's like (1) or dislike (-1), if any.
+	Rating    int       `json:"rating,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -67,6 +71,7 @@ type ChatResult struct {
 	// Citations are the library passages the answer was given with.
 	Citations []Citation `json:"citations,omitempty"`
 	Steps     []Step     `json:"steps,omitempty"`
+	Annotated bool       `json:"annotated,omitempty"`
 }
 
 // owner says whose conversations these are: a console account, or an end user
@@ -158,8 +163,9 @@ func (s *Service) messages(ctx context.Context, assistantID string, o owner, con
 	if _, err := s.conversation(ctx, assistantID, o, convID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, citations_json, steps_json, created_at
-		FROM messages WHERE conversation_id = ? ORDER BY created_at LIMIT 1000`, convID)
+	rows, err := s.db.R.QueryContext(ctx, `SELECT m.id, m.query, m.answer, m.status, m.error, m.model, m.tokens_in, m.tokens_out, m.latency_ms, m.cost_micros,
+		m.citations_json, m.steps_json, m.annotation_id IS NOT NULL, COALESCE(f.rating, 0), m.created_at
+		FROM messages m LEFT JOIN feedback f ON f.target_id = m.id WHERE m.conversation_id = ? ORDER BY m.created_at LIMIT 1000`, convID)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +176,7 @@ func (s *Service) messages(ctx context.Context, assistantID string, o owner, con
 		var created int64
 		var cost sql.NullInt64
 		var cites, steps string
-		if err := rows.Scan(&m.ID, &m.Query, &m.Answer, &m.Status, &m.Error, &m.Model, &m.TokensIn, &m.TokensOut, &m.LatencyMS, &cost, &cites, &steps, &created); err != nil {
+		if err := rows.Scan(&m.ID, &m.Query, &m.Answer, &m.Status, &m.Error, &m.Model, &m.TokensIn, &m.TokensOut, &m.LatencyMS, &cost, &cites, &steps, &m.Annotated, &m.Rating, &created); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(cites), &m.Citations)
@@ -314,15 +320,24 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 			return nil, err
 		}
 	}
-	if err := s.checkBudget(ctx, rt.orbitID); err != nil {
-		return nil, err
-	}
-	p, err := s.provider(ctx, rt.orbitID, rt.config.CredentialID)
-	if err != nil {
-		if errors.Is(err, identity.ErrNotFound) {
-			return nil, ErrNotConfigured
+	// A ready answer, when one matches, is given without calling the model.
+	var ready *readyAnswer
+	if s.annotator != nil {
+		if id, answer, ok := s.annotator.Annotated(ctx, rt.assistantID, query); ok {
+			ready = &readyAnswer{id: id, answer: answer}
 		}
-		return nil, err
+	}
+	var p llm.Provider
+	if ready == nil {
+		if err := s.checkBudget(ctx, rt.orbitID); err != nil {
+			return nil, err
+		}
+		if p, err = s.provider(ctx, rt.orbitID, rt.config.CredentialID); err != nil {
+			if errors.Is(err, identity.ErrNotFound) {
+				return nil, ErrNotConfigured
+			}
+			return nil, err
+		}
 	}
 
 	if in.ConversationID == "" {
@@ -344,6 +359,9 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	var credID string
 	if err := onStart(res.ConversationID, res.MessageID); err != nil {
 		return nil, err
+	}
+	if ready != nil {
+		return s.answerReady(ctx, rt, o, conv.ID, query, res, ready, onDelta)
 	}
 
 	s.Active.Add(1)

@@ -870,35 +870,6 @@
   align-items: start;
 }
 
-.segmented {
-  display: inline-flex;
-  flex-wrap: wrap;
-  padding: 3px;
-  gap: 2px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  align-self: flex-start;
-}
-
-.segmented button {
-  border: 0;
-  background: none;
-  font: inherit;
-  font-size: 0.875rem;
-  color: var(--muted);
-  padding: 5px 12px;
-  border-radius: 7px;
-  cursor: pointer;
-}
-
-.segmented button[aria-checked="true"],
-.segmented button[aria-selected="true"] {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 0 0 1px var(--line);
-}
-
 /* ---------- reference field ---------- */
 
 .ref-field {

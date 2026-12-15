@@ -207,7 +207,6 @@ export type Assistant = {
 };
 export type Version = { id: string; number: number; name: string; notes: string; published_by: string; published_at: string; live: boolean };
 export type APIKey = { id: string; name: string; prefix: string; created_at: string; last_used_at?: string };
-export type PublicApp = { name: string; greeting: string; variables: string[] };
 export type Conversation = { id: string; title: string; inputs: Record<string, string>; created_at: string; updated_at: string };
 export type ChatMessage = {
   id: string;
@@ -223,6 +222,8 @@ export type ChatMessage = {
   fallback?: boolean;
   citations?: Citation[];
   steps?: Step[];
+  annotated?: boolean;
+  rating?: number;
   created_at: string;
 };
 export type ChatEnd = {
@@ -236,6 +237,7 @@ export type ChatEnd = {
   fallback?: boolean;
   citations?: Citation[];
   steps?: Step[];
+  annotated?: boolean;
 };
 export type UsageLine = { messages: number; unpriced: number; tokens_in: number; tokens_out: number; cost: number };
 export type Usage = {
@@ -284,6 +286,7 @@ export type Flow = {
   nodes: number;
   live?: FlowVersion;
   changed: boolean;
+  public?: { enabled: boolean; code?: string };
   created_at: string;
   updated_at: string;
   updated_by: string;
@@ -430,6 +433,15 @@ export function refresh(): Promise<Account | null> {
   });
   return refreshing;
 }
+
+/** request calls the console API with the signed-in account (other modules use it). */
+export const request = <T,>(method: string, path: string, body?: unknown) => call<T>(method, path, body);
+
+/** readResponse turns a fetch response into its JSON body or an ApiError. */
+export const readResponse = <T,>(res: Response) => parse<T>(res);
+
+/** currentToken is the access token, if someone is signed in. */
+export const currentToken = () => accessToken;
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res = await raw(method, path, body);
@@ -696,21 +708,6 @@ export function consoleChat(orbitId: string, assistantId: string): ChatBackend {
     messages: (convId) => api.messages(orbitId, assistantId, convId),
     send: (body, on, signal) => streamChat(`/api/v1/orbits/${orbitId}/assistants/${assistantId}/chat`, true, body, on, signal),
   };
-}
-
-/** The public page: no account, the server tells visitors apart by a cookie. */
-export function publicChat(code: string): ChatBackend & { info: () => Promise<PublicApp> } {
-  const base = `/api/v1/public/${encodeURIComponent(code)}`;
-  return {
-    info: () => plain<PublicApp>("GET", base),
-    conversations: () => plain<{ data: Conversation[] }>("GET", `${base}/conversations`).then((r) => r.data),
-    messages: (convId) => plain<{ data: ChatMessage[] }>("GET", `${base}/conversations/${convId}/messages`).then((r) => r.data),
-    send: (body, on, signal) => streamChat(`${base}/chat`, false, body, on, signal),
-  };
-}
-
-async function plain<T>(method: string, path: string): Promise<T> {
-  return parse<T>(await fetch(path, { method, credentials: "same-origin" }));
 }
 
 /**

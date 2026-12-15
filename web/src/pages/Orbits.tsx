@@ -26,9 +26,12 @@ import { OrbitGlyph } from "../components/OrbitGlyph";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { Droplet } from "../components/Droplet";
+import { ImportBlueprint } from "../launch/ImportBlueprint";
+import { useLaunchText } from "../launch/strings";
 
 // The flow editor and its canvas library load only when a flow is opened.
 const FlowEditor = lazy(() => import("../flow/FlowEditor"));
+const Insights = lazy(() => import("../launch/Insights").then((x) => ({ default: x.Insights })));
 
 export function Orbits({
   account,
@@ -270,7 +273,7 @@ function CreateOrbit({
   );
 }
 
-type Tab = "assistants" | "flows" | "libraries" | "tools" | "providers" | "spend" | "members";
+type Tab = "assistants" | "flows" | "libraries" | "tools" | "providers" | "spend" | "insights" | "members";
 
 function OrbitDetail(props: {
   orbit: Orbit;
@@ -297,6 +300,7 @@ function OrbitDetail(props: {
     onTab: setTab,
   } = props;
   const { t } = useI18n();
+  const lt = useLaunchText();
   const [members, setMembers] = useState<Member[]>([]);
   const [invites, setInvites] = useState<Invite[]>([]);
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -397,6 +401,7 @@ function OrbitDetail(props: {
     ["tools", t.tabTools, connectors.filter((c) => c.kind !== "builtin").length],
     ["providers", t.tabProviders, providers.length],
     ["spend", t.tabSpend, 0],
+    ["insights", lt.tab, 0],
     ["members", t.tabMembers, members.length],
   ];
 
@@ -482,6 +487,20 @@ function OrbitDetail(props: {
           />
         )}
         {tab === "spend" && <Spend orbit={orbit} />}
+        {tab === "insights" && (
+          <Suspense fallback={null}>
+            <Insights
+              orbit={orbit}
+              apps={[
+                ...assistants.map((a) => ({ id: a.id, name: a.name, kind: "assistant" as const })),
+                ...flows.map((f) => ({ id: f.id, name: f.name, kind: f.kind === "chat" ? ("chat_flow" as const) : ("flow" as const) })),
+              ]}
+            />
+          </Suspense>
+        )}
+        {(tab === "assistants" || tab === "flows") && orbit.role !== "viewer" && (
+          <ImportBlueprint orbitId={orbit.id} onDone={() => (loadAssistants(), loadFlows())} />
+        )}
         {tab === "members" && (
           <Members
             orbit={orbit}

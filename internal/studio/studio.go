@@ -58,6 +58,7 @@ type Service struct {
 
 	retriever Retriever
 	toolbox   Toolbox
+	annotator Annotator
 
 	// Active counts generations in progress (exported as a metric).
 	Active atomic.Int64

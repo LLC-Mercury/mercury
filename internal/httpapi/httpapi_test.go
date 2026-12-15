@@ -30,7 +30,7 @@ type env struct {
 	bus    *events.Bus
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T, opts ...func(*Deps)) *env {
 	t.Helper()
 	ctx := context.Background()
 	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "api.db"))
@@ -49,11 +49,15 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	bus := events.NewBus(64)
-	h := New(Deps{
+	d := Deps{
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Identity: ids, Bus: bus,
 		Studio: studio.New(db, kr, ids, egress.NewClient(egress.Options{AllowPrivate: true}), nil), Metrics: metrics.New(),
 		SPA: http.NotFoundHandler(), Version: "test", PublicURL: "http://localhost", AllowSignup: true,
-	})
+	}
+	for _, o := range opts {
+		o(&d)
+	}
+	h := New(d)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	jar, _ := cookiejar.New(nil)

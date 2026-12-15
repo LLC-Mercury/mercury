@@ -354,7 +354,7 @@ function Versions({
   );
 }
 
-function CopyField({ value, label }: { value: string; label: string }) {
+export function CopyField({ value, label }: { value: string; label: string }) {
   const { t } = useI18n();
   const [done, setDone] = useState(false);
   return (
