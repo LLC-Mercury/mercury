@@ -63,6 +63,23 @@ type fakeModels struct {
 	mu      sync.Mutex
 	charged int
 	over    bool
+	// chat answers Provider; usage counts what ChargeLibrary recorded.
+	chat  llm.Provider
+	usage llm.Usage
+}
+
+func (m *fakeModels) Provider(context.Context, string, string) (llm.Provider, error) {
+	if m.chat == nil {
+		return nil, errors.New("no chat provider in this test")
+	}
+	return m.chat, nil
+}
+func (m *fakeModels) ChargeLibrary(_ context.Context, _, _, _, _ string, u llm.Usage) error {
+	m.mu.Lock()
+	m.usage.InputTokens += u.InputTokens
+	m.usage.OutputTokens += u.OutputTokens
+	m.mu.Unlock()
+	return nil
 }
 
 func (m *fakeModels) Embedder(context.Context, string, string) (llm.Embedder, error) {

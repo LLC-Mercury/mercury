@@ -36,6 +36,24 @@ func (s *Service) ChargeEmbedding(ctx context.Context, orbitID, libraryID, credI
 	})
 }
 
+// Provider returns the client of an orbit's provider key for work a library
+// does with a chat or rerank model. It obeys local-only mode like chat does.
+func (s *Service) Provider(ctx context.Context, orbitID, credID string) (llm.Provider, error) {
+	return s.provider(ctx, orbitID, credID)
+}
+
+// ChargeLibrary adds model usage a library caused (reranking, generated
+// questions) to the orbit's spend, under that library.
+func (s *Service) ChargeLibrary(ctx context.Context, orbitID, libraryID, credID, model string, u llm.Usage) error {
+	if u.InputTokens <= 0 && u.OutputTokens <= 0 {
+		return nil
+	}
+	cost, priced := s.costOf(ctx, credID, model, u)
+	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+		return recordUsage(ctx, tx, orbitID, month(s.now()), libraryID, "library", u, cost, priced)
+	})
+}
+
 // Classify turns a provider error into a ProviderFailure with a stable code.
 func Classify(err error) error {
 	var pf *ProviderFailure

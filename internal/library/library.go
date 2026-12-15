@@ -38,6 +38,11 @@ type Models interface {
 	Embedder(ctx context.Context, orbitID, credID string) (llm.Embedder, error)
 	CheckBudget(ctx context.Context, orbitID string) error
 	ChargeEmbedding(ctx context.Context, orbitID, libraryID, credID, model string, tokens int) error
+	// Provider is a chat (or rerank) client of an orbit's key, for work a
+	// library does with a model besides embeddings.
+	Provider(ctx context.Context, orbitID, credID string) (llm.Provider, error)
+	// ChargeLibrary records that work's usage under the library.
+	ChargeLibrary(ctx context.Context, orbitID, libraryID, credID, model string, u llm.Usage) error
 }
 
 var rank = map[string]int{identity.RoleViewer: 1, identity.RoleEditor: 2, identity.RoleAdmin: 3, identity.RoleOwner: 4}
