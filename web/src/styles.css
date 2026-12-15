@@ -4367,3 +4367,40 @@ button.insight-tile:hover {
     transform: none;
   }
 }
+
+/* ---------- flow tools ---------- */
+.kind-badge[data-kind="flow"] {
+  border-style: dashed;
+  letter-spacing: 0;
+}
+
+.flow-tool-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.flow-tool-card p {
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
+.flow-tool-name {
+  font-size: 0.875rem;
+}
+
+.flow-fields ul {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.tool-item .flow-fields,
+.tool-item .flow-fields-none {
+  margin: 2px 0 0 30px;
+  font-size: 0.8125rem;
+}

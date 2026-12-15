@@ -1,7 +1,8 @@
 // Package connector gives agents tools: built-in ones (time, calculator,
 // reading a web page, HTTP requests), any API described by OpenAPI, MCP
-// servers and web search services. Every outbound call goes through the
-// egress client, so tools cannot reach the private network unless allowed.
+// servers, web search services and the orbit's own published flows. Every
+// outbound call goes through the egress client, so tools cannot reach the
+// private network unless allowed.
 package connector
 
 import (
@@ -30,6 +31,7 @@ const (
 	KindOpenAPI   = "openapi"
 	KindMCP       = "mcp"
 	KindWebSearch = "web_search"
+	KindFlow      = "flow"
 	// Builtin is the ID of the always-present set of built-in tools.
 	Builtin = "builtin"
 )
@@ -73,6 +75,8 @@ type Config struct {
 	Username string `json:"username,omitempty"`  // basic auth
 	// Search is the web search service: tavily or brave.
 	Search string `json:"search,omitempty"`
+	// FlowID is the flow a flow connector runs.
+	FlowID string `json:"flow_id,omitempty"`
 }
 
 // Connector is a stored connector as people see it.
@@ -93,6 +97,8 @@ type Connector struct {
 	orbitID string
 	spec    string
 	secret  string
+	// flowErr is why a flow connector's flow cannot run right now.
+	flowErr error
 }
 
 // Input creates or changes a connector.
@@ -106,6 +112,8 @@ type Input struct {
 	Secret *string `json:"secret"`
 	// Off lists tool names to turn off.
 	Off []string `json:"off"`
+	// FlowID may be given here instead of in Config.
+	FlowID string `json:"flow_id,omitempty"`
 }
 
 // Failure is a connector that could not be reached or understood; Code is
@@ -135,6 +143,9 @@ type Options struct {
 	// server allows for connectors people set up; nil means a strict
 	// egress client.
 	Public *http.Client
+	// Flows runs the orbit's published flows for flow connectors; nil
+	// leaves flow connectors unavailable.
+	Flows FlowRunner
 }
 
 // Service stores connectors and runs their tools.
@@ -147,6 +158,7 @@ type Service struct {
 	log    *slog.Logger
 	now    func() time.Time
 	mcp    *mcpPool
+	flows  FlowRunner
 }
 
 // New builds the service. client must be the egress client.
@@ -160,7 +172,8 @@ func New(db *store.DB, keys *secrets.Keyring, roles Roles, client *http.Client, 
 	if opt.Public == nil {
 		opt.Public = egress.NewClient(egress.Options{})
 	}
-	return &Service{db: db, keys: keys, roles: roles, client: client, public: opt.Public, log: opt.Log, now: opt.Now, mcp: newMCPPool()}
+	return &Service{db: db, keys: keys, roles: roles, client: client, public: opt.Public, log: opt.Log, now: opt.Now, mcp: newMCPPool(),
+		flows: opt.Flows}
 }
 
 // Close ends open MCP sessions.
@@ -199,7 +212,16 @@ func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Connector,
 		}
 		out = append(out, *c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := range out {
+		if out[i].Kind == KindFlow {
+			s.syncFlow(ctx, &out[i])
+		}
+	}
+	return out, nil
 }
 
 // Get returns one connector.
@@ -211,7 +233,11 @@ func (s *Service) Get(ctx context.Context, orbitID, actor, id string) (*Connecto
 		c := builtinConnector()
 		return &c, nil
 	}
-	return s.load(ctx, orbitID, id)
+	c, err := s.load(ctx, orbitID, id)
+	if err == nil && c.Kind == KindFlow {
+		s.syncFlow(ctx, c)
+	}
+	return c, err
 }
 
 const columns = `id, orbit_id, kind, name, description, config_json, spec, enc_auth, auth_hint, tools_json, off_json, checked_at, error, created_at, updated_at`
@@ -404,12 +430,17 @@ func (s *Service) Refresh(ctx context.Context, orbitID, actor, id string) (*Conn
 		c.Error, c.spec, c.Tools = checkErr.Error(), oldSpec, oldTools
 	}
 	for i := range c.Tools {
-		c.Tools[i].Off = contains(off, c.Tools[i].Name)
+		// A flow's one tool keeps its switch even when the flow was renamed.
+		c.Tools[i].Off = contains(off, c.Tools[i].Name) || (c.Kind == KindFlow && len(off) > 0)
 	}
 	c.CheckedAt = s.now()
 	tools, _ := json.Marshal(stripOff(c.Tools))
-	if _, err := s.db.W.ExecContext(ctx, `UPDATE connectors SET tools_json = ?, spec = ?, checked_at = ?, error = ? WHERE id = ?`,
-		string(tools), c.spec, c.CheckedAt.UnixMilli(), c.Error, c.ID); err != nil {
+	if c.Kind == KindFlow {
+		off = offNames(c.Tools) // the tool may have a new name
+	}
+	offJSON, _ := json.Marshal(off)
+	if _, err := s.db.W.ExecContext(ctx, `UPDATE connectors SET tools_json = ?, off_json = ?, spec = ?, checked_at = ?, error = ? WHERE id = ?`,
+		string(tools), string(offJSON), c.spec, c.CheckedAt.UnixMilli(), c.Error, c.ID); err != nil {
 		return nil, err
 	}
 	if checkErr != nil {
@@ -473,7 +504,10 @@ func (s *Service) seal(ctx context.Context, c *Connector) ([]byte, error) {
 // apply validates input onto c. The secret, if given, replaces the stored one.
 func (s *Service) apply(c *Connector, in Input, creating bool) error {
 	name := strings.TrimSpace(in.Name)
-	if name == "" || utf8.RuneCountInString(name) > 80 {
+	if name == "" && c.Kind == KindFlow {
+		name = c.Name // when creating, check names it after the flow
+	}
+	if (name == "" && !(c.Kind == KindFlow && creating)) || utf8.RuneCountInString(name) > 80 {
 		return validation("name", "required", "name is required, at most 80 characters")
 	}
 	c.Name = name
@@ -489,6 +523,14 @@ func (s *Service) apply(c *Connector, in Input, creating bool) error {
 		c.secret = sec
 	}
 	cfg := in.Config
+	if c.Kind == KindFlow {
+		// A flow runs inside Mercury: no address and no secret.
+		if in.FlowID != "" {
+			cfg.FlowID = in.FlowID
+		}
+		cfg = Config{Auth: "none", FlowID: strings.TrimSpace(cfg.FlowID)}
+		c.secret = ""
+	}
 	cfg.URL = strings.TrimSpace(cfg.URL)
 	cfg.SpecURL = strings.TrimSpace(cfg.SpecURL)
 	cfg.AuthName = strings.TrimSpace(cfg.AuthName)
@@ -546,8 +588,12 @@ func (s *Service) apply(c *Connector, in Input, creating bool) error {
 			return validation("secret", "required", "enter the search service key")
 		}
 		cfg.Auth = "none" // the service knows where its key goes
+	case KindFlow:
+		if cfg.FlowID == "" {
+			return validation("flow_id", "required", "choose a flow")
+		}
 	default:
-		return validation("kind", "invalid", "kind is openapi, mcp or web_search")
+		return validation("kind", "invalid", "kind is openapi, mcp, web_search or flow")
 	}
 	c.Config = cfg
 	if in.Off != nil {
@@ -584,6 +630,12 @@ func (s *Service) check(ctx context.Context, c *Connector) error {
 		tools, err = s.mcpTools(ctx, c)
 	case KindWebSearch:
 		tools, err = s.checkSearch(ctx, c)
+	case KindFlow:
+		tools, err = s.checkFlow(ctx, c)
+		if err == nil && len(off) > 0 {
+			// The one tool keeps its switch even when the flow was renamed.
+			off = append(off, tools[0].Name)
+		}
 	}
 	if err != nil {
 		return err

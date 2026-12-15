@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"mercury/internal/connector"
 	"mercury/internal/flow"
+	"mercury/internal/identity"
 	"mercury/internal/sandbox"
 	"mercury/internal/studio"
 )
@@ -101,6 +103,68 @@ func (f *flowServices) Code(ctx context.Context, code string, input map[string]a
 		return nil, res.Logs, err
 	}
 	return res.Output, res.Logs, nil
+}
+
+// flowRunner lets flow connectors run the orbit's published flows.
+type flowRunner struct{ flows *flow.Service }
+
+func (r *flowRunner) Form(ctx context.Context, orbitID, flowID string) (*connector.FlowForm, error) {
+	if r.flows == nil {
+		return nil, errors.New("flows are not available")
+	}
+	info, err := r.flows.ToolInfo(ctx, orbitID, flowID)
+	if err != nil {
+		return nil, err
+	}
+	out := &connector.FlowForm{Name: info.Name, Description: info.Description, Kind: info.Kind, Published: info.Published,
+		Outputs: info.Outputs, Inputs: make([]connector.FlowInput, len(info.Inputs))}
+	for i, f := range info.Inputs {
+		out.Inputs[i] = connector.FlowInput{Name: f.Name, Label: f.Label, Type: f.Type, Required: f.Required,
+			Options: f.Options, MaxLength: f.MaxLength}
+	}
+	return out, nil
+}
+
+// Run runs the live version as an app with the source "agent", so the run
+// log tells these runs apart; the flow's own limits apply.
+func (r *flowRunner) Run(ctx context.Context, orbitID, flowID, caller string, inputs map[string]any) (map[string]any, error) {
+	if r.flows == nil {
+		return nil, errors.New("flows are not available")
+	}
+	res, err := r.flows.RunAsApp(ctx, orbitID, flowID, "agent", caller, flow.RunInput{Inputs: inputs}, nil, nil)
+	if err != nil {
+		var ve *identity.ValidationError
+		var ie *flow.InvalidError
+		switch {
+		case errors.Is(err, flow.ErrNotPublished):
+			return nil, &connector.Failure{Code: "flow_not_published", Detail: "publish the flow first: a tool runs its published version"}
+		case errors.Is(err, flow.ErrBusy):
+			return nil, &connector.Failure{Code: "flow_busy", Detail: err.Error()}
+		case errors.As(err, &ie):
+			return nil, &connector.Failure{Code: "flow_invalid", Detail: "the published version of the flow has errors"}
+		case errors.As(err, &ve):
+			field := strings.TrimPrefix(ve.Field, "inputs.")
+			return nil, &connector.Failure{Code: "bad_arguments", Detail: "argument " + field + ": " + strings.ReplaceAll(ve.Reason, "_", " ")}
+		}
+		return nil, err
+	}
+	switch res.Status {
+	case "succeeded":
+		return res.Outputs, nil
+	case "stopped":
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, &connector.Failure{Code: "flow_stopped", Detail: "the flow run was stopped"}
+	}
+	detail := res.Error
+	if detail == "" {
+		detail = "the flow run " + res.Status
+	}
+	if res.ErrorNode != "" {
+		detail += " (step " + res.ErrorNode + ")"
+	}
+	return nil, &connector.Failure{Code: "flow_failed", Detail: detail}
 }
 
 // codeFailure gives sandbox errors a stable code for error branches.
