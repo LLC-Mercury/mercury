@@ -172,7 +172,7 @@ func (k *knowledgeTool) run(ctx context.Context, raw json.RawMessage) (string, b
 	if k.s.retriever == nil {
 		return "the knowledge base is not available", true, nil
 	}
-	found, err := k.s.retriever(ctx, k.orbitID, k.k.Libraries, a.Query, k.k.TopK, k.k.MinScore)
+	found, err := k.s.retriever(ctx, k.orbitID, k.k.retrieveOptions(a.Query))
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", true, ctx.Err()

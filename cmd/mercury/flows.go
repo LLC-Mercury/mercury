@@ -55,8 +55,9 @@ func (f *flowServices) Agent(ctx context.Context, c flow.AgentCall) (*flow.Agent
 	return &flow.AgentResult{Text: out.Text, Steps: steps, Usage: out.Usage, Cost: out.Cost, Priced: out.Priced}, err
 }
 
-func (f *flowServices) Search(ctx context.Context, orbitID string, libraries []string, query string, topK int, minScore float64) ([]flow.Passage, error) {
-	hits, err := f.studio.Search(ctx, orbitID, libraries, query, topK, minScore)
+func (f *flowServices) Search(ctx context.Context, orbitID string, c flow.SearchCall) ([]flow.Passage, error) {
+	hits, err := f.studio.Search(ctx, orbitID, studio.RetrieveOptions{
+		Libraries: c.Libraries, Query: c.Query, TopK: c.TopK, MinScore: c.MinScore, Filter: c.Filter})
 	if err != nil {
 		return nil, err
 	}

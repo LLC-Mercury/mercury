@@ -39,6 +39,8 @@ type fakeServices struct {
 	mu       sync.Mutex
 	generate func(req llm.Request) (string, error)
 	honorCtx bool
+	// lastSearch is the last knowledge search a step made.
+	lastSearch SearchCall
 }
 
 func (f *fakeServices) Generate(ctx context.Context, c GenerateCall) (*GenerateResult, error) {
@@ -79,8 +81,11 @@ func (f *fakeServices) Agent(ctx context.Context, c AgentCall) (*AgentResult, er
 	return &AgentResult{Text: "agent: " + c.Prompt, Steps: []any{map[string]any{"tool": "x"}}}, nil
 }
 
-func (f *fakeServices) Search(ctx context.Context, orbitID string, libs []string, q string, k int, min float64) ([]Passage, error) {
-	return []Passage{{N: 1, Document: "doc.pdf", Content: "found " + q, Score: 0.9}}, nil
+func (f *fakeServices) Search(ctx context.Context, orbitID string, c SearchCall) ([]Passage, error) {
+	f.mu.Lock()
+	f.lastSearch = c
+	f.mu.Unlock()
+	return []Passage{{N: 1, Document: "doc.pdf", Content: "found " + c.Query, Score: 0.9}}, nil
 }
 
 func (f *fakeServices) Tool(ctx context.Context, orbitID, connector, tool string, args map[string]any) (string, bool, error) {

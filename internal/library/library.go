@@ -24,6 +24,7 @@ import (
 	"mercury/internal/identity"
 	"mercury/internal/jobs"
 	"mercury/internal/library/extract"
+	"mercury/internal/library/meta"
 	"mercury/internal/llm"
 	"mercury/internal/store"
 )
@@ -126,6 +127,8 @@ type SearchSettings struct {
 	Weight   float64 `json:"weight"`
 	TopK     int     `json:"top_k"`
 	MinScore float64 `json:"min_score"`
+	// Rerank, when on, reorders the first pass's best candidates (rerank.go).
+	Rerank *RerankSettings `json:"rerank,omitempty"`
 }
 
 // DefaultSearch is what new libraries start with.
@@ -147,6 +150,7 @@ func (s SearchSettings) normalized() SearchSettings {
 	}
 	s.TopK = min(s.TopK, 20)
 	s.MinScore = min(max(s.MinScore, 0), 1)
+	s.Rerank = s.Rerank.normalized()
 	return s
 }
 
@@ -277,6 +281,11 @@ func (s *Service) checkInput(ctx context.Context, orbitID string, in *LibraryInp
 	if in.Chunks != nil && in.Chunks.Separator != "" && utf8.RuneCountInString(in.Chunks.Separator) > 20 {
 		return validation("separator", "too_long", "separator is longer than 20 characters")
 	}
+	if in.Search != nil {
+		if err := s.checkRerank(ctx, orbitID, in.Search.Rerank); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -327,7 +336,11 @@ func (s *Service) UpdateLibrary(ctx context.Context, orbitID, id, actor string, 
 		chunks = in.Chunks.normalized()
 	}
 	if in.Search != nil {
+		keep := search.Rerank // clients that do not know reranking leave it as it was
 		search = in.Search.normalized()
+		if in.Search.Rerank == nil {
+			search.Rerank = keep
+		}
 	}
 	modelChanged := in.CredentialID != old.CredentialID || in.EmbeddingModel != old.EmbeddingModel
 	reindex := modelChanged || chunks != old.Chunks
@@ -492,22 +505,27 @@ type Document struct {
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
 
+	// Metadata are the document's key -> value pairs (see meta); search can filter on them.
+	Metadata map[string]any `json:"metadata"`
+
 	orbitID    string
 	sha        string
 	generation int64
 }
 
 const documentSelect = `SELECT id, library_id, orbit_id, name, size, sha256, status, error, enabled, pages, empty_pages, chars,
-	passages, tokens, done, generation, created_at, updated_at FROM documents`
+	passages, tokens, done, generation, created_at, updated_at, metadata_json FROM documents`
 
 func scanDocument(row interface{ Scan(...any) error }) (*Document, error) {
 	var d Document
 	var created, updated int64
+	var metadata string
 	err := row.Scan(&d.ID, &d.LibraryID, &d.orbitID, &d.Name, &d.Size, &d.sha, &d.Status, &d.Error, &d.Enabled, &d.Pages,
-		&d.EmptyPages, &d.Chars, &d.Passages, &d.Tokens, &d.Done, &d.generation, &created, &updated)
+		&d.EmptyPages, &d.Chars, &d.Passages, &d.Tokens, &d.Done, &d.generation, &created, &updated, &metadata)
 	if err != nil {
 		return nil, err
 	}
+	d.Metadata = meta.Parse(metadata)
 	d.CreatedAt, d.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
 	return &d, nil
 }

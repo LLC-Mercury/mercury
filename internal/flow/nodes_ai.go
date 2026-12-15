@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"mercury/internal/identity"
+	"mercury/internal/library/meta"
 	"mercury/internal/llm"
 )
 
@@ -258,6 +260,9 @@ type knowledgeNode struct {
 	Query     string   `json:"query"`
 	TopK      int      `json:"top_k"`
 	MinScore  float64  `json:"min_score"`
+	// Filter searches only documents whose metadata passes it. Its values
+	// may hold {{references}}; a condition whose reference comes out empty is skipped.
+	Filter *meta.Filter `json:"filter,omitempty"`
 }
 
 func (k *knowledgeNode) check(c *checker, n *cnode, cg *compiled) {
@@ -266,6 +271,116 @@ func (k *knowledgeNode) check(c *checker, n *cnode, cg *compiled) {
 	}
 	c.required(n.ID, "query", k.Query)
 	checkRefs(c, n, cg, "query", k.Query)
+	if k.Filter.Empty() {
+		return
+	}
+	if err := k.Filter.ValidateTemplate(); err != nil {
+		var ve *identity.ValidationError
+		if errors.As(err, &ve) {
+			c.err("bad_filter", n.ID, ve.Field, ve.Message)
+		}
+		return
+	}
+	conds, _ := k.Filter.Conds()
+	for i, cd := range conds {
+		for _, s := range filterTexts(cd.Value) {
+			checkRefs(c, n, cg, k.Filter.Field(i, "value"), s)
+		}
+	}
+}
+
+// filterTexts are the texts in a filter value that may hold references.
+func filterTexts(v any) []string {
+	switch x := v.(type) {
+	case string:
+		return []string{x}
+	case []any:
+		var out []string
+		for _, e := range x {
+			if s, ok := e.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// filter fills in the filter's references and checks the result.
+func (k *knowledgeNode) filter(x *exec) (*meta.Filter, error) {
+	if k.Filter.Empty() {
+		return nil, nil
+	}
+	conds, all := k.Filter.Conds()
+	out := make([]meta.Cond, 0, len(conds))
+	for _, cd := range conds {
+		if meta.Unary(cd.Op) {
+			out = append(out, meta.Cond{Key: cd.Key, Op: cd.Op})
+			continue
+		}
+		v, templated := fillFilterValue(x, cd.Value)
+		if s, ok := v.(string); ok && meta.ListOp(cd.Op) {
+			v = meta.SplitList(s)
+		}
+		if templated && emptyValue(v) {
+			continue // an optional value left blank
+		}
+		out = append(out, meta.Cond{Key: cd.Key, Op: cd.Op, Value: v})
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	f := &meta.Filter{All: out}
+	if !all {
+		f = &meta.Filter{Any: out}
+	}
+	if err := f.Validate(); err != nil {
+		var ve *identity.ValidationError
+		if errors.As(err, &ve) {
+			return nil, fmt.Errorf("the filter is not valid (%s): %s", ve.Field, ve.Message)
+		}
+		return nil, err
+	}
+	return f, nil
+}
+
+// fillFilterValue renders references in a value; a value that is one
+// reference keeps its type (a number stays a number, a list a list).
+func fillFilterValue(x *exec, v any) (any, bool) {
+	switch t := v.(type) {
+	case string:
+		if !strings.Contains(t, "{{") {
+			return t, false
+		}
+		return x.value(t), true
+	case []any:
+		out := make([]any, 0, len(t))
+		templated := false
+		for _, e := range t {
+			if s, ok := e.(string); ok && strings.Contains(s, "{{") {
+				templated = true
+				e = x.value(s)
+				if emptyValue(e) {
+					continue
+				}
+			}
+			out = append(out, e)
+		}
+		return out, templated
+	}
+	return v, false
+}
+
+func emptyValue(v any) bool {
+	switch t := v.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(t) == ""
+	case []any:
+		return len(t) == 0
+	}
+	return false
 }
 
 func (k *knowledgeNode) outputs(*cnode) []Output {
@@ -280,7 +395,17 @@ func (k *knowledgeNode) run(ctx context.Context, x *exec) (*result, error) {
 		res.outputs = map[string]any{"passages": []any{}, "text": ""}
 		return res, nil
 	}
-	found, err := x.r.svc.Search(ctx, x.r.orbitID, k.Libraries, q, k.TopK, k.MinScore)
+	filter, err := k.filter(x)
+	if err != nil {
+		return res, err
+	}
+	if filter != nil {
+		var shown any // traced as plain JSON, like other inputs
+		b, _ := json.Marshal(filter)
+		_ = json.Unmarshal(b, &shown)
+		res.inputs["filter"] = shown
+	}
+	found, err := x.r.svc.Search(ctx, x.r.orbitID, SearchCall{Libraries: k.Libraries, Query: q, TopK: k.TopK, MinScore: k.MinScore, Filter: filter})
 	if err != nil {
 		return res, err
 	}

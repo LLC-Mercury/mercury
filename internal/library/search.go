@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"mercury/internal/identity"
+	"mercury/internal/library/meta"
 	"mercury/internal/llm"
 )
 
@@ -111,6 +112,12 @@ type Hit struct {
 	Score        float64 `json:"score"`
 	Meaning      float64 `json:"meaning"`
 	Words        float64 `json:"words"`
+
+	// After reranking: Rerank is the rerank score (Score then equals it),
+	// FirstScore and FirstRank the first pass's score and 1-based place.
+	Rerank     *float64 `json:"rerank,omitempty"`
+	FirstScore float64  `json:"first_score,omitempty"`
+	FirstRank  int      `json:"first_rank,omitempty"`
 }
 
 // Query is a search request. Zero values take each library's own settings.
@@ -120,6 +127,11 @@ type Query struct {
 	Weight   float64 `json:"weight,omitempty"`
 	TopK     int     `json:"top_k,omitempty"`
 	MinScore float64 `json:"min_score,omitempty"`
+
+	// Filter keeps only documents whose metadata passes it.
+	Filter *meta.Filter `json:"filter,omitempty"`
+	// Rerank turns the library's reranking off (false); nil follows the library.
+	Rerank *bool `json:"rerank,omitempty"`
 }
 
 // SearchResult is what a search returns, with timing for the sandbox.
@@ -128,6 +140,9 @@ type SearchResult struct {
 	TookMs  int64 `json:"took_ms"`
 	Tokens  int   `json:"tokens"`
 	Partial bool  `json:"partial,omitempty"`
+	// RerankError is why reranking was skipped (a stable code); the hits
+	// are then in first-pass order.
+	RerankError string `json:"rerank_error,omitempty"`
 }
 
 // Search tries a query against libraries (the search sandbox). Viewers may search.
@@ -185,6 +200,14 @@ func (s *Service) Retrieve(ctx context.Context, orbitID string, libraryIDs []str
 	set = set.normalized()
 
 	res := &SearchResult{Hits: []Hit{}}
+	sc, err := s.scope(ctx, libs, q.Filter)
+	if err != nil {
+		return nil, err
+	}
+	if sc.none() {
+		res.TookMs = time.Since(start).Milliseconds()
+		return res, nil
+	}
 	cands := map[int64]*Hit{}
 	queryVecs := map[string][]float32{} // library ID -> unit query vector
 
@@ -210,14 +233,18 @@ func (s *Service) Retrieve(ctx context.Context, orbitID string, libraryIDs []str
 			if err != nil {
 				return nil, err
 			}
-			for _, id := range ix.nearest(signWords(vec), max(candidatesPer, set.TopK*4)) {
+			ids, err := sc.nearest(ctx, s, ix, signWords(vec), max(candidatesPer, set.TopK*4))
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range ids {
 				cands[id] = &Hit{PassageID: id}
 			}
 		}
 	}
 
 	if set.Mode != "vector" || len(queryVecs) == 0 {
-		if err := s.wordCandidates(ctx, libraryIDsOf(libs), q.Text, max(candidatesPer, set.TopK*4), cands); err != nil {
+		if err := s.wordCandidates(ctx, libraryIDsOf(libs), q.Text, max(candidatesPer, set.TopK*4), cands, sc); err != nil {
 			return nil, err
 		}
 	}
@@ -250,9 +277,7 @@ func (s *Service) Retrieve(ctx context.Context, orbitID string, libraryIDs []str
 		}
 		return res.Hits[i].PassageID < res.Hits[j].PassageID
 	})
-	if len(res.Hits) > set.TopK {
-		res.Hits = res.Hits[:set.TopK]
-	}
+	s.rerank(ctx, libs[0], set, q, res) // cuts to top_k
 	s.countHits(res.Hits)
 	res.TookMs = time.Since(start).Milliseconds()
 	return res, nil
@@ -325,13 +350,14 @@ func (s *Service) rememberQuery(key string, v []float32) {
 
 // wordCandidates adds passages matching the query's words, scored by BM25
 // relative to the best match.
-func (s *Service) wordCandidates(ctx context.Context, libraryIDs []string, text string, limit int, cands map[int64]*Hit) error {
+func (s *Service) wordCandidates(ctx context.Context, libraryIDs []string, text string, limit int, cands map[int64]*Hit, sc *scope) error {
 	match := matchQuery(text, libraryIDs)
 	if match == "" {
 		return nil
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT rowid, bm25(passages_fts) AS r FROM passages_fts WHERE passages_fts MATCH ? ORDER BY r LIMIT ?`,
-		match, limit)
+	within, args := sc.wordClause()
+	rows, err := s.db.R.QueryContext(ctx, `SELECT rowid, bm25(passages_fts) AS r FROM passages_fts WHERE passages_fts MATCH ?`+within+` ORDER BY r LIMIT ?`,
+		append(append([]any{match}, args...), limit)...)
 	if err != nil {
 		return err
 	}

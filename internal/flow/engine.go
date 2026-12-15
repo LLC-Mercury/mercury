@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"mercury/internal/library/meta"
 	"mercury/internal/llm"
 )
 
@@ -107,10 +108,20 @@ type NodeEvent struct {
 type Services interface {
 	Generate(ctx context.Context, c GenerateCall) (*GenerateResult, error)
 	Agent(ctx context.Context, c AgentCall) (*AgentResult, error)
-	Search(ctx context.Context, orbitID string, libraries []string, query string, topK int, minScore float64) ([]Passage, error)
+	Search(ctx context.Context, orbitID string, c SearchCall) ([]Passage, error)
 	Tool(ctx context.Context, orbitID, connectorID, tool string, args map[string]any) (text string, failed bool, err error)
 	HTTP(staticHost bool) HTTPDoer
 	Code(ctx context.Context, code string, input map[string]any, timeout time.Duration) (map[string]any, string, error)
+}
+
+// SearchCall is one knowledge search. Zero TopK and MinScore take the
+// libraries' own settings; a nil Filter searches every document.
+type SearchCall struct {
+	Libraries []string
+	Query     string
+	TopK      int
+	MinScore  float64
+	Filter    *meta.Filter
 }
 
 // GenerateCall is one model call.

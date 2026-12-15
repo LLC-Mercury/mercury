@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"mercury/internal/library/meta"
 	"mercury/internal/llm"
 )
 
@@ -20,6 +21,8 @@ type Knowledge struct {
 	// AsTool lets an agent search when it decides to, instead of searching
 	// every question before the answer.
 	AsTool bool `json:"as_tool,omitempty"`
+	// Filter searches only documents whose metadata passes it.
+	Filter *meta.Filter `json:"filter,omitempty"`
 }
 
 // Citation is a passage an answer was given with.
@@ -33,9 +36,24 @@ type Citation struct {
 	Content      string  `json:"content"`
 }
 
+// RetrieveOptions is one knowledge search. Zero TopK and MinScore take the
+// libraries' own settings; a nil Filter searches every document.
+type RetrieveOptions struct {
+	Libraries []string
+	Query     string
+	TopK      int
+	MinScore  float64
+	Filter    *meta.Filter
+}
+
 // Retriever searches libraries. It is set at startup (the library package
 // depends on this one, not the other way round).
-type Retriever func(ctx context.Context, orbitID string, libraryIDs []string, query string, topK int, minScore float64) ([]Citation, error)
+type Retriever func(ctx context.Context, orbitID string, o RetrieveOptions) ([]Citation, error)
+
+// retrieveOptions is what an assistant's knowledge settings search with.
+func (k Knowledge) retrieveOptions(query string) RetrieveOptions {
+	return RetrieveOptions{Libraries: k.Libraries, Query: query, TopK: k.TopK, MinScore: k.MinScore, Filter: k.Filter}
+}
 
 // SetRetriever connects library search.
 func (s *Service) SetRetriever(r Retriever) { s.retriever = r }
@@ -60,7 +78,7 @@ func (s *Service) knowledge(ctx context.Context, orbitID string, k Knowledge, qu
 			}
 		}
 	}
-	cites, err := s.retriever(ctx, orbitID, k.Libraries, search, k.TopK, k.MinScore)
+	cites, err := s.retriever(ctx, orbitID, k.retrieveOptions(search))
 	if err != nil {
 		cites = nil
 	}
@@ -123,5 +141,9 @@ func (s *Service) validateKnowledge(ctx context.Context, orbitID string, k *Know
 	if k.MinScore < 0 || k.MinScore > 1 {
 		return validation("min_score", "invalid", "must be between 0 and 1")
 	}
-	return nil
+	if k.Filter.Empty() {
+		k.Filter = nil
+		return nil
+	}
+	return k.Filter.Validate()
 }

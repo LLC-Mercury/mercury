@@ -298,8 +298,8 @@ func (t toolbox) Bind(ctx context.Context, orbitID string, refs []studio.ToolRef
 
 // libraryRetriever lets assistants search libraries.
 func libraryRetriever(lib *library.Service) studio.Retriever {
-	return func(ctx context.Context, orbitID string, libraryIDs []string, query string, topK int, minScore float64) ([]studio.Citation, error) {
-		res, err := lib.Retrieve(ctx, orbitID, libraryIDs, library.Query{Text: query, TopK: topK, MinScore: minScore})
+	return func(ctx context.Context, orbitID string, o studio.RetrieveOptions) ([]studio.Citation, error) {
+		res, err := lib.Retrieve(ctx, orbitID, o.Libraries, library.Query{Text: o.Query, TopK: o.TopK, MinScore: o.MinScore, Filter: o.Filter})
 		if err != nil {
 			return nil, err
 		}
