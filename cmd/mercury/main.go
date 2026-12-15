@@ -101,8 +101,9 @@ func run(args []string) error {
 		MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20,
 		Log:       log,
 		Notify: func(orbitID, typ string, data any) {
-			b, _ := json.Marshal(data)
-			bus.Publish("orbit:"+orbitID, typ, b)
+			// Publish encodes data itself: passing bytes here would send
+			// the console a base64 string instead of the object.
+			bus.Publish("orbit:"+orbitID, typ, data)
 		},
 	})
 	studioSvc.SetRetriever(libraryRetriever(librarySvc))

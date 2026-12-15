@@ -220,7 +220,7 @@ func (s *Service) embedRows(ctx context.Context, d *Document, lib *Library, batc
 	}
 	if len(missing) > 0 {
 		if err := s.models.CheckBudget(ctx, d.orbitID); err != nil {
-			return 0, &DocumentError{Code: "spend_limit"}
+			return 0, &DocumentError{Code: "spend_limit_reached"}
 		}
 		emb, err := s.models.Embedder(ctx, d.orbitID, lib.CredentialID)
 		if err != nil {

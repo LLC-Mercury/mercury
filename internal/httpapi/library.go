@@ -46,7 +46,7 @@ func (s *Server) libraryError(w http.ResponseWriter, r *http.Request, err error)
 	var de *library.DocumentError
 	if errors.As(err, &de) {
 		status := http.StatusUnprocessableEntity
-		if de.Code == "spend_limit" {
+		if de.Code == "spend_limit" || de.Code == "spend_limit_reached" {
 			writeError(w, http.StatusPaymentRequired, "spend_limit_reached", "the orbit has reached its monthly spend limit")
 			return
 		}
