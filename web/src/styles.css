@@ -4547,6 +4547,8 @@ button.insight-tile:hover {
   }
   .notify-chat-actions {
     grid-column: 1 / -1;
+  }
+}
 
 /* ---------- «Ждать человека»: shared bits and the answer page ---------- */
 
