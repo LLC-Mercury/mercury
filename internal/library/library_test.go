@@ -436,3 +436,14 @@ func TestNearestFindsClosest(t *testing.T) {
 		t.Fatalf("nearest = %v", got)
 	}
 }
+
+func TestSplitKeepsPageBoundary(t *testing.T) {
+	doc := &extract.Doc{Pages: []extract.Page{{Number: 1, Text: "The quick brown"}, {Number: 2, Text: "fox jumps over"}}}
+	got := Split(doc, DefaultChunks)
+	if len(got) != 1 {
+		t.Fatalf("chunks = %d, want 1", len(got))
+	}
+	if strings.Contains(got[0].Content, "brownfox") || !strings.Contains(got[0].Content, "brown") || !strings.Contains(got[0].Content, "fox") {
+		t.Fatalf("content = %q: pages ran together", got[0].Content)
+	}
+}

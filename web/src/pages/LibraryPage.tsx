@@ -202,6 +202,9 @@ export function LibraryPage(props: {
 function upsert(list: LibraryDocument[], d: LibraryDocument) {
   const i = list.findIndex((x) => x.id === d.id);
   if (i < 0) return [d, ...list];
+  // An action's reply can arrive after the live event of a later change (a
+  // fast reindex finishes first): an older state never replaces a newer one.
+  if (Date.parse(list[i].updated_at) > Date.parse(d.updated_at)) return list;
   const next = list.slice();
   next[i] = { ...list[i], ...d }; // keeps fields only the list carries (a document's source)
   return next;
@@ -934,7 +937,7 @@ function Settings(props: {
           <input value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
         </label>
         <label className="field">
-          <span className="field-label">{t.fields.description}</span>
+          <span className="field-label">{t.tools.description}</span>
           <textarea
             rows={2}
             maxLength={500}

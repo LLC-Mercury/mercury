@@ -161,7 +161,11 @@ func Split(doc *extract.Doc, set ChunkSettings) []Chunk {
 				pieces = append(pieces, piece{hardBreak: true})
 			}
 		}
-		// A new page is a soft boundary: passages may continue across it.
+		// A new page is a soft boundary: passages may continue across it,
+		// but its last word must not run into the next page's first.
+		if len(pieces) > 0 && !pieces[len(pieces)-1].hardBreak {
+			pieces[len(pieces)-1].text += "\n\n"
+		}
 	}
 	return merge(pieces, set)
 }
