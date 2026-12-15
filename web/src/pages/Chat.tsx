@@ -9,6 +9,7 @@ import {
 import { type ChatBackend, type ChatMessage, type Conversation } from "../api";
 import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
+import { Sources } from "../components/Sources";
 
 type Props = {
   backend: ChatBackend;
@@ -136,6 +137,7 @@ export function Chat({
               cost: r.cost,
               model: r.model ?? x.model,
               fallback: r.fallback,
+              citations: r.citations,
             })),
           error: (code, message) =>
             patchLast((x) => ({
@@ -237,6 +239,7 @@ export function Chat({
                 />
               )}
             </div>
+            {msg.status !== "streaming" && <Sources citations={msg.citations} />}
             {msg.status === "error" && (
               <p className="form-error">{msg.error}</p>
             )}

@@ -73,6 +73,8 @@ type ProviderInfo struct {
 	KeysURL        string       `json:"keys_url,omitempty"`
 	Options        []OptionSpec `json:"options,omitempty"`
 	Capabilities   []string     `json:"capabilities"`
+	// EmbeddingModels suggests embedding models, the usual choice first.
+	EmbeddingModels []string `json:"embedding_models,omitempty"`
 }
 
 // Catalog lists the supported provider kinds.

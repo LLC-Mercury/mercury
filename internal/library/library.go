@@ -1,0 +1,715 @@
+// Package library owns libraries (knowledge bases): uploaded documents, the
+// passages cut from them, their embeddings, and search over them.
+package library
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"mercury/internal/identity"
+	"mercury/internal/jobs"
+	"mercury/internal/library/extract"
+	"mercury/internal/llm"
+	"mercury/internal/store"
+)
+
+// Roles answers "what is this account's role in this orbit".
+type Roles interface {
+	Role(ctx context.Context, orbitID, accountID string) (string, error)
+}
+
+// Models gives access to the orbit's provider keys for embeddings and to its spend.
+type Models interface {
+	Embedder(ctx context.Context, orbitID, credID string) (llm.Embedder, error)
+	CheckBudget(ctx context.Context, orbitID string) error
+	ChargeEmbedding(ctx context.Context, orbitID, libraryID, credID, model string, tokens int) error
+}
+
+var rank = map[string]int{identity.RoleViewer: 1, identity.RoleEditor: 2, identity.RoleAdmin: 3, identity.RoleOwner: 4}
+
+// JobIndex is the job kind that indexes one document.
+const JobIndex = "library.index"
+
+// Options configure the service.
+type Options struct {
+	// FilesDir keeps uploaded files.
+	FilesDir string
+	// MaxUpload is the largest accepted file in bytes.
+	MaxUpload int64
+	// Notify, if set, tells open consoles that a library or document changed.
+	Notify func(orbitID, typ string, data any)
+	Log    *slog.Logger
+	Now    func() time.Time
+}
+
+// Service is the library API.
+type Service struct {
+	db     *store.DB
+	roles  Roles
+	models Models
+	queue  *jobs.Queue
+	opt    Options
+
+	mu      sync.Mutex
+	indexes map[string]*memIndex
+	queries sync.Map // query embedding cache: key -> []float32
+}
+
+// New wires the service and registers its job handler on queue.
+func New(db *store.DB, roles Roles, models Models, queue *jobs.Queue, opt Options) *Service {
+	if opt.Now == nil {
+		opt.Now = time.Now
+	}
+	if opt.Log == nil {
+		opt.Log = slog.Default()
+	}
+	if opt.MaxUpload <= 0 {
+		opt.MaxUpload = 15 << 20
+	}
+	if opt.Notify == nil {
+		opt.Notify = func(string, string, any) {}
+	}
+	s := &Service{db: db, roles: roles, models: models, queue: queue, opt: opt, indexes: map[string]*memIndex{}}
+	queue.Register(JobIndex, s.handleIndex)
+	return s
+}
+
+func (s *Service) require(ctx context.Context, orbitID, actor, min string) error {
+	role, err := s.roles.Role(ctx, orbitID, actor)
+	if err != nil {
+		return err
+	}
+	if rank[role] < rank[min] {
+		return identity.ErrForbidden
+	}
+	return nil
+}
+
+func validation(field, reason, msg string) error {
+	return &identity.ValidationError{Field: field, Reason: reason, Message: msg}
+}
+
+func notFound(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return identity.ErrNotFound
+	}
+	return err
+}
+
+// --- libraries ---
+
+// SearchSettings are a library's defaults for search.
+type SearchSettings struct {
+	// Mode is hybrid (meaning and words), vector (meaning) or keyword (words).
+	Mode string `json:"mode"`
+	// Weight is the share of meaning in a hybrid score, 0..1.
+	Weight   float64 `json:"weight"`
+	TopK     int     `json:"top_k"`
+	MinScore float64 `json:"min_score"`
+}
+
+// DefaultSearch is what new libraries start with.
+var DefaultSearch = SearchSettings{Mode: "hybrid", Weight: 0.7, TopK: 5, MinScore: 0.3}
+
+func (s SearchSettings) normalized() SearchSettings {
+	switch s.Mode {
+	case "hybrid", "vector", "keyword":
+	default:
+		s.Mode = DefaultSearch.Mode
+	}
+	if s.Weight <= 0 || s.Weight > 1 {
+		if s.Mode == "hybrid" {
+			s.Weight = DefaultSearch.Weight
+		}
+	}
+	if s.TopK <= 0 {
+		s.TopK = DefaultSearch.TopK
+	}
+	s.TopK = min(s.TopK, 20)
+	s.MinScore = min(max(s.MinScore, 0), 1)
+	return s
+}
+
+// Library is a knowledge base.
+type Library struct {
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	Description    string         `json:"description"`
+	CredentialID   string         `json:"credential_id"`
+	EmbeddingModel string         `json:"embedding_model"`
+	Dims           int            `json:"dims"`
+	Chunks         ChunkSettings  `json:"chunks"`
+	Search         SearchSettings `json:"search"`
+	Documents      int            `json:"documents"`
+	Passages       int            `json:"passages"`
+	Size           int64          `json:"size"`
+	Pending        int            `json:"pending"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
+
+	orbitID      string
+	indexVersion int64
+}
+
+// Semantic reports whether the library searches by meaning.
+func (l *Library) Semantic() bool { return l.CredentialID != "" && l.EmbeddingModel != "" }
+
+// LibraryInput creates or changes a library.
+type LibraryInput struct {
+	Name           string          `json:"name"`
+	Description    string          `json:"description"`
+	CredentialID   string          `json:"credential_id"`
+	EmbeddingModel string          `json:"embedding_model"`
+	Chunks         *ChunkSettings  `json:"chunks"`
+	Search         *SearchSettings `json:"search"`
+}
+
+const librarySelect = `SELECT l.id, l.orbit_id, l.name, l.description, COALESCE(l.credential_id, ''), l.embedding_model, l.dims,
+	l.chunk_json, l.search_json, l.index_version, l.created_at, l.updated_at,
+	(SELECT COUNT(*) FROM documents d WHERE d.library_id = l.id),
+	(SELECT COALESCE(SUM(d.passages), 0) FROM documents d WHERE d.library_id = l.id AND d.status = 'ready'),
+	(SELECT COALESCE(SUM(d.size), 0) FROM documents d WHERE d.library_id = l.id),
+	(SELECT COUNT(*) FROM documents d WHERE d.library_id = l.id AND d.status IN ('queued', 'parsing', 'chunking', 'embedding'))
+	FROM libraries l`
+
+func scanLibrary(row interface{ Scan(...any) error }) (*Library, error) {
+	var l Library
+	var chunks, search string
+	var created, updated int64
+	err := row.Scan(&l.ID, &l.orbitID, &l.Name, &l.Description, &l.CredentialID, &l.EmbeddingModel, &l.Dims,
+		&chunks, &search, &l.indexVersion, &created, &updated, &l.Documents, &l.Passages, &l.Size, &l.Pending)
+	if err != nil {
+		return nil, err
+	}
+	l.Chunks = DefaultChunks
+	_ = json.Unmarshal([]byte(chunks), &l.Chunks)
+	l.Chunks = l.Chunks.normalized()
+	l.Search = DefaultSearch
+	_ = json.Unmarshal([]byte(search), &l.Search)
+	l.Search = l.Search.normalized()
+	if !l.Semantic() {
+		l.Search.Mode = "keyword"
+	}
+	l.CreatedAt, l.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
+	return &l, nil
+}
+
+// ListLibraries returns the orbit's libraries, oldest first.
+func (s *Service) ListLibraries(ctx context.Context, orbitID, actor string) ([]Library, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.R.QueryContext(ctx, librarySelect+` WHERE l.orbit_id = ? ORDER BY l.created_at`, orbitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Library{}
+	for rows.Next() {
+		l, err := scanLibrary(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *l)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) library(ctx context.Context, orbitID, id string) (*Library, error) {
+	l, err := scanLibrary(s.db.R.QueryRowContext(ctx, librarySelect+` WHERE l.id = ? AND l.orbit_id = ?`, id, orbitID))
+	return l, notFound(err)
+}
+
+// GetLibrary returns one library.
+func (s *Service) GetLibrary(ctx context.Context, orbitID, id, actor string) (*Library, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	return s.library(ctx, orbitID, id)
+}
+
+func (s *Service) checkInput(ctx context.Context, orbitID string, in *LibraryInput) error {
+	in.Name = strings.TrimSpace(in.Name)
+	in.Description = strings.TrimSpace(in.Description)
+	in.EmbeddingModel = strings.TrimSpace(in.EmbeddingModel)
+	switch {
+	case in.Name == "":
+		return validation("name", "required", "name is required")
+	case utf8.RuneCountInString(in.Name) > 80:
+		return validation("name", "too_long", "name is longer than 80 characters")
+	case utf8.RuneCountInString(in.Description) > 500:
+		return validation("description", "too_long", "description is longer than 500 characters")
+	case (in.CredentialID == "") != (in.EmbeddingModel == ""):
+		return validation("embedding_model", "required", "choose both a provider and an embedding model, or neither")
+	case len(in.EmbeddingModel) > 200:
+		return validation("embedding_model", "too_long", "model name is too long")
+	}
+	if in.CredentialID != "" {
+		var n int
+		if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM provider_credentials WHERE id = ? AND orbit_id = ?`,
+			in.CredentialID, orbitID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return validation("credential_id", "not_found", "provider not found")
+		}
+	}
+	if in.Chunks != nil && in.Chunks.Separator != "" && utf8.RuneCountInString(in.Chunks.Separator) > 20 {
+		return validation("separator", "too_long", "separator is longer than 20 characters")
+	}
+	return nil
+}
+
+// CreateLibrary adds a library. Editors and above may create libraries.
+func (s *Service) CreateLibrary(ctx context.Context, orbitID, actor string, in LibraryInput) (*Library, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return nil, err
+	}
+	if err := s.checkInput(ctx, orbitID, &in); err != nil {
+		return nil, err
+	}
+	chunks, search := DefaultChunks, DefaultSearch
+	if in.Chunks != nil {
+		chunks = in.Chunks.normalized()
+	}
+	if in.Search != nil {
+		search = in.Search.normalized()
+	}
+	cj, _ := json.Marshal(chunks)
+	sj, _ := json.Marshal(search)
+	id := uuid.Must(uuid.NewV7()).String()
+	now := s.opt.Now().UnixMilli()
+	_, err := s.db.W.ExecContext(ctx, `INSERT INTO libraries(id, orbit_id, name, description, credential_id, embedding_model, chunk_json, search_json, created_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?)`,
+		id, orbitID, in.Name, in.Description, in.CredentialID, in.EmbeddingModel, string(cj), string(sj), actor, now, now)
+	if err != nil {
+		return nil, err
+	}
+	return s.library(ctx, orbitID, id)
+}
+
+// UpdateLibrary changes a library. A new embedding model or new chunk
+// settings reindex every document; the embedding cache keeps unchanged
+// passages free.
+func (s *Service) UpdateLibrary(ctx context.Context, orbitID, id, actor string, in LibraryInput) (*Library, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return nil, err
+	}
+	old, err := s.library(ctx, orbitID, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkInput(ctx, orbitID, &in); err != nil {
+		return nil, err
+	}
+	chunks, search := old.Chunks, old.Search
+	if in.Chunks != nil {
+		chunks = in.Chunks.normalized()
+	}
+	if in.Search != nil {
+		search = in.Search.normalized()
+	}
+	modelChanged := in.CredentialID != old.CredentialID || in.EmbeddingModel != old.EmbeddingModel
+	reindex := modelChanged || chunks != old.Chunks
+	cj, _ := json.Marshal(chunks)
+	sj, _ := json.Marshal(search)
+	now := s.opt.Now().UnixMilli()
+	var docs []string
+	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		dims := "dims"
+		if modelChanged {
+			dims = "0"
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE libraries SET name = ?, description = ?, credential_id = NULLIF(?, ''), embedding_model = ?,
+			chunk_json = ?, search_json = ?, dims = `+dims+`, updated_at = ? WHERE id = ?`,
+			in.Name, in.Description, in.CredentialID, in.EmbeddingModel, string(cj), string(sj), now, id); err != nil {
+			return err
+		}
+		if !reindex {
+			return nil
+		}
+		var err error
+		docs, err = requeueAll(ctx, tx, id, now)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.enqueue(ctx, docs)
+	l, err := s.library(ctx, orbitID, id)
+	if err == nil {
+		s.opt.Notify(orbitID, "library.updated", l)
+	}
+	return l, err
+}
+
+// requeueAll marks every document of a library for indexing again.
+func requeueAll(ctx context.Context, tx *sql.Tx, libraryID string, now int64) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `UPDATE documents SET status = 'queued', error = '', done = 0, generation = generation + 1, updated_at = ?
+		WHERE library_id = ? RETURNING id`, now, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// DeleteLibrary removes a library with its documents and passages.
+func (s *Service) DeleteLibrary(ctx context.Context, orbitID, id, actor string) error {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return err
+	}
+	var hashes []string
+	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT sha256 FROM documents WHERE library_id = ?`, id)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var h string
+			if err := rows.Scan(&h); err != nil {
+				rows.Close()
+				return err
+			}
+			hashes = append(hashes, h)
+		}
+		rows.Close()
+		res, err := tx.ExecContext(ctx, `DELETE FROM libraries WHERE id = ? AND orbit_id = ?`, id, orbitID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return identity.ErrNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	s.dropIndex(id)
+	for _, h := range hashes {
+		s.removeFileIfUnused(ctx, h)
+	}
+	return nil
+}
+
+// --- files ---
+
+func (s *Service) filePath(sha string) string {
+	return filepath.Join(s.opt.FilesDir, sha[:2], sha)
+}
+
+// storeFile writes r to the content-addressed store and returns its hash and size.
+func (s *Service) storeFile(r io.Reader) (string, int64, error) {
+	if err := os.MkdirAll(s.opt.FilesDir, 0o700); err != nil {
+		return "", 0, err
+	}
+	tmp, err := os.CreateTemp(s.opt.FilesDir, "upload-*")
+	if err != nil {
+		return "", 0, err
+	}
+	defer os.Remove(tmp.Name())
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r, s.opt.MaxUpload+1))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	if n > s.opt.MaxUpload {
+		return "", 0, validation("file", "too_large", fmt.Sprintf("file is larger than %d MB", s.opt.MaxUpload>>20))
+	}
+	if n == 0 {
+		return "", 0, validation("file", "empty", "file is empty")
+	}
+	sha := hex.EncodeToString(h.Sum(nil))
+	dst := s.filePath(sha)
+	if _, err := os.Stat(dst); err == nil {
+		return sha, n, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return "", 0, err
+	}
+	if err := os.Rename(tmp.Name(), dst); err != nil {
+		return "", 0, err
+	}
+	return sha, n, nil
+}
+
+func (s *Service) removeFileIfUnused(ctx context.Context, sha string) {
+	var n int
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM documents WHERE sha256 = ?`, sha).Scan(&n); err == nil && n == 0 {
+		_ = os.Remove(s.filePath(sha))
+	}
+}
+
+// --- documents ---
+
+// Document is an uploaded file and its indexing state.
+type Document struct {
+	ID         string    `json:"id"`
+	LibraryID  string    `json:"library_id"`
+	Name       string    `json:"name"`
+	Size       int64     `json:"size"`
+	Status     string    `json:"status"`
+	Error      string    `json:"error,omitempty"`
+	Enabled    bool      `json:"enabled"`
+	Pages      int       `json:"pages"`
+	EmptyPages int       `json:"empty_pages"`
+	Chars      int       `json:"chars"`
+	Passages   int       `json:"passages"`
+	Tokens     int       `json:"tokens"`
+	Done       int       `json:"done"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+
+	orbitID    string
+	sha        string
+	generation int64
+}
+
+const documentSelect = `SELECT id, library_id, orbit_id, name, size, sha256, status, error, enabled, pages, empty_pages, chars,
+	passages, tokens, done, generation, created_at, updated_at FROM documents`
+
+func scanDocument(row interface{ Scan(...any) error }) (*Document, error) {
+	var d Document
+	var created, updated int64
+	err := row.Scan(&d.ID, &d.LibraryID, &d.orbitID, &d.Name, &d.Size, &d.sha, &d.Status, &d.Error, &d.Enabled, &d.Pages,
+		&d.EmptyPages, &d.Chars, &d.Passages, &d.Tokens, &d.Done, &d.generation, &created, &updated)
+	if err != nil {
+		return nil, err
+	}
+	d.CreatedAt, d.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
+	return &d, nil
+}
+
+func (s *Service) document(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, orbitID, libraryID, id string) (*Document, error) {
+	d, err := scanDocument(q.QueryRowContext(ctx, documentSelect+` WHERE id = ? AND library_id = ? AND orbit_id = ?`, id, libraryID, orbitID))
+	return d, notFound(err)
+}
+
+// ListDocuments returns a library's documents, newest first.
+func (s *Service) ListDocuments(ctx context.Context, orbitID, libraryID, actor string) ([]Document, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	if _, err := s.library(ctx, orbitID, libraryID); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.R.QueryContext(ctx, documentSelect+` WHERE library_id = ? ORDER BY created_at DESC`, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Document{}
+	for rows.Next() {
+		d, err := scanDocument(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *d)
+	}
+	return out, rows.Err()
+}
+
+// Upload stores a file and queues it for indexing.
+func (s *Service) Upload(ctx context.Context, orbitID, libraryID, actor, name string, r io.Reader) (*Document, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return nil, err
+	}
+	if _, err := s.library(ctx, orbitID, libraryID); err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(filepath.Base(strings.ReplaceAll(name, `\`, "/")))
+	switch {
+	case name == "" || name == "." || name == "/":
+		return nil, validation("file", "required", "file name is required")
+	case utf8.RuneCountInString(name) > 200:
+		return nil, validation("file", "too_long", "file name is longer than 200 characters")
+	case !extract.Supported(name):
+		return nil, validation("file", "unsupported", "this file type is not supported")
+	}
+	sha, size, err := s.storeFile(r)
+	if err != nil {
+		return nil, err
+	}
+	id := uuid.Must(uuid.NewV7()).String()
+	now := s.opt.Now().UnixMilli()
+	_, err = s.db.W.ExecContext(ctx, `INSERT INTO documents(id, library_id, orbit_id, name, size, sha256, status, created_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`, id, libraryID, orbitID, name, size, sha, actor, now, now)
+	if err != nil {
+		return nil, err
+	}
+	s.enqueue(ctx, []string{id})
+	d, err := s.document(ctx, s.db.R, orbitID, libraryID, id)
+	if err == nil {
+		s.opt.Notify(orbitID, "document.updated", d)
+	}
+	return d, err
+}
+
+func (s *Service) enqueue(ctx context.Context, ids []string) {
+	for _, id := range ids {
+		if _, err := s.queue.Enqueue(ctx, JobIndex, indexJob{DocumentID: id}, jobs.EnqueueOptions{MaxAttempts: 3}); err != nil {
+			s.opt.Log.Error("enqueue index", "document", id, "err", err)
+		}
+	}
+}
+
+// DocumentAction changes a document: pause, resume, reindex, enable, disable.
+func (s *Service) DocumentAction(ctx context.Context, orbitID, libraryID, id, actor, action string) (*Document, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return nil, err
+	}
+	d, err := s.document(ctx, s.db.R, orbitID, libraryID, id)
+	if err != nil {
+		return nil, err
+	}
+	now := s.opt.Now().UnixMilli()
+	requeue := false
+	switch action {
+	case "pause":
+		if !d.indexing() {
+			return d, nil
+		}
+		_, err = s.db.W.ExecContext(ctx, `UPDATE documents SET status = 'paused', generation = generation + 1, updated_at = ? WHERE id = ?`, now, id)
+	case "resume", "reindex":
+		if action == "resume" && d.Status != "paused" {
+			return d, nil
+		}
+		_, err = s.db.W.ExecContext(ctx, `UPDATE documents SET status = 'queued', error = '', done = 0, generation = generation + 1, updated_at = ? WHERE id = ?`, now, id)
+		requeue = true
+	case "enable", "disable":
+		err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `UPDATE documents SET enabled = ?, updated_at = ? WHERE id = ?`, action == "enable", now, id); err != nil {
+				return err
+			}
+			return bumpIndex(ctx, tx, libraryID)
+		})
+	default:
+		return nil, validation("action", "invalid", "unknown action")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if requeue {
+		s.enqueue(ctx, []string{id})
+	}
+	d, err = s.document(ctx, s.db.R, orbitID, libraryID, id)
+	if err == nil {
+		s.opt.Notify(orbitID, "document.updated", d)
+	}
+	return d, err
+}
+
+func (d *Document) indexing() bool {
+	switch d.Status {
+	case "queued", "parsing", "chunking", "embedding":
+		return true
+	}
+	return false
+}
+
+// DeleteDocument removes a document and its passages.
+func (s *Service) DeleteDocument(ctx context.Context, orbitID, libraryID, id, actor string) error {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return err
+	}
+	d, err := s.document(ctx, s.db.R, orbitID, libraryID, id)
+	if err != nil {
+		return err
+	}
+	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM documents WHERE id = ?`, id); err != nil {
+			return err
+		}
+		return bumpIndex(ctx, tx, libraryID)
+	})
+	if err != nil {
+		return err
+	}
+	s.removeFileIfUnused(ctx, d.sha)
+	s.opt.Notify(orbitID, "document.deleted", map[string]string{"id": id, "library_id": libraryID})
+	return nil
+}
+
+func bumpIndex(ctx context.Context, tx *sql.Tx, libraryID string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE libraries SET index_version = index_version + 1 WHERE id = ?`, libraryID)
+	return err
+}
+
+// Preview cuts a stored document with the given settings without saving,
+// so people can tune chunking before reindexing.
+func (s *Service) Preview(ctx context.Context, orbitID, libraryID, id, actor string, set ChunkSettings) ([]Chunk, int, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, 0, err
+	}
+	d, err := s.document(ctx, s.db.R, orbitID, libraryID, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	doc, err := s.extract(d)
+	if err != nil {
+		return nil, 0, err
+	}
+	chunks := Split(doc, set)
+	total := len(chunks)
+	return chunks[:min(total, 30)], total, nil
+}
+
+// DocumentError is why a document could not be indexed. Code is stable.
+type DocumentError struct {
+	Code   string
+	Detail string
+}
+
+func (e *DocumentError) Error() string {
+	if e.Detail == "" {
+		return e.Code
+	}
+	return e.Code + ": " + e.Detail
+}
+
+func (s *Service) extract(d *Document) (*extract.Doc, error) {
+	data, err := os.ReadFile(s.filePath(d.sha))
+	if err != nil {
+		return nil, &DocumentError{Code: "file_missing"}
+	}
+	doc, err := extract.File(d.Name, data)
+	switch {
+	case errors.Is(err, extract.ErrTruncated):
+	case errors.Is(err, extract.ErrUnsupported):
+		return nil, &DocumentError{Code: "unsupported"}
+	case err != nil && strings.Contains(err.Error(), "password"):
+		return nil, &DocumentError{Code: "encrypted"}
+	case err != nil:
+		return nil, &DocumentError{Code: "damaged", Detail: err.Error()}
+	}
+	return doc, nil
+}

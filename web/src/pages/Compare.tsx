@@ -6,9 +6,10 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { api, type CompareBody, type Provider } from "../api";
+import { api, type Citation, type CompareBody, type Provider } from "../api";
 import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
+import { Sources } from "../components/Sources";
 import { ModelPicker } from "./ModelPicker";
 
 type Turn = {
@@ -20,6 +21,7 @@ type Turn = {
   tokensOut: number;
   latency: number;
   cost: number | null;
+  citations?: Citation[];
 };
 
 type Column = {
@@ -147,6 +149,7 @@ export function Compare(props: {
                   tokensOut: r.usage.output_tokens,
                   latency: r.latency_ms,
                   cost: r.cost,
+                  citations: r.citations,
                 })),
               error: (code, message) =>
                 patchTurn(col.id, (x) => ({
@@ -308,6 +311,7 @@ export function Compare(props: {
                           />
                         )}
                       </div>
+                      {x.status !== "streaming" && <Sources citations={x.citations} />}
                       {x.status === "error" && (
                         <p className="form-error">{x.error}</p>
                       )}

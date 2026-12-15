@@ -14,6 +14,7 @@ import { useI18n } from "../i18n";
 import { Access } from "./Access";
 import { Chat } from "./Chat";
 import { Compare } from "./Compare";
+import { KnowledgePicker } from "./KnowledgePicker";
 import { ModelPicker } from "./ModelPicker";
 
 type Draft = { name: string; config: AssistantConfig };
@@ -289,6 +290,12 @@ export function AssistantStudio(props: {
                     ))}
                   </p>
                 )}
+
+                <KnowledgePicker
+                  orbitId={orbit.id}
+                  value={c.knowledge}
+                  onChange={(knowledge) => setConfig({ knowledge })}
+                />
 
                 <label className="field">
                   <span className="field-label">{t.greeting}</span>

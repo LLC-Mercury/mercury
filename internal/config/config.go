@@ -45,6 +45,8 @@ type Config struct {
 	// ExtraCAFile adds root certificates (PEM) for outbound calls, such as
 	// the Russian Trusted Root CA that GigaChat's servers use.
 	ExtraCAFile string
+	// MaxUploadMB is the largest document a library accepts.
+	MaxUploadMB int
 
 	// MasterKey is the 32-byte root key: it wraps per-orbit data keys and
 	// derives the JWT signing key. Never logged.
@@ -75,6 +77,7 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&c.MetricsToken, "metrics-token", env("MERCURY_METRICS_TOKEN", ""), "bearer token required for /metrics (empty: open)")
 	fs.BoolVar(&c.AllowPrivateEgress, "allow-private-egress", envBool("MERCURY_ALLOW_PRIVATE_EGRESS", false), "allow provider URLs in private networks (local Ollama, LM Studio)")
 	fs.StringVar(&c.ExtraCAFile, "extra-ca", env("MERCURY_EXTRA_CA_FILE", ""), "PEM file with extra root certificates for providers (e.g. Russian Trusted Root CA for GigaChat)")
+	fs.IntVar(&c.MaxUploadMB, "max-upload-mb", envInt("MERCURY_MAX_UPLOAD_MB", 15), "largest document a library accepts, in MB")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}

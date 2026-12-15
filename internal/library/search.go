@@ -1,0 +1,550 @@
+package library
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"mercury/internal/identity"
+	"mercury/internal/llm"
+)
+
+// memIndex holds a library's sign bits in memory for the first search pass.
+type memIndex struct {
+	version int64
+	words   int
+	ids     []int64
+	bits    []uint64
+}
+
+func (s *Service) dropIndex(libraryID string) {
+	s.mu.Lock()
+	delete(s.indexes, libraryID)
+	s.mu.Unlock()
+}
+
+// index returns the library's in-memory index, rebuilding it when the
+// stored version moved (any process may have changed the passages).
+func (s *Service) memIndex(ctx context.Context, lib *Library) (*memIndex, error) {
+	s.mu.Lock()
+	ix := s.indexes[lib.ID]
+	s.mu.Unlock()
+	if ix != nil && ix.version == lib.indexVersion {
+		return ix, nil
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT p.id, p.bits FROM passages p JOIN documents d ON d.id = p.document_id
+		WHERE p.library_id = ? AND p.enabled = 1 AND d.enabled = 1 AND p.bits IS NOT NULL`, lib.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ix = &memIndex{version: lib.indexVersion, words: (lib.Dims + 63) / 64}
+	for rows.Next() {
+		var id int64
+		var b []byte
+		if err := rows.Scan(&id, &b); err != nil {
+			return nil, err
+		}
+		if len(b) != ix.words*8 {
+			continue
+		}
+		ix.ids = append(ix.ids, id)
+		ix.bits = append(ix.bits, toWords(b)...)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.indexes[lib.ID] = ix
+	s.mu.Unlock()
+	return ix, nil
+}
+
+// nearest returns up to n passage IDs with the fewest differing sign bits.
+// Distances are bounded by the dimension count, so a counting pass finds
+// the cut-off without sorting all passages.
+func (ix *memIndex) nearest(q []uint64, n int) []int64 {
+	total := len(ix.ids)
+	if total == 0 || n <= 0 {
+		return nil
+	}
+	if n >= total {
+		return append([]int64(nil), ix.ids...)
+	}
+	dist := make([]uint16, total)
+	counts := make([]int, ix.words*64+1)
+	for i := 0; i < total; i++ {
+		d := hamming(ix.bits[i*ix.words:(i+1)*ix.words], q)
+		dist[i] = uint16(d)
+		counts[d]++
+	}
+	cut, acc := 0, 0
+	for ; cut < len(counts); cut++ {
+		acc += counts[cut]
+		if acc >= n {
+			break
+		}
+	}
+	out := make([]int64, 0, acc)
+	for i, d := range dist {
+		if int(d) <= cut {
+			out = append(out, ix.ids[i])
+		}
+	}
+	return out
+}
+
+// Hit is one passage found by a search.
+type Hit struct {
+	PassageID    int64   `json:"passage_id"`
+	DocumentID   string  `json:"document_id"`
+	DocumentName string  `json:"document_name"`
+	LibraryID    string  `json:"library_id"`
+	Page         int     `json:"page"`
+	Position     int     `json:"position"`
+	Content      string  `json:"content"`
+	Score        float64 `json:"score"`
+	Meaning      float64 `json:"meaning"`
+	Words        float64 `json:"words"`
+}
+
+// Query is a search request. Zero values take each library's own settings.
+type Query struct {
+	Text     string  `json:"query"`
+	Mode     string  `json:"mode,omitempty"`
+	Weight   float64 `json:"weight,omitempty"`
+	TopK     int     `json:"top_k,omitempty"`
+	MinScore float64 `json:"min_score,omitempty"`
+}
+
+// SearchResult is what a search returns, with timing for the sandbox.
+type SearchResult struct {
+	Hits    []Hit `json:"hits"`
+	TookMs  int64 `json:"took_ms"`
+	Tokens  int   `json:"tokens"`
+	Partial bool  `json:"partial,omitempty"`
+}
+
+// Search tries a query against libraries (the search sandbox). Viewers may search.
+func (s *Service) Search(ctx context.Context, orbitID, actor string, libraryIDs []string, q Query) (*SearchResult, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	return s.Retrieve(ctx, orbitID, libraryIDs, q)
+}
+
+// candidatesPer is how many passages per library the fast pass keeps for rescoring.
+const candidatesPer = 100
+
+// Retrieve searches libraries without a permission check; callers check.
+func (s *Service) Retrieve(ctx context.Context, orbitID string, libraryIDs []string, q Query) (*SearchResult, error) {
+	start := time.Now()
+	q.Text = strings.TrimSpace(q.Text)
+	if q.Text == "" {
+		return nil, validation("query", "required", "query is required")
+	}
+	if utf8.RuneCountInString(q.Text) > 2000 {
+		q.Text = string([]rune(q.Text)[:2000])
+	}
+	if len(libraryIDs) == 0 {
+		return &SearchResult{Hits: []Hit{}}, nil
+	}
+	libs := make([]*Library, 0, len(libraryIDs))
+	for _, id := range dedupe(libraryIDs) {
+		l, err := s.library(ctx, orbitID, id)
+		if errors.Is(err, identity.ErrNotFound) {
+			continue // deleted since the assistant was set up
+		}
+		if err != nil {
+			return nil, err
+		}
+		libs = append(libs, l)
+	}
+	if len(libs) == 0 {
+		return &SearchResult{Hits: []Hit{}}, nil
+	}
+	// One library's settings apply unless the query sets its own.
+	set := libs[0].Search
+	if q.Mode != "" {
+		set.Mode = q.Mode
+	}
+	if q.Weight > 0 {
+		set.Weight = q.Weight
+	}
+	if q.TopK > 0 {
+		set.TopK = q.TopK
+	}
+	if q.MinScore > 0 {
+		set.MinScore = q.MinScore
+	}
+	set = set.normalized()
+
+	res := &SearchResult{Hits: []Hit{}}
+	cands := map[int64]*Hit{}
+	queryVecs := map[string][]float32{} // library ID -> unit query vector
+
+	if set.Mode != "keyword" {
+		for _, lib := range libs {
+			if !lib.Semantic() || lib.Dims == 0 {
+				continue
+			}
+			vec, tokens, err := s.queryVector(ctx, lib, q.Text)
+			if err != nil {
+				// Search by words still works when the embedding provider is down.
+				res.Partial = true
+				s.opt.Log.Warn("query embedding", "library", lib.ID, "err", err)
+				continue
+			}
+			res.Tokens += tokens
+			if len(vec) != lib.Dims {
+				res.Partial = true
+				continue
+			}
+			queryVecs[lib.ID] = vec
+			ix, err := s.memIndex(ctx, lib)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range ix.nearest(signWords(vec), max(candidatesPer, set.TopK*4)) {
+				cands[id] = &Hit{PassageID: id}
+			}
+		}
+	}
+
+	if set.Mode != "vector" || len(queryVecs) == 0 {
+		if err := s.wordCandidates(ctx, libraryIDsOf(libs), q.Text, max(candidatesPer, set.TopK*4), cands); err != nil {
+			return nil, err
+		}
+	}
+	if len(cands) == 0 {
+		res.TookMs = time.Since(start).Milliseconds()
+		return res, nil
+	}
+	if err := s.rescore(ctx, cands, queryVecs); err != nil {
+		return nil, err
+	}
+
+	weight := set.Weight
+	for _, h := range cands {
+		_, semantic := queryVecs[h.LibraryID]
+		switch {
+		case !semantic || set.Mode == "keyword":
+			h.Score = h.Words
+		case set.Mode == "vector":
+			h.Score = h.Meaning
+		default:
+			h.Score = weight*h.Meaning + (1-weight)*h.Words
+		}
+		if h.Score >= set.MinScore && h.DocumentID != "" {
+			res.Hits = append(res.Hits, *h)
+		}
+	}
+	sort.Slice(res.Hits, func(i, j int) bool {
+		if res.Hits[i].Score != res.Hits[j].Score {
+			return res.Hits[i].Score > res.Hits[j].Score
+		}
+		return res.Hits[i].PassageID < res.Hits[j].PassageID
+	})
+	if len(res.Hits) > set.TopK {
+		res.Hits = res.Hits[:set.TopK]
+	}
+	s.countHits(res.Hits)
+	res.TookMs = time.Since(start).Milliseconds()
+	return res, nil
+}
+
+func dedupe(ids []string) []string {
+	seen := map[string]bool{}
+	out := ids[:0:0]
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func libraryIDsOf(libs []*Library) []string {
+	out := make([]string, len(libs))
+	for i, l := range libs {
+		out[i] = l.ID
+	}
+	return out
+}
+
+// queryVector embeds a query, remembering recent ones (repeated questions are common).
+func (s *Service) queryVector(ctx context.Context, lib *Library, text string) ([]float32, int, error) {
+	key := modelKey(lib) + "\x00" + text
+	if v, ok := s.queries.Load(key); ok {
+		return v.([]float32), 0, nil
+	}
+	if err := s.models.CheckBudget(ctx, lib.orbitID); err != nil {
+		return nil, 0, err
+	}
+	emb, err := s.models.Embedder(ctx, lib.orbitID, lib.CredentialID)
+	if err != nil {
+		return nil, 0, err
+	}
+	ectx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	vecs, usage, err := emb.Embed(ectx, lib.EmbeddingModel, []string{text}, llm.ForQuery)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(vecs) != 1 {
+		return nil, 0, fmt.Errorf("no embedding returned")
+	}
+	if err := s.models.ChargeEmbedding(context.WithoutCancel(ctx), lib.orbitID, lib.ID, lib.CredentialID, lib.EmbeddingModel, usage.InputTokens); err != nil {
+		s.opt.Log.Error("charge embeddings", "library", lib.ID, "err", err)
+	}
+	v := normalize(vecs[0])
+	s.rememberQuery(key, v)
+	return v, usage.InputTokens, nil
+}
+
+// maxCachedQueries bounds the query embedding cache (~4 KB each at 1024 dims).
+const maxCachedQueries = 512
+
+func (s *Service) rememberQuery(key string, v []float32) {
+	n := 0
+	s.queries.Range(func(k, _ any) bool {
+		n++
+		if n > maxCachedQueries {
+			s.queries.Delete(k)
+		}
+		return true
+	})
+	s.queries.Store(key, v)
+}
+
+// wordCandidates adds passages matching the query's words, scored by BM25
+// relative to the best match.
+func (s *Service) wordCandidates(ctx context.Context, libraryIDs []string, text string, limit int, cands map[int64]*Hit) error {
+	match := matchQuery(text, libraryIDs)
+	if match == "" {
+		return nil
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT rowid, bm25(passages_fts) AS r FROM passages_fts WHERE passages_fts MATCH ? ORDER BY r LIMIT ?`,
+		match, limit)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	best := 0.0
+	type scored struct {
+		id int64
+		r  float64
+	}
+	var found []scored
+	for rows.Next() {
+		var sc scored
+		if err := rows.Scan(&sc.id, &sc.r); err != nil {
+			return err
+		}
+		if sc.r < best {
+			best = sc.r
+		}
+		found = append(found, sc)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, f := range found {
+		h := cands[f.id]
+		if h == nil {
+			h = &Hit{PassageID: f.id}
+			cands[f.id] = h
+		}
+		if best < 0 {
+			h.Words = f.r / best
+		}
+	}
+	return nil
+}
+
+// rescore loads candidates with their int8 vectors and computes exact
+// meaning scores. Disabled passages and documents drop out here.
+func (s *Service) rescore(ctx context.Context, cands map[int64]*Hit, queryVecs map[string][]float32) error {
+	ids := make([]any, 0, len(cands))
+	for id := range cands {
+		ids = append(ids, id)
+	}
+	for start := 0; start < len(ids); start += 500 {
+		part := ids[start:min(start+500, len(ids))]
+		rows, err := s.db.R.QueryContext(ctx, `SELECT p.id, p.document_id, d.name, p.library_id, CASE WHEN d.pages > 1 THEN p.page ELSE 0 END, p.position, p.content, p.vec, p.scale
+			FROM passages p JOIN documents d ON d.id = p.document_id
+			WHERE p.id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")+`) AND p.enabled = 1 AND d.enabled = 1`, part...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id int64
+			var vec []byte
+			var scale float32
+			var h Hit
+			if err := rows.Scan(&id, &h.DocumentID, &h.DocumentName, &h.LibraryID, &h.Page, &h.Position, &h.Content, &vec, &scale); err != nil {
+				rows.Close()
+				return err
+			}
+			c := cands[id]
+			c.DocumentID, c.DocumentName, c.LibraryID, c.Page, c.Position, c.Content = h.DocumentID, h.DocumentName, h.LibraryID, h.Page, h.Position, h.Content
+			if qv := queryVecs[h.LibraryID]; qv != nil && len(vec) == len(qv) {
+				c.Meaning = max(0, float64(cosine(qv, vec, scale)))
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// countHits records which passages answers used; it never blocks a search.
+func (s *Service) countHits(hits []Hit) {
+	if len(hits) == 0 {
+		return
+	}
+	ids := make([]any, len(hits))
+	for i, h := range hits {
+		ids[i] = h.PassageID
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = s.db.W.ExecContext(ctx, `UPDATE passages SET hits = hits + 1 WHERE id IN (`+
+			strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, ids...)
+	}()
+}
+
+// --- passages ---
+
+// Passage is a stored piece of a document.
+type Passage struct {
+	ID       int64  `json:"id"`
+	Position int    `json:"position"`
+	Page     int    `json:"page"`
+	Content  string `json:"content"`
+	Tokens   int    `json:"tokens"`
+	Enabled  bool   `json:"enabled"`
+	Edited   bool   `json:"edited"`
+	Hits     int    `json:"hits"`
+}
+
+// ListPassages pages through a document's passages.
+func (s *Service) ListPassages(ctx context.Context, orbitID, libraryID, documentID, actor string, offset, limit int) ([]Passage, int, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, 0, err
+	}
+	if _, err := s.document(ctx, s.db.R, orbitID, libraryID, documentID); err != nil {
+		return nil, 0, err
+	}
+	limit = min(max(limit, 1), 100)
+	offset = max(offset, 0)
+	var total int
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM passages WHERE document_id = ?`, documentID).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, position, page, content, tokens, enabled, edited, hits FROM passages
+		WHERE document_id = ? ORDER BY position LIMIT ? OFFSET ?`, documentID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []Passage{}
+	for rows.Next() {
+		var p Passage
+		if err := rows.Scan(&p.ID, &p.Position, &p.Page, &p.Content, &p.Tokens, &p.Enabled, &p.Edited, &p.Hits); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, p)
+	}
+	return out, total, rows.Err()
+}
+
+// PassageInput changes a passage. Nil fields stay as they are.
+type PassageInput struct {
+	Content *string `json:"content"`
+	Enabled *bool   `json:"enabled"`
+}
+
+// UpdatePassage edits or switches a passage. New text is embedded at once.
+func (s *Service) UpdatePassage(ctx context.Context, orbitID, libraryID, documentID, actor string, id int64, in PassageInput) (*Passage, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return nil, err
+	}
+	d, err := s.document(ctx, s.db.R, orbitID, libraryID, documentID)
+	if err != nil {
+		return nil, err
+	}
+	if d.indexing() {
+		return nil, validation("document", "indexing", "the document is being indexed; edit it when indexing finishes")
+	}
+	lib, err := s.library(ctx, orbitID, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	var row *passageRow
+	if in.Content != nil {
+		text := strings.TrimSpace(*in.Content)
+		switch {
+		case text == "":
+			return nil, validation("content", "required", "passage text is required")
+		case utf8.RuneCountInString(text) > 20000:
+			return nil, validation("content", "too_long", "passage is longer than 20000 characters")
+		}
+		rows := []passageRow{{Chunk: Chunk{Content: text, Tokens: llm.EstimateTokens(text)}}}
+		rows[0].hash = hashText(text)
+		if lib.Semantic() {
+			if _, err := s.embedRows(ctx, d, lib, rows, lib.Dims); err != nil {
+				return nil, err
+			}
+		}
+		row = &rows[0]
+	}
+	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		if row != nil {
+			res, err := tx.ExecContext(ctx, `UPDATE passages SET content = ?, tokens = ?, hash = ?, vec = ?, bits = ?, scale = ?, edited = 1
+				WHERE id = ? AND document_id = ?`, row.Content, row.Tokens, row.hash, nullBytes(row.vec), nullBytes(row.signs), row.scale, id, documentID)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return identity.ErrNotFound
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM passages_fts WHERE rowid = ?`, id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO passages_fts(rowid, terms) VALUES (?, ?)`, id,
+				libraryTerm(libraryID)+" "+strings.Join(terms(row.Content), " ")); err != nil {
+				return err
+			}
+		}
+		if in.Enabled != nil {
+			res, err := tx.ExecContext(ctx, `UPDATE passages SET enabled = ? WHERE id = ? AND document_id = ?`, *in.Enabled, id, documentID)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return identity.ErrNotFound
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE documents SET tokens = (SELECT COALESCE(SUM(tokens), 0) FROM passages WHERE document_id = ?), updated_at = ?
+			WHERE id = ?`, documentID, s.opt.Now().UnixMilli(), documentID); err != nil {
+			return err
+		}
+		return bumpIndex(ctx, tx, libraryID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	var p Passage
+	err = s.db.R.QueryRowContext(ctx, `SELECT id, position, page, content, tokens, enabled, edited, hits FROM passages WHERE id = ?`, id).
+		Scan(&p.ID, &p.Position, &p.Page, &p.Content, &p.Tokens, &p.Enabled, &p.Edited, &p.Hits)
+	return &p, notFound(err)
+}

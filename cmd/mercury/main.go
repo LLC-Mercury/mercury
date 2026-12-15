@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"sync"
 	"syscall"
@@ -22,6 +24,7 @@ import (
 	"mercury/internal/httpapi"
 	"mercury/internal/identity"
 	"mercury/internal/jobs"
+	"mercury/internal/library"
 	"mercury/internal/memlimit"
 	"mercury/internal/metrics"
 	"mercury/internal/secrets"
@@ -88,6 +91,16 @@ func run(args []string) error {
 	reg := metrics.New()
 	queue := jobs.NewQueue(db, log)
 	registerMaintenance(queue, ids, log)
+	librarySvc := library.New(db, ids, studioSvc, queue, library.Options{
+		FilesDir:  filepath.Join(cfg.DataDir, "files"),
+		MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20,
+		Log:       log,
+		Notify: func(orbitID, typ string, data any) {
+			b, _ := json.Marshal(data)
+			bus.Publish("orbit:"+orbitID, typ, b)
+		},
+	})
+	studioSvc.SetRetriever(libraryRetriever(librarySvc))
 
 	reg.AddGauge("mercury_generations_active", "Model answers being generated.", func() float64 { return float64(studioSvc.Active.Load()) })
 	reg.AddGauge("mercury_sse_subscribers", "Open SSE subscriptions.", func() float64 { return float64(bus.Subscribers()) })
@@ -111,7 +124,7 @@ func run(args []string) error {
 	var srv *http.Server
 	if cfg.RunsHTTP() {
 		handler := httpapi.New(httpapi.Deps{
-			Log: log, DB: db, Identity: ids, Studio: studioSvc, Bus: bus, Metrics: reg, SPA: web.Handler(),
+			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(),
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken,
 		})
@@ -193,4 +206,20 @@ func newLogger(cfg *config.Config) *slog.Logger {
 		return slog.New(slog.NewTextHandler(os.Stdout, opts))
 	}
 	return slog.New(slog.NewJSONHandler(os.Stdout, opts))
+}
+
+// libraryRetriever lets assistants search libraries.
+func libraryRetriever(lib *library.Service) studio.Retriever {
+	return func(ctx context.Context, orbitID string, libraryIDs []string, query string, topK int, minScore float64) ([]studio.Citation, error) {
+		res, err := lib.Retrieve(ctx, orbitID, libraryIDs, library.Query{Text: query, TopK: topK, MinScore: minScore})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]studio.Citation, len(res.Hits))
+		for i, h := range res.Hits {
+			out[i] = studio.Citation{DocumentID: h.DocumentID, DocumentName: h.DocumentName, LibraryID: h.LibraryID,
+				Page: h.Page, Score: h.Score, Content: h.Content}
+		}
+		return out, nil
+	}
 }

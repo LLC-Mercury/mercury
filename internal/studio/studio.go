@@ -56,6 +56,8 @@ type Service struct {
 
 	models sync.Map // credential ID -> cachedModels
 
+	retriever Retriever
+
 	// Active counts generations in progress (exported as a metric).
 	Active atomic.Int64
 }

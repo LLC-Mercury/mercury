@@ -20,6 +20,7 @@ export type ProviderInfo = {
   keys_url?: string;
   options?: ProviderOption[];
   capabilities: string[];
+  embedding_models?: string[];
 };
 export type Provider = {
   id: string;
@@ -50,7 +51,87 @@ export type AssistantConfig = {
   history_tokens: number;
   fallback_credential_id?: string;
   fallback_model?: string;
+  knowledge?: Knowledge;
 };
+export type Knowledge = { libraries: string[]; top_k?: number; min_score?: number; strict?: boolean };
+export type Citation = {
+  n: number;
+  document_id: string;
+  document_name: string;
+  library_id: string;
+  page?: number;
+  score: number;
+  content: string;
+};
+export type ChunkSettings = { max_tokens: number; overlap: number; separator: string; remove_links: boolean };
+export type SearchMode = "hybrid" | "vector" | "keyword";
+export type SearchSettings = { mode: SearchMode; weight: number; top_k: number; min_score: number };
+export type Library = {
+  id: string;
+  name: string;
+  description: string;
+  credential_id: string;
+  embedding_model: string;
+  dims: number;
+  chunks: ChunkSettings;
+  search: SearchSettings;
+  documents: number;
+  passages: number;
+  size: number;
+  pending: number;
+  created_at: string;
+  updated_at: string;
+};
+export type LibraryInput = {
+  name: string;
+  description?: string;
+  credential_id: string;
+  embedding_model: string;
+  chunks?: ChunkSettings;
+  search?: SearchSettings;
+};
+export type DocStatus = "queued" | "parsing" | "chunking" | "embedding" | "ready" | "paused" | "error";
+export type LibraryDocument = {
+  id: string;
+  library_id: string;
+  name: string;
+  size: number;
+  status: DocStatus;
+  error?: string;
+  enabled: boolean;
+  pages: number;
+  empty_pages: number;
+  chars: number;
+  passages: number;
+  tokens: number;
+  done: number;
+  created_at: string;
+  updated_at: string;
+};
+export type Passage = {
+  id: number;
+  position: number;
+  page: number;
+  content: string;
+  tokens: number;
+  enabled: boolean;
+  edited: boolean;
+  hits: number;
+};
+export type Chunk = { page: number; content: string; tokens: number };
+export type SearchHit = {
+  passage_id: number;
+  document_id: string;
+  document_name: string;
+  library_id: string;
+  page: number;
+  position: number;
+  content: string;
+  score: number;
+  meaning: number;
+  words: number;
+};
+export type SearchResult = { hits: SearchHit[]; took_ms: number; tokens: number; partial?: boolean };
 export type Assistant = {
   id: string;
   orbit_id: string;
@@ -79,6 +160,7 @@ export type ChatMessage = {
   latency_ms: number;
   cost?: number | null;
   fallback?: boolean;
+  citations?: Citation[];
   created_at: string;
 };
 export type ChatEnd = {
@@ -90,6 +172,7 @@ export type ChatEnd = {
   latency_ms: number;
   model?: string;
   fallback?: boolean;
+  citations?: Citation[];
 };
 export type UsageLine = { messages: number; unpriced: number; tokens_in: number; tokens_out: number; cost: number };
 export type Usage = {
@@ -202,8 +285,65 @@ async function startSession(path: string, body: unknown): Promise<Account> {
   return s.account;
 }
 
+// upload sends one file as multipart/form-data, reporting progress (0..1).
+function upload<T>(path: string, file: File, onProgress: (p: number) => void, signal?: AbortSignal): Promise<T> {
+  const send = () =>
+    new Promise<{ status: number; body: unknown }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", path);
+      if (accessToken) xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
+      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+      xhr.onload = () => {
+        let body: unknown = null;
+        try {
+          body = JSON.parse(xhr.responseText);
+        } catch {
+          body = null;
+        }
+        resolve({ status: xhr.status, body });
+      };
+      xhr.onerror = () => reject(new ApiError(0, "network", "network error"));
+      xhr.onabort = () => reject(new DOMException("aborted", "AbortError"));
+      signal?.addEventListener("abort", () => xhr.abort());
+      const form = new FormData();
+      form.append("file", file, file.name);
+      xhr.send(form);
+    });
+  return send().then(async (r) => {
+    if (r.status === 401 && accessToken !== null && (await refresh())) r = await send();
+    if (r.status < 200 || r.status >= 300) {
+      const e = (r.body as { error?: { code?: string; message?: string; field?: string; reason?: string } } | null)?.error ?? {};
+      throw new ApiError(r.status, e.code ?? "unknown", e.message ?? "upload failed", e.field, e.reason);
+    }
+    return r.body as T;
+  });
+}
+
+const lib = (orbitId: string, id: string) => `/api/v1/orbits/${orbitId}/libraries/${id}`;
+const libDoc = (orbitId: string, id: string, docId: string) => `${lib(orbitId, id)}/documents/${docId}`;
+
 export const api = {
-  meta: () => call<{ name: string; version: string; allow_signup: boolean }>("GET", "/api/v1/meta"),
+  libraries: (orbitId: string) => call<{ data: Library[] }>("GET", `/api/v1/orbits/${orbitId}/libraries`).then((r) => r.data),
+  createLibrary: (orbitId: string, b: LibraryInput) => call<Library>("POST", `/api/v1/orbits/${orbitId}/libraries`, b),
+  library: (orbitId: string, id: string) => call<Library>("GET", lib(orbitId, id)),
+  updateLibrary: (orbitId: string, id: string, b: LibraryInput) => call<Library>("PUT", lib(orbitId, id), b),
+  deleteLibrary: (orbitId: string, id: string) => call<void>("DELETE", lib(orbitId, id)),
+  documents: (orbitId: string, id: string) =>
+    call<{ data: LibraryDocument[] }>("GET", `${lib(orbitId, id)}/documents`).then((r) => r.data),
+  uploadDocument: (orbitId: string, id: string, file: File, onProgress: (p: number) => void, signal?: AbortSignal) =>
+    upload<LibraryDocument>(`${lib(orbitId, id)}/documents`, file, onProgress, signal),
+  documentAction: (orbitId: string, id: string, docId: string, action: "pause" | "resume" | "reindex" | "enable" | "disable") =>
+    call<LibraryDocument>("POST", `${libDoc(orbitId, id, docId)}/actions/${action}`, {}),
+  deleteDocument: (orbitId: string, id: string, docId: string) => call<void>("DELETE", libDoc(orbitId, id, docId)),
+  previewChunks: (orbitId: string, id: string, docId: string, s: ChunkSettings) =>
+    call<{ data: Chunk[]; total: number }>("POST", `${libDoc(orbitId, id, docId)}/preview`, s),
+  passages: (orbitId: string, id: string, docId: string, offset: number, limit = 30) =>
+    call<{ data: Passage[]; total: number }>("GET", `${libDoc(orbitId, id, docId)}/passages?offset=${offset}&limit=${limit}`),
+  updatePassage: (orbitId: string, id: string, docId: string, pid: number, b: { content?: string; enabled?: boolean }) =>
+    call<Passage>("PATCH", `${libDoc(orbitId, id, docId)}/passages/${pid}`, b),
+  search: (orbitId: string, id: string, q: { query: string; mode?: SearchMode; top_k?: number; min_score?: number; weight?: number }) =>
+    call<SearchResult>("POST", `${lib(orbitId, id)}/search`, q),
+  meta: () => call<{ name: string; version: string; allow_signup: boolean; max_upload_mb?: number }>("GET", "/api/v1/meta"),
   register: (b: { email: string; password: string; name: string; locale: string }) => startSession("/api/v1/auth/register", b),
   login: (b: { email: string; password: string }) => startSession("/api/v1/auth/login", b),
   logout: async () => {

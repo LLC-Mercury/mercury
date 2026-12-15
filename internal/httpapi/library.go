@@ -1,0 +1,239 @@
+package httpapi
+
+import (
+	"errors"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"mercury/internal/library"
+)
+
+func (s *Server) registerLibrary(api *http.ServeMux) {
+	if s.d.Library == nil {
+		return
+	}
+	const lib = "/api/v1/orbits/{orbitID}/libraries/{libraryID}"
+	const doc = lib + "/documents/{documentID}"
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/libraries", s.authed(s.listLibraries))
+	api.HandleFunc("POST /api/v1/orbits/{orbitID}/libraries", s.authed(s.createLibrary))
+	api.HandleFunc("GET "+lib, s.authed(s.getLibrary))
+	api.HandleFunc("PUT "+lib, s.authed(s.updateLibrary))
+	api.HandleFunc("DELETE "+lib, s.authed(s.deleteLibrary))
+	api.HandleFunc("POST "+lib+"/search", s.authed(s.searchLibrary))
+	api.HandleFunc("GET "+lib+"/documents", s.authed(s.listDocuments))
+	api.HandleFunc("POST "+lib+"/documents", s.authed(s.uploadDocument))
+	api.HandleFunc("DELETE "+doc, s.authed(s.deleteDocument))
+	api.HandleFunc("POST "+doc+"/actions/{action}", s.authed(s.documentAction))
+	api.HandleFunc("POST "+doc+"/preview", s.authed(s.previewDocument))
+	api.HandleFunc("GET "+doc+"/passages", s.authed(s.listPassages))
+	api.HandleFunc("PATCH "+doc+"/passages/{passageID}", s.authed(s.updatePassage))
+}
+
+// isUpload reports whether a request is a document upload, which is the one
+// place that takes multipart bodies larger than the usual limit.
+func isUpload(r *http.Request) bool {
+	return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/orbits/") &&
+		strings.HasSuffix(r.URL.Path, "/documents") && strings.Contains(r.URL.Path, "/libraries/")
+}
+
+func (s *Server) libraryError(w http.ResponseWriter, r *http.Request, err error) {
+	var de *library.DocumentError
+	if errors.As(err, &de) {
+		status := http.StatusUnprocessableEntity
+		if de.Code == "spend_limit" {
+			writeError(w, http.StatusPaymentRequired, "spend_limit_reached", "the orbit has reached its monthly spend limit")
+			return
+		}
+		writeError(w, status, de.Code, de.Detail)
+		return
+	}
+	s.studioError(w, r, err)
+}
+
+func (s *Server) listLibraries(w http.ResponseWriter, r *http.Request) {
+	list, err := s.d.Library.ListLibraries(r.Context(), r.PathValue("orbitID"), accountID(r))
+	if err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+}
+
+func (s *Server) createLibrary(w http.ResponseWriter, r *http.Request) {
+	var in library.LibraryInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	orbitID := r.PathValue("orbitID")
+	l, err := s.d.Library.CreateLibrary(r.Context(), orbitID, accountID(r), in)
+	if err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	s.publishOrbit(orbitID, "library.created", l)
+	writeJSON(w, http.StatusCreated, l)
+}
+
+func (s *Server) getLibrary(w http.ResponseWriter, r *http.Request) {
+	l, err := s.d.Library.GetLibrary(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), accountID(r))
+	if err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, l)
+}
+
+func (s *Server) updateLibrary(w http.ResponseWriter, r *http.Request) {
+	var in library.LibraryInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	l, err := s.d.Library.UpdateLibrary(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), accountID(r), in)
+	if err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, l)
+}
+
+func (s *Server) deleteLibrary(w http.ResponseWriter, r *http.Request) {
+	orbitID, id := r.PathValue("orbitID"), r.PathValue("libraryID")
+	if err := s.d.Library.DeleteLibrary(r.Context(), orbitID, id, accountID(r)); err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	s.publishOrbit(orbitID, "library.deleted", map[string]string{"id": id})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) searchLibrary(w http.ResponseWriter, r *http.Request) {
+	var q library.Query
+	if err := decodeJSON(r, &q); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	res, err := s.d.Library.Search(r.Context(), r.PathValue("orbitID"), accountID(r), []string{r.PathValue("libraryID")}, q)
+	if err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) listDocuments(w http.ResponseWriter, r *http.Request) {
+	list, err := s.d.Library.ListDocuments(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), accountID(r))
+	if err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+}
+
+// uploadDocument streams the first file of a multipart form to storage
+// without buffering it in memory or in a temporary form file.
+func (s *Server) uploadDocument(w http.ResponseWriter, r *http.Request) {
+	mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mt != "multipart/form-data" {
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "send the file as multipart/form-data")
+		return
+	}
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid multipart body")
+		return
+	}
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "no file in the request")
+			return
+		}
+		if part.FormName() != "file" || part.FileName() == "" {
+			part.Close()
+			continue
+		}
+		d, err := s.d.Library.Upload(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), accountID(r), part.FileName(), part)
+		part.Close()
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "file is too large")
+			return
+		}
+		if err != nil {
+			s.libraryError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, d)
+		return
+	}
+}
+
+func (s *Server) deleteDocument(w http.ResponseWriter, r *http.Request) {
+	if err := s.d.Library.DeleteDocument(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), r.PathValue("documentID"), accountID(r)); err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) documentAction(w http.ResponseWriter, r *http.Request) {
+	d, err := s.d.Library.DocumentAction(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), r.PathValue("documentID"),
+		accountID(r), r.PathValue("action"))
+	if err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) previewDocument(w http.ResponseWriter, r *http.Request) {
+	var set library.ChunkSettings
+	if err := decodeJSON(r, &set); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	chunks, total, err := s.d.Library.Preview(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), r.PathValue("documentID"), accountID(r), set)
+	if err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": chunks, "total": total})
+}
+
+func (s *Server) listPassages(w http.ResponseWriter, r *http.Request) {
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit == 0 {
+		limit = 30
+	}
+	list, total, err := s.d.Library.ListPassages(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), r.PathValue("documentID"),
+		accountID(r), offset, limit)
+	if err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": list, "total": total})
+}
+
+func (s *Server) updatePassage(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("passageID"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", "passage not found")
+		return
+	}
+	var in library.PassageInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	p, err := s.d.Library.UpdatePassage(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), r.PathValue("documentID"), accountID(r), id, in)
+	if err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}

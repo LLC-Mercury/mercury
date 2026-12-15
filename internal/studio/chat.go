@@ -34,8 +34,9 @@ type Message struct {
 	TokensOut int    `json:"tokens_out"`
 	LatencyMS int64  `json:"latency_ms"`
 	// Cost in US dollars; nil when the model had no price.
-	Cost      *float64  `json:"cost"`
-	CreatedAt time.Time `json:"created_at"`
+	Cost      *float64   `json:"cost"`
+	Citations []Citation `json:"citations,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 // ChatInput is one turn sent by a person.
@@ -57,6 +58,8 @@ type ChatResult struct {
 	// Model is the model that answered; Fallback is set when it was the fallback one.
 	Model    string `json:"model,omitempty"`
 	Fallback bool   `json:"fallback,omitempty"`
+	// Citations are the library passages the answer was given with.
+	Citations []Citation `json:"citations,omitempty"`
 }
 
 // owner says whose conversations these are: a console account, or an end user
@@ -148,7 +151,7 @@ func (s *Service) messages(ctx context.Context, assistantID string, o owner, con
 	if _, err := s.conversation(ctx, assistantID, o, convID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, created_at
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, citations_json, created_at
 		FROM messages WHERE conversation_id = ? ORDER BY created_at LIMIT 1000`, convID)
 	if err != nil {
 		return nil, err
@@ -159,9 +162,11 @@ func (s *Service) messages(ctx context.Context, assistantID string, o owner, con
 		var m Message
 		var created int64
 		var cost sql.NullInt64
-		if err := rows.Scan(&m.ID, &m.Query, &m.Answer, &m.Status, &m.Error, &m.Model, &m.TokensIn, &m.TokensOut, &m.LatencyMS, &cost, &created); err != nil {
+		var cites string
+		if err := rows.Scan(&m.ID, &m.Query, &m.Answer, &m.Status, &m.Error, &m.Model, &m.TokensIn, &m.TokensOut, &m.LatencyMS, &cost, &cites, &created); err != nil {
 			return nil, err
 		}
+		_ = json.Unmarshal([]byte(cites), &m.Citations)
 		if cost.Valid {
 			c := dollars(cost.Int64)
 			m.Cost = &c
@@ -336,9 +341,12 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	s.Active.Add(1)
 	defer s.Active.Add(-1)
 	started := s.now()
+	extra, cites := s.knowledge(ctx, rt.orbitID, rt.config.Knowledge, query, hist)
+	res.Citations = cites
+	system := render(rt.config.Prompt, conv.Inputs) + extra
 	var answer strings.Builder
 	req := llm.Request{
-		System:   render(rt.config.Prompt, conv.Inputs),
+		System:   system,
 		Messages: append(hist, llm.Message{Role: "user", Content: query}),
 		Params:   rt.config.Params,
 	}
@@ -360,7 +368,7 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	}
 	res.LatencyMS = s.now().Sub(started).Milliseconds()
 	res.Answer = answer.String()
-	usage = fillUsage(usage, res.Answer, render(rt.config.Prompt, conv.Inputs), query, hist)
+	usage = fillUsage(usage, res.Answer, system, query, hist)
 	res.Usage = usage
 
 	res.Status, genErr = "done", classify(genErr)
@@ -385,10 +393,14 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 		res.Cost = &c
 	}
 	at := s.now()
+	citesJSON := []byte("[]")
+	if len(cites) > 0 {
+		citesJSON, _ = json.Marshal(cites)
+	}
 	err = s.db.Tx(saveCtx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(saveCtx, `INSERT INTO messages(id, conversation_id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, res.MessageID, conv.ID, query, res.Answer, res.Status, errText,
-			res.Model, usage.InputTokens, usage.OutputTokens, res.LatencyMS, costCol, at.UnixMilli()); err != nil {
+		if _, err := tx.ExecContext(saveCtx, `INSERT INTO messages(id, conversation_id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, citations_json, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, res.MessageID, conv.ID, query, res.Answer, res.Status, errText,
+			res.Model, usage.InputTokens, usage.OutputTokens, res.LatencyMS, costCol, string(citesJSON), at.UnixMilli()); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(saveCtx, `UPDATE conversations SET updated_at = ? WHERE id = ?`, at.UnixMilli(), conv.ID); err != nil {

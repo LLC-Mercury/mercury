@@ -1,0 +1,380 @@
+package library
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"mercury/internal/identity"
+	"mercury/internal/jobs"
+	"mercury/internal/llm"
+	"mercury/internal/studio"
+)
+
+type indexJob struct {
+	DocumentID string `json:"document_id"`
+}
+
+// embedBatch is how many passages are embedded between pause checks.
+const embedBatch = 32
+
+// errStale means the document was paused, reindexed or deleted while this
+// job ran; the job stops without writing.
+var errStale = errors.New("document changed while indexing")
+
+// handleIndex parses, cuts and embeds one document. Passages are written in
+// one transaction at the end, so search never sees half a document and a
+// failure leaves the previous version in place. Embeddings are cached by
+// text hash, so a resumed or repeated job pays only for new passages.
+func (s *Service) handleIndex(ctx context.Context, job jobs.Job) error {
+	var p indexJob
+	if err := json.Unmarshal(job.Payload, &p); err != nil {
+		return jobs.Permanent(err)
+	}
+	d, err := scanDocument(s.db.R.QueryRowContext(ctx, documentSelect+` WHERE id = ?`, p.DocumentID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if d.Status != "queued" && !(d.indexing() && job.Attempt > 1) {
+		return nil
+	}
+	err = s.index(ctx, d)
+	switch {
+	case err == nil, errors.Is(err, errStale):
+		return nil
+	case errors.Is(err, context.Canceled):
+		return err
+	}
+	var de *DocumentError
+	if !errors.As(err, &de) {
+		if job.Attempt < job.MaxAttempts {
+			return err // retried with backoff; the document keeps its status
+		}
+		de = &DocumentError{Code: "internal", Detail: err.Error()}
+	}
+	s.fail(context.WithoutCancel(ctx), d, de)
+	return nil
+}
+
+func (s *Service) fail(ctx context.Context, d *Document, de *DocumentError) {
+	msg := de.Error()
+	if len(msg) > 500 {
+		msg = msg[:500]
+	}
+	_, err := s.db.W.ExecContext(ctx, `UPDATE documents SET status = 'error', error = ?, updated_at = ? WHERE id = ? AND generation = ?`,
+		msg, s.opt.Now().UnixMilli(), d.ID, d.generation)
+	if err != nil {
+		s.opt.Log.Error("mark document failed", "document", d.ID, "err", err)
+	}
+	s.notifyDocument(ctx, d)
+}
+
+// setStatus moves the document to the next phase, unless it changed meanwhile.
+func (s *Service) setStatus(ctx context.Context, d *Document, status string, extra string, args ...any) error {
+	q := `UPDATE documents SET status = ?, updated_at = ?` + extra + ` WHERE id = ? AND generation = ? AND status NOT IN ('paused', 'error')`
+	all := append([]any{status, s.opt.Now().UnixMilli()}, args...)
+	all = append(all, d.ID, d.generation)
+	res, err := s.db.W.ExecContext(ctx, q, all...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errStale
+	}
+	s.notifyDocument(ctx, d)
+	return nil
+}
+
+func (s *Service) notifyDocument(ctx context.Context, d *Document) {
+	if fresh, err := scanDocument(s.db.R.QueryRowContext(ctx, documentSelect+` WHERE id = ?`, d.ID)); err == nil {
+		s.opt.Notify(d.orbitID, "document.updated", fresh)
+	}
+}
+
+type passageRow struct {
+	Chunk
+	hash  string
+	vec   []byte
+	signs []byte
+	scale float32
+}
+
+func (s *Service) index(ctx context.Context, d *Document) error {
+	lib, err := s.library(ctx, d.orbitID, d.LibraryID)
+	if err != nil {
+		return errStale
+	}
+	if err := s.setStatus(ctx, d, "parsing", ""); err != nil {
+		return err
+	}
+	doc, err := s.extract(d)
+	if err != nil {
+		return err
+	}
+	if len(doc.Pages) > 0 && doc.Empty == len(doc.Pages) {
+		return &DocumentError{Code: "no_text"}
+	}
+	chars := 0
+	for _, p := range doc.Pages {
+		chars += len([]rune(p.Text))
+	}
+	if err := s.setStatus(ctx, d, "chunking", `, pages = ?, empty_pages = ?, chars = ?`, len(doc.Pages), doc.Empty, chars); err != nil {
+		return err
+	}
+	chunks := Split(doc, lib.Chunks)
+	doc = nil
+	if len(chunks) == 0 {
+		return &DocumentError{Code: "no_text"}
+	}
+	rows := make([]passageRow, len(chunks))
+	tokens := 0
+	for i, c := range chunks {
+		rows[i] = passageRow{Chunk: c, hash: hashText(c.Content)}
+		tokens += c.Tokens
+	}
+	if err := s.setStatus(ctx, d, "embedding", `, passages = ?, tokens = ?, done = 0`, len(rows), tokens); err != nil {
+		return err
+	}
+	dims := lib.Dims
+	if lib.Semantic() {
+		if dims, err = s.embedAll(ctx, d, lib, rows); err != nil {
+			return err
+		}
+	}
+	return s.writePassages(ctx, d, lib, rows, dims)
+}
+
+// embedAll fills in vectors batch by batch, reporting progress and
+// stopping between batches if the document was paused.
+func (s *Service) embedAll(ctx context.Context, d *Document, lib *Library, rows []passageRow) (int, error) {
+	dims := lib.Dims
+	for start := 0; start < len(rows); start += embedBatch {
+		n, err := s.embedRows(ctx, d, lib, rows[start:min(start+embedBatch, len(rows))], dims)
+		if err != nil {
+			return 0, err
+		}
+		dims = n
+		if err := s.setStatus(ctx, d, "embedding", `, done = ?`, min(start+embedBatch, len(rows))); err != nil {
+			return 0, err
+		}
+	}
+	return dims, nil
+}
+
+// embedRows fills in vectors for a few passages, from the cache where possible.
+func (s *Service) embedRows(ctx context.Context, d *Document, lib *Library, batch []passageRow, dims int) (int, error) {
+	key := modelKey(lib)
+	if err := s.cached(ctx, d.orbitID, key, batch); err != nil {
+		return 0, err
+	}
+	var missing []int
+	for i := range batch {
+		if batch[i].vec == nil {
+			missing = append(missing, i)
+		}
+	}
+	if len(missing) > 0 {
+		if err := s.models.CheckBudget(ctx, d.orbitID); err != nil {
+			return 0, &DocumentError{Code: "spend_limit"}
+		}
+		emb, err := s.models.Embedder(ctx, d.orbitID, lib.CredentialID)
+		if err != nil {
+			return 0, s.providerError(err)
+		}
+		texts := make([]string, len(missing))
+		for j, i := range missing {
+			texts[j] = batch[i].Content
+		}
+		vecs, usage, err := emb.Embed(ctx, lib.EmbeddingModel, texts, llm.ForDocument)
+		if err != nil {
+			return 0, s.providerError(err)
+		}
+		if len(vecs) != len(texts) {
+			return 0, &DocumentError{Code: "provider_error", Detail: "wrong number of embeddings"}
+		}
+		if err := s.models.ChargeEmbedding(context.WithoutCancel(ctx), d.orbitID, lib.ID, lib.CredentialID, lib.EmbeddingModel, usage.InputTokens); err != nil {
+			s.opt.Log.Error("charge embeddings", "library", lib.ID, "err", err)
+		}
+		for j, i := range missing {
+			if len(vecs[j]) == 0 {
+				return 0, &DocumentError{Code: "provider_error", Detail: "empty embedding"}
+			}
+			batch[i].vec, batch[i].scale, batch[i].signs = quantize(vecs[j])
+		}
+		if err := s.remember(ctx, d.orbitID, key, batch, missing); err != nil {
+			s.opt.Log.Warn("embedding cache", "err", err)
+		}
+	}
+	for i := range batch {
+		if dims == 0 {
+			dims = len(batch[i].vec)
+		}
+		if len(batch[i].vec) != dims {
+			return 0, &DocumentError{Code: "dims_mismatch"}
+		}
+	}
+	return dims, nil
+}
+
+func hashText(t string) string {
+	sum := sha256.Sum256([]byte(t))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Service) providerError(err error) error {
+	var pf *studio.ProviderFailure
+	switch {
+	case errors.Is(err, context.Canceled):
+		return err
+	case errors.Is(err, studio.ErrLocalOnly):
+		return &DocumentError{Code: "local_only"}
+	case errors.Is(err, identity.ErrNotFound):
+		return &DocumentError{Code: "provider_missing"}
+	case errors.As(studio.Classify(err), &pf):
+		return &DocumentError{Code: pf.Code, Detail: pf.Detail}
+	}
+	return &DocumentError{Code: "provider_error", Detail: err.Error()}
+}
+
+func modelKey(lib *Library) string { return lib.CredentialID + "|" + lib.EmbeddingModel }
+
+// cached loads vectors already computed for these texts.
+func (s *Service) cached(ctx context.Context, orbitID, key string, batch []passageRow) error {
+	args := []any{orbitID, key}
+	marks := make([]string, len(batch))
+	for i, r := range batch {
+		marks[i] = "?"
+		args = append(args, r.hash)
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT hash, vec, scale FROM embedding_cache WHERE orbit_id = ? AND model_key = ? AND hash IN (`+
+		strings.Join(marks, ",")+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	found := map[string]struct {
+		vec   []byte
+		scale float32
+	}{}
+	for rows.Next() {
+		var h string
+		var v []byte
+		var sc float32
+		if err := rows.Scan(&h, &v, &sc); err != nil {
+			return err
+		}
+		found[h] = struct {
+			vec   []byte
+			scale float32
+		}{v, sc}
+	}
+	for i := range batch {
+		if f, ok := found[batch[i].hash]; ok {
+			batch[i].vec, batch[i].scale = f.vec, f.scale
+			batch[i].signs = signsOfInt8(f.vec)
+		}
+	}
+	return rows.Err()
+}
+
+func signsOfInt8(q []byte) []byte {
+	words := make([]uint64, (len(q)+63)/64)
+	for i, b := range q {
+		if int8(b) > 0 {
+			words[i/64] |= 1 << (i % 64)
+		}
+	}
+	out := make([]byte, len(words)*8)
+	for i, w := range words {
+		for k := 0; k < 8; k++ {
+			out[i*8+k] = byte(w >> (8 * k))
+		}
+	}
+	return out
+}
+
+func (s *Service) remember(ctx context.Context, orbitID, key string, batch []passageRow, idx []int) error {
+	now := s.opt.Now().UnixMilli()
+	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+		for _, i := range idx {
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO embedding_cache(orbit_id, model_key, hash, vec, scale, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+				orbitID, key, batch[i].hash, batch[i].vec, batch[i].scale, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// writePassages replaces the document's passages in one transaction.
+func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, rows []passageRow, dims int) error {
+	libTerm := libraryTerm(lib.ID)
+	now := s.opt.Now().UnixMilli()
+	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		var gen int64
+		var status string
+		err := tx.QueryRowContext(ctx, `SELECT generation, status FROM documents WHERE id = ?`, d.ID).Scan(&gen, &status)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (gen != d.generation || status == "paused")) {
+			return errStale
+		}
+		if err != nil {
+			return err
+		}
+		if lib.Semantic() {
+			// The first document fixes the library's dimensions.
+			res, err := tx.ExecContext(ctx, `UPDATE libraries SET dims = ? WHERE id = ? AND (dims = 0 OR dims = ?)`, dims, lib.ID, dims)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return &DocumentError{Code: "dims_mismatch"}
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM passages WHERE document_id = ?`, d.ID); err != nil {
+			return err
+		}
+		ins, err := tx.PrepareContext(ctx, `INSERT INTO passages(document_id, library_id, position, page, content, tokens, hash, vec, bits, scale)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer ins.Close()
+		fts, err := tx.PrepareContext(ctx, `INSERT INTO passages_fts(rowid, terms) VALUES (?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer fts.Close()
+		for i, r := range rows {
+			res, err := ins.ExecContext(ctx, d.ID, lib.ID, i, r.Page, r.Content, r.Tokens, r.hash, nullBytes(r.vec), nullBytes(r.signs), r.scale)
+			if err != nil {
+				return err
+			}
+			pid, _ := res.LastInsertId()
+			if _, err := fts.ExecContext(ctx, pid, libTerm+" "+strings.Join(terms(r.Content), " ")); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE documents SET status = 'ready', error = '', done = passages, updated_at = ? WHERE id = ?`, now, d.ID); err != nil {
+			return err
+		}
+		return bumpIndex(ctx, tx, lib.ID)
+	})
+	if err == nil {
+		s.notifyDocument(ctx, d)
+	}
+	return err
+}
+
+func nullBytes(b []byte) any {
+	if b == nil {
+		return nil
+	}
+	return b
+}

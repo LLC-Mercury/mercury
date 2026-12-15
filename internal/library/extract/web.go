@@ -1,0 +1,133 @@
+package extract
+
+import (
+	"encoding/csv"
+	"io"
+	"strings"
+
+	"golang.org/x/net/html"
+)
+
+func csvText(s string) (*Doc, error) {
+	first, _, _ := strings.Cut(s, "\n")
+	comma := ','
+	best := strings.Count(first, ",")
+	for _, c := range []rune{';', '\t', '|'} {
+		if n := strings.Count(first, string(c)); n > best {
+			comma, best = c, n
+		}
+	}
+	r := csv.NewReader(strings.NewReader(s))
+	r.Comma = comma
+	r.LazyQuotes = true
+	r.FieldsPerRecord = -1
+	var rows [][]string
+	for {
+		rec, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			continue
+		}
+		for i := range rec {
+			rec[i] = strings.TrimSpace(rec[i])
+		}
+		rows = append(rows, rec)
+	}
+	return &Doc{Pages: []Page{{Number: 1, Text: rowsText("", rows)}}}, nil
+}
+
+var (
+	skipTags  = map[string]bool{"script": true, "style": true, "noscript": true, "template": true, "svg": true, "head": true, "nav": true, "footer": true, "iframe": true}
+	blockTags = map[string]bool{"p": true, "div": true, "section": true, "article": true, "main": true, "header": true, "aside": true,
+		"ul": true, "ol": true, "table": true, "tr": true, "blockquote": true, "pre": true, "figure": true, "dl": true, "form": true}
+	headTags = map[string]int{"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
+)
+
+func htmlText(s string) (*Doc, error) {
+	z := html.NewTokenizer(strings.NewReader(s))
+	var b strings.Builder
+	skip := 0
+	title := ""
+	inTitle := false
+	for {
+		tt := z.Next()
+		switch tt {
+		case html.ErrorToken:
+			text := b.String()
+			if title != "" && !strings.Contains(text, title) {
+				text = "# " + title + "\n\n" + text
+			}
+			return &Doc{Pages: []Page{{Number: 1, Text: text}}}, nil
+		case html.StartTagToken, html.SelfClosingTagToken:
+			name, _ := z.TagName()
+			tag := string(name)
+			if tag == "title" {
+				inTitle = true
+				continue
+			}
+			if skipTags[tag] {
+				if tt == html.StartTagToken {
+					skip++
+				}
+				continue
+			}
+			switch {
+			case headTags[tag] > 0:
+				b.WriteString("\n\n" + strings.Repeat("#", headTags[tag]) + " ")
+			case tag == "li":
+				b.WriteString("\n- ")
+			case tag == "br":
+				b.WriteString("\n")
+			case tag == "td" || tag == "th":
+				b.WriteString(" | ")
+			case blockTags[tag]:
+				b.WriteString("\n\n")
+			}
+		case html.EndTagToken:
+			name, _ := z.TagName()
+			tag := string(name)
+			if tag == "title" {
+				inTitle = false
+				continue
+			}
+			if skipTags[tag] && skip > 0 {
+				skip--
+				continue
+			}
+			if headTags[tag] > 0 || blockTags[tag] {
+				b.WriteString("\n\n")
+			}
+		case html.TextToken:
+			if inTitle {
+				title = strings.TrimSpace(string(z.Text()))
+				continue
+			}
+			if skip > 0 {
+				continue
+			}
+			raw := z.Raw()
+			words := strings.Join(strings.Fields(string(z.Text())), " ")
+			if words == "" {
+				if len(raw) > 0 {
+					b.WriteString(" ")
+				}
+				continue
+			}
+			if strings.ContainsRune(" \t\n\r", rune(raw[0])) {
+				b.WriteString(" ")
+			}
+			b.WriteString(words + spaceAfter(raw))
+		}
+	}
+}
+
+// spaceAfter keeps a separating space when the raw text ended in whitespace,
+// so "<b>one</b> two" does not become "onetwo".
+func spaceAfter(raw []byte) string {
+	if len(raw) > 0 && strings.ContainsRune(" \t\n\r", rune(raw[len(raw)-1])) {
+		return " "
+	}
+	return ""
+}

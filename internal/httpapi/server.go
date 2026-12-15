@@ -14,6 +14,7 @@ import (
 
 	"mercury/internal/events"
 	"mercury/internal/identity"
+	"mercury/internal/library"
 	"mercury/internal/metrics"
 	"mercury/internal/store"
 	"mercury/internal/studio"
@@ -21,10 +22,13 @@ import (
 
 // Deps are the services the HTTP layer needs.
 type Deps struct {
-	Log          *slog.Logger
-	DB           *store.DB
-	Identity     *identity.Service
-	Studio       *studio.Service
+	Log      *slog.Logger
+	DB       *store.DB
+	Identity *identity.Service
+	Studio   *studio.Service
+	Library  *library.Service
+	// MaxUpload is the largest document upload in bytes.
+	MaxUpload    int64
 	Bus          *events.Bus
 	Metrics      *metrics.Registry
 	SPA          http.Handler
@@ -73,6 +77,7 @@ func New(d Deps) http.Handler {
 	api.HandleFunc("GET /api/v1/invites/{token}", s.limited(s.previewInvite))
 	api.HandleFunc("POST /api/v1/invites/{token}/accept", s.limited(s.authed(s.acceptInvite)))
 	s.registerStudio(api)
+	s.registerLibrary(api)
 	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
 	})
@@ -110,7 +115,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"name": "Mercury", "version": s.d.Version, "allow_signup": s.d.AllowSignup})
+	writeJSON(w, http.StatusOK, map[string]any{"name": "Mercury", "version": s.d.Version, "allow_signup": s.d.AllowSignup, "max_upload_mb": s.d.MaxUpload >> 20})
 }
 
 // apiGuard applies API-wide rules: no caching, small JSON bodies, and CSRF checks
@@ -122,7 +127,8 @@ func (s *Server) apiGuard(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			ct := r.Header.Get("Content-Type")
-			if r.ContentLength != 0 && !strings.HasPrefix(ct, "application/json") {
+			upload := isUpload(r) && strings.HasPrefix(ct, "multipart/form-data")
+			if r.ContentLength != 0 && !upload && !strings.HasPrefix(ct, "application/json") {
 				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "use application/json")
 				return
 			}
@@ -130,7 +136,11 @@ func (s *Server) apiGuard(next http.Handler) http.Handler {
 				writeError(w, http.StatusForbidden, "bad_origin", "cross-origin request rejected")
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			limit := int64(1 << 20)
+			if upload {
+				limit += s.d.MaxUpload
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})

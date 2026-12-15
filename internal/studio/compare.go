@@ -75,7 +75,9 @@ func (s *Service) Compare(ctx context.Context, orbitID, actor, assistantID strin
 
 	s.Active.Add(1)
 	defer s.Active.Add(-1)
-	system := render(a.Config.Prompt, inputs)
+	extra, cites := s.knowledge(ctx, orbitID, a.Config.Knowledge, query, hist)
+	res.Citations = cites
+	system := render(a.Config.Prompt, inputs) + extra
 	started := s.now()
 	var answer strings.Builder
 	usage, genErr := p.Stream(ctx, llm.Request{
