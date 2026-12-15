@@ -447,3 +447,46 @@ func TestSplitKeepsPageBoundary(t *testing.T) {
 		t.Fatalf("content = %q: pages ran together", got[0].Content)
 	}
 }
+
+// A document whose index job failed for good without resetting it (shutdown
+// cancellations, expired leases) is picked up again by the recovery sweep;
+// one that keeps getting stuck ends in an error instead of looping.
+func TestRecoverStuckDocuments(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	lib, _ := e.s.CreateLibrary(ctx, e.orbit, "owner", LibraryInput{Name: "Docs"})
+	d := e.upload(t, lib.ID, "r.txt", returns)
+	e.wait(t, lib.ID)
+	old := time.Now().Add(-time.Hour).UnixMilli()
+	stick := func() {
+		t.Helper()
+		if _, err := e.db.W.Exec(`UPDATE documents SET status = 'embedding', updated_at = ? WHERE id = ?`, old, d.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.db.W.Exec(`UPDATE jobs SET status = 'failed', last_error = 'context canceled' WHERE kind = ?`, JobIndex); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stick()
+	if n, err := e.s.RecoverStuck(ctx); err != nil || n != 1 {
+		t.Fatalf("recovered %d, %v", n, err)
+	}
+	if docs := e.wait(t, lib.ID); docs[0].Status != "ready" {
+		t.Fatalf("after recovery: %+v", docs[0])
+	}
+	// A healthy document is left alone.
+	if n, _ := e.s.RecoverStuck(ctx); n != 0 {
+		t.Fatalf("recovered a healthy document")
+	}
+	stick()
+	e.s.RecoverStuck(ctx)
+	e.wait(t, lib.ID)
+	stick()
+	if n, _ := e.s.RecoverStuck(ctx); n != 1 {
+		t.Fatal("third time not handled")
+	}
+	docs := e.wait(t, lib.ID)
+	if docs[0].Status != "error" || !strings.HasPrefix(docs[0].Error, "internal") {
+		t.Fatalf("a document stuck again and again: %+v", docs[0])
+	}
+}

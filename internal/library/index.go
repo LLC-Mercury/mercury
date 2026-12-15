@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"mercury/internal/identity"
 	"mercury/internal/jobs"
@@ -444,4 +445,99 @@ func writeParents(ctx context.Context, tx *sql.Tx, documentID, libraryID string,
 		ids[i], _ = res.LastInsertId()
 	}
 	return ids, nil
+}
+
+// stuckAfter is how long a document or source may sit in a working state
+// with no live job before the recovery sweep treats it as abandoned. It
+// covers the moment between marking a row and queueing its job.
+const stuckAfter = time.Minute
+
+// maxRecoveries is how many failed index jobs a document may have before
+// the sweep gives up on it: one that crashes the worker every time must not
+// be requeued forever.
+const maxRecoveries = 3
+
+// RecoverStuck finds documents left in an indexing state and sources left
+// syncing with no queued or running job: the queue fails a job for good
+// after shutdown cancellations or expired leases without telling the
+// document, which then refuses edits and counts as pending forever.
+// Documents are queued again; sources are marked interrupted. It returns
+// how many rows it changed.
+func (s *Service) RecoverStuck(ctx context.Context) (int, error) {
+	before := s.opt.Now().Add(-stuckAfter).UnixMilli()
+	rows, err := s.db.R.QueryContext(ctx, `SELECT d.id, d.orbit_id, d.library_id,
+		(SELECT COUNT(*) FROM jobs j WHERE j.kind = ?1 AND j.status = 'failed' AND json_extract(j.payload_json, '$.document_id') = d.id)
+		FROM documents d
+		WHERE d.status IN ('queued', 'parsing', 'chunking', 'generating', 'embedding') AND d.updated_at < ?2
+		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = ?1 AND j.status IN ('queued', 'running')
+			AND json_extract(j.payload_json, '$.document_id') = d.id)
+		LIMIT 500`, JobIndex, before)
+	if err != nil {
+		return 0, err
+	}
+	type stuck struct {
+		id, orbit, library string
+		failed             int
+	}
+	var list []stuck
+	for rows.Next() {
+		var x stuck
+		if err := rows.Scan(&x.id, &x.orbit, &x.library, &x.failed); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		list = append(list, x)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	n := 0
+	now := s.opt.Now().UnixMilli()
+	for _, x := range list {
+		// The status check keeps a document a user paused or reindexed meanwhile.
+		q := `UPDATE documents SET status = 'queued', error = '', done = 0, generation = generation + 1, updated_at = ?
+			WHERE id = ? AND status IN ('queued', 'parsing', 'chunking', 'generating', 'embedding')`
+		args := []any{now, x.id}
+		if x.failed >= maxRecoveries {
+			q = `UPDATE documents SET status = 'error', error = ?, updated_at = ?
+				WHERE id = ? AND status IN ('queued', 'parsing', 'chunking', 'generating', 'embedding')`
+			args = []any{"internal: indexing was interrupted again and again; reindex to try once more", now, x.id}
+		}
+		res, err := s.db.W.ExecContext(ctx, q, args...)
+		if err != nil {
+			return n, err
+		}
+		if k, _ := res.RowsAffected(); k == 0 {
+			continue
+		}
+		n++
+		if x.failed < maxRecoveries {
+			s.enqueue(ctx, []string{x.id})
+		}
+		if d, err := s.document(ctx, s.db.R, x.orbit, x.library, x.id); err == nil {
+			s.opt.Notify(x.orbit, "document.updated", d)
+		}
+	}
+	m, err := s.recoverSources(ctx, before)
+	return n + m, err
+}
+
+// RunRecovery runs RecoverStuck at start and then every interval until ctx
+// is cancelled.
+func (s *Service) RunRecovery(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		if n, err := s.RecoverStuck(ctx); err != nil && ctx.Err() == nil {
+			s.opt.Log.Error("library: recover stuck work", "err", err)
+		} else if n > 0 {
+			s.opt.Log.Info("library: recovered stuck work", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }

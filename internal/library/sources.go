@@ -614,6 +614,36 @@ func (s *Service) startSync(ctx context.Context, id string) (bool, error) {
 	return true, nil
 }
 
+// recoverSources marks sources that have been syncing since before with no
+// queued or running sync job as interrupted (see RecoverStuck).
+func (s *Service) recoverSources(ctx context.Context, before int64) (int, error) {
+	rows, err := s.db.W.QueryContext(ctx, `UPDATE library_sources SET status = 'error', error = ?, updated_at = ?
+		WHERE status = 'syncing' AND updated_at < ?
+		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = ? AND j.status IN ('queued', 'running')
+			AND json_extract(j.payload_json, '$.source_id') = library_sources.id)
+		RETURNING id`, "interrupted: the sync stopped before it finished; start it again", s.opt.Now().UnixMilli(), before, JobSourceSync)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		s.notifySource(ctx, id)
+	}
+	return len(ids), nil
+}
+
 // RunSources starts scheduled syncs every tick until ctx is cancelled.
 func (s *Service) RunSources(ctx context.Context) {
 	if s.src == nil {

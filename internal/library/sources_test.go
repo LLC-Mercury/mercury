@@ -571,3 +571,29 @@ func TestDeleteLibraryRemovesSources(t *testing.T) {
 		t.Fatalf("%d rows left", n)
 	}
 }
+
+// A source left syncing with no sync job (the job failed for good during a
+// shutdown) is marked interrupted instead of syncing forever.
+func TestRecoverStuckSource(t *testing.T) {
+	s := newSite(t)
+	e := setupSources(t, true, "")
+	lib := e.library(t)
+	src := e.addWeb(t, lib, map[string]any{"url": s.srv.URL + "/docs/b", "max_depth": 0})
+	if _, err := e.db.W.Exec(`UPDATE library_sources SET status = 'syncing', updated_at = ? WHERE id = ?`, e.now.Now().UnixMilli(), src.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.RecoverStuck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.s.source(context.Background(), e.orbit, lib, src.ID); got.Status != "syncing" {
+		t.Fatalf("a sync that just started was touched: %s", got.Status)
+	}
+	e.now.add(5 * time.Minute)
+	if _, err := e.s.RecoverStuck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := e.s.source(context.Background(), e.orbit, lib, src.ID)
+	if got.Status != "error" || !strings.HasPrefix(got.Error, "interrupted") {
+		t.Fatalf("stuck source: %s %q", got.Status, got.Error)
+	}
+}
