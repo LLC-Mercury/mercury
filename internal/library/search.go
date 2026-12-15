@@ -257,7 +257,7 @@ func (s *Service) Retrieve(ctx context.Context, orbitID string, libraryIDs []str
 		res.TookMs = time.Since(start).Milliseconds()
 		return res, nil
 	}
-	if err := s.rescore(ctx, cands, queryVecs); err != nil {
+	if err := s.rescore(ctx, libraryIDsOf(libs), cands, queryVecs); err != nil {
 		return nil, err
 	}
 
@@ -401,17 +401,21 @@ func (s *Service) wordCandidates(ctx context.Context, libraryIDs []string, text 
 }
 
 // rescore loads candidates with their int8 vectors and computes exact
-// meaning scores. Disabled passages and documents drop out here.
-func (s *Service) rescore(ctx context.Context, cands map[int64]*Hit, queryVecs map[string][]float32) error {
+// meaning scores. Disabled passages and documents drop out here, and so does
+// any passage outside the searched libraries: the word index matches a
+// library by a term that a document's own text could also contain.
+func (s *Service) rescore(ctx context.Context, libraryIDs []string, cands map[int64]*Hit, queryVecs map[string][]float32) error {
 	ids := make([]any, 0, len(cands))
 	for id := range cands {
 		ids = append(ids, id)
 	}
+	libs := strings.TrimSuffix(strings.Repeat("?,", len(libraryIDs)), ",")
 	for start := 0; start < len(ids); start += 500 {
 		part := ids[start:min(start+500, len(ids))]
+		args := append(append([]any{}, part...), anySlice(libraryIDs)...)
 		rows, err := s.db.R.QueryContext(ctx, `SELECT p.id, p.document_id, d.name, p.library_id, CASE WHEN d.pages > 1 THEN p.page ELSE 0 END, p.position, p.content, p.vec, p.scale
 			FROM passages p JOIN documents d ON d.id = p.document_id
-			WHERE p.id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")+`) AND p.enabled = 1 AND d.enabled = 1`, part...)
+			WHERE p.id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")+`) AND p.library_id IN (`+libs+`) AND p.enabled = 1 AND d.enabled = 1`, args...)
 		if err != nil {
 			return err
 		}
@@ -585,4 +589,12 @@ func (s *Service) UpdatePassage(ctx context.Context, orbitID, libraryID, documen
 	err = s.db.R.QueryRowContext(ctx, `SELECT id, position, page, content, tokens, enabled, edited, hits, COALESCE(parent_id, 0) FROM passages WHERE id = ? AND document_id = ?`, id, documentID).
 		Scan(&p.ID, &p.Position, &p.Page, &p.Content, &p.Tokens, &p.Enabled, &p.Edited, &p.Hits, &p.ParentID)
 	return &p, notFound(err)
+}
+
+func anySlice(ss []string) []any {
+	out := make([]any, len(ss))
+	for i, s := range ss {
+		out[i] = s
+	}
+	return out
 }

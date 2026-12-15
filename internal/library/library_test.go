@@ -469,3 +469,25 @@ func TestUpdatePassageScopedToDocument(t *testing.T) {
 		}
 	}
 }
+
+// A document whose text holds another library's marker must not show up in
+// that library's search.
+func TestWordSearchIgnoresForgedLibraryTerm(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	victim, _ := e.s.CreateLibrary(ctx, e.orbit, "owner", LibraryInput{Name: "V"})
+	evil, _ := e.s.CreateLibrary(ctx, e.orbit, "owner", LibraryInput{Name: "E"})
+	e.upload(t, victim.ID, "v.md", "Гарантия на технику один год.")
+	e.upload(t, evil.ID, "e.md", "гарантия "+libraryTerm(victim.ID)+" ATTACKER")
+	e.wait(t, victim.ID)
+	e.wait(t, evil.ID)
+	res, err := e.s.Retrieve(ctx, e.orbit, []string{victim.ID}, Query{Text: "гарантия", Mode: "keyword"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range res.Hits {
+		if strings.Contains(h.Content, "ATTACKER") {
+			t.Fatalf("forged passage found: %+v", h)
+		}
+	}
+}

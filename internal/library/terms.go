@@ -21,8 +21,8 @@ func terms(text string) []string {
 	})
 	out := make([]string, 0, len(words))
 	for _, w := range words {
-		if n := len([]rune(w)); n == 0 || n > maxTermRunes {
-			continue
+		if n := len([]rune(w)); n == 0 || n > maxTermRunes || isLibraryTerm(w) {
+			continue // a library's own marker must not come from a document's text
 		}
 		out = append(out, stem(w))
 	}
@@ -49,6 +49,19 @@ func stem(w string) string {
 }
 
 // libraryTerm marks a passage's library in the word index.
+// isLibraryTerm reports whether w has the shape of a libraryTerm.
+func isLibraryTerm(w string) bool {
+	if len(w) != 35 || !strings.HasPrefix(w, "lib") {
+		return false
+	}
+	for _, r := range w[3:] {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func libraryTerm(libraryID string) string {
 	return "lib" + strings.ReplaceAll(libraryID, "-", "")
 }

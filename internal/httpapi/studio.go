@@ -64,9 +64,10 @@ func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) 
 	}
 }
 
+// publishOrbit sends an orbit event; Publish encodes data itself, so bytes
+// here would reach the console as a base64 string.
 func (s *Server) publishOrbit(orbitID, typ string, data any) {
-	b, _ := json.Marshal(data)
-	s.d.Bus.Publish("orbit:"+orbitID, typ, b)
+	s.d.Bus.Publish("orbit:"+orbitID, typ, data)
 }
 
 func (s *Server) providerCatalog(w http.ResponseWriter, r *http.Request) {
