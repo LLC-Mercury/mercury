@@ -423,13 +423,27 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
     return { x: Math.round(p.x - NODE_W / 2), y: Math.round(p.y - 40) };
   };
 
+  // Moves a new top-level step down until it no longer covers another one.
+  const freeSpot = (g: FlowGraph, p: { x: number; y: number }) => {
+    const covers = (y: number) =>
+      g.nodes.some((n) => {
+        if (n.parent) return false;
+        const w = n.size?.w ?? NODE_W;
+        const h = n.size?.h ?? 90;
+        return p.x < n.position.x + w && p.x + NODE_W > n.position.x && y < n.position.y + h && y + 90 > n.position.y;
+      });
+    let y = p.y;
+    for (let i = 0; i < 40 && covers(y); i++) y += 40;
+    return { x: p.x, y };
+  };
+
   const addNode = (type: string) => {
     setMenu(null);
     const g = latest.current.graph;
     const kind = kindOf(type)!;
     const id = newNodeId(g, type);
     const sel = selected.size === 1 ? g.nodes.find((n) => selected.has(n.id)) : undefined;
-    const node: FlowNode = { id, type, title: ft.kinds[type]?.[0] ?? type, position: viewCenter(), data: kind.data() };
+    const node: FlowNode = { id, type, title: ft.kinds[type]?.[0] ?? type, position: freeSpot(g, viewCenter()), data: kind.data() };
     if (type === "loop") node.size = { w: 460, h: 260 };
     if (type === "human") node.data = { ...node.data, title: ft.humanDefaultTitle, fields: [{ name: "comment", label: ft.humanDefaultComment, type: "paragraph", required: false }] };
     const edges = [...g.edges];

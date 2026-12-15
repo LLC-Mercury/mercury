@@ -12,8 +12,10 @@ export function KnowledgePicker(props: {
   /** Draws a filter value field whose text may hold {{references}} (a flow step). */
   filterValueInput?: (value: string, onChange: (v: string) => void, label: string) => ReactNode;
   filterHint?: string;
+  /** Set in a flow step: replaces the assistant hint and hides the assistant-only switches. */
+  stepHint?: string;
 }) {
-  const { orbitId, onChange, filterValueInput, filterHint } = props;
+  const { orbitId, onChange, filterValueInput, filterHint, stepHint } = props;
   // Older configs and empty Go slices arrive without a list.
   const value: Knowledge = { ...props.value, libraries: props.value?.libraries ?? [] };
   const { t } = useI18n();
@@ -38,7 +40,7 @@ export function KnowledgePicker(props: {
   return (
     <fieldset className="knowledge-block">
       <legend className="field-label">{t.lib.knowledge}</legend>
-      <span className="field-hint">{t.lib.knowledgeHint}</span>
+      <span className="field-hint">{stepHint ?? t.lib.knowledgeHint}</span>
       {libraries && libraries.length === 0 && (
         <span className="field-hint">{t.lib.noLibraries}</span>
       )}
@@ -71,7 +73,7 @@ export function KnowledgePicker(props: {
           hint={filterHint}
         />
       )}
-      {value.libraries.length > 0 && (
+      {value.libraries.length > 0 && !stepHint && (
         <label className="check">
           <input
             type="checkbox"
@@ -84,7 +86,7 @@ export function KnowledgePicker(props: {
           </span>
         </label>
       )}
-      {value.libraries.length > 0 && (
+      {value.libraries.length > 0 && !stepHint && (
         <label className="check">
           <input
             type="checkbox"

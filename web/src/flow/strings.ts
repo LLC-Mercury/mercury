@@ -364,6 +364,7 @@ const ru = {
   humanDefaultTitle: "Проверьте и подтвердите",
   humanDefaultComment: "Комментарий",
   // Knowledge step: metadata filter.
+  kbStepHint: "Шаг ищет в выбранных базах по запросу ниже и отдаёт найденные фрагменты.",
   kbFilterHint:
     "В значение можно вставить ссылку, например {{start.dept}}. Если ссылка окажется пустой, условие не применяется. Для «одно из» — значения через запятую или ссылка на список.",
 };
@@ -733,6 +734,7 @@ const en: FlowText = {
   humanDefaultTitle: "Please review and confirm",
   humanDefaultComment: "Comment",
   // Knowledge step: metadata filter.
+  kbStepHint: "The step searches the selected bases for the query below and returns the passages it found.",
   kbFilterHint:
     "A value may hold a reference, like {{start.dept}}. If the reference comes out empty, the condition is skipped. For “one of”, give comma-separated values or a reference to a list.",
 };

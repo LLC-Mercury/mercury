@@ -188,6 +188,7 @@ function Settings({ node, ctx, kind }: { node: FlowNode; ctx: Ctx; kind: FlowKin
             value={{ libraries: arr<string>(d.libraries), top_k: num(d.top_k, 4), min_score: num(d.min_score), filter: d.filter } as Knowledge}
             onChange={(k) => set({ libraries: k.libraries, top_k: k.top_k, min_score: k.min_score, filter: k.filter })}
             filterHint={ft.kbFilterHint}
+            stepHint={ft.kbStepHint}
             filterValueInput={(v, onValue, label) => (
               <RefField value={v} single onChange={onValue} placeholder={label} />
             )}
