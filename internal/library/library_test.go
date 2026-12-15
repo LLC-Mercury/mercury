@@ -490,3 +490,33 @@ func TestRecoverStuckDocuments(t *testing.T) {
 		t.Fatalf("a document stuck again and again: %+v", docs[0])
 	}
 }
+
+// Deleting the last document of a file while the same file is uploaded again
+// must not remove the file from under the new document.
+func TestDeleteDuringSameUpload(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	lib, _ := e.s.CreateLibrary(ctx, e.orbit, "owner", LibraryInput{Name: "Docs"})
+	first := e.upload(t, lib.ID, "a.txt", returns)
+	e.wait(t, lib.ID)
+	deleted := make(chan error, 1)
+	e.s.afterStore = func() {
+		e.s.afterStore = nil
+		// The delete runs while the second upload sits between "the file is
+		// there" and "its row is in". With the fix it waits for the row.
+		go func() { deleted <- e.s.DeleteDocument(ctx, e.orbit, lib.ID, first.ID, "owner") }()
+		select {
+		case err := <-deleted:
+			deleted <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	second := e.upload(t, lib.ID, "b.txt", returns)
+	if err := <-deleted; err != nil {
+		t.Fatal(err)
+	}
+	docs := e.wait(t, lib.ID)
+	if len(docs) != 1 || docs[0].ID != second.ID || docs[0].Status != "ready" {
+		t.Fatalf("after the race: %+v", docs)
+	}
+}

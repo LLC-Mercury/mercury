@@ -944,7 +944,7 @@ func (r *syncRun) page(ctx context.Context, p fetchedPage) error {
 		return r.progress(ctx)
 	}
 
-	sha, size, err := s.storeFile(strings.NewReader(text))
+	sha, size, release, err := s.storeFile(strings.NewReader(text))
 	if err != nil {
 		var ve *identity.ValidationError
 		if errors.As(err, &ve) {
@@ -981,6 +981,7 @@ func (r *syncRun) page(ctx context.Context, p fetchedPage) error {
 			id, r.src.LibraryID, r.src.orbitID, name, size, sha, r.src.createdBy, now, now, string(mj), r.src.ID, p.Ref, hash)
 		return err
 	})
+	release()
 	if err != nil {
 		return err
 	}
