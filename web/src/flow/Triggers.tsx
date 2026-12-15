@@ -100,9 +100,11 @@ function curlExample(w: Webhook, fields: StartField[]): string {
   }
   return [
     `BODY='${body}'`,
-    `SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac '${w.secret}' | sed 's/^.* //')`,
+    `TS=$(date +%s)`,
+    `SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac '${w.secret}' | sed 's/^.* //')`,
     `curl -X POST ${w.url} \\`,
     `  -H "Content-Type: application/json" \\`,
+    `  -H "X-Mercury-Timestamp: $TS" \\`,
     `  -H "${w.header ?? "X-Mercury-Signature"}: sha256=$SIG" \\`,
     `  --data-binary "$BODY"`,
   ].join("\n");

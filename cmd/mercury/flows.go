@@ -161,6 +161,12 @@ func (r *flowRunner) Run(ctx context.Context, orbitID, flowID, caller string, in
 	if detail == "" {
 		detail = "the flow run " + res.Status
 	}
+	// A flow tool inside this flow failed: its words already name the cause
+	// (flow_depth, flow_failed, …). Pass them on as they are rather than
+	// wrapping them once more at every level.
+	if code, rest, ok := strings.Cut(detail, ": "); ok && strings.HasPrefix(code, "flow_") && !strings.ContainsAny(code, " ") {
+		return nil, &connector.Failure{Code: code, Detail: rest}
+	}
 	if res.ErrorNode != "" {
 		detail += " (step " + res.ErrorNode + ")"
 	}

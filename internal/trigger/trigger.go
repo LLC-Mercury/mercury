@@ -18,7 +18,9 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	_ "time/tzdata" // time zones on systems without a zoneinfo database
 	"unicode/utf8"
@@ -48,8 +50,15 @@ const (
 	MaxPerFlow = 20
 	// MaxBody is the largest webhook body.
 	MaxBody = 256 << 10
-	// SignatureHeader carries "sha256=<hex HMAC-SHA256 of the raw body>".
+	// SignatureHeader carries "sha256=<hex>": the HMAC-SHA256, with the
+	// secret, of the timestamp, a dot and the raw body.
 	SignatureHeader = "X-Mercury-Signature"
+	// TimestampHeader carries the Unix time in seconds when the call was
+	// signed. Calls more than SignatureWindow away from the server's clock
+	// are refused, and a signature is accepted only once.
+	TimestampHeader = "X-Mercury-Timestamp"
+	// SignatureWindow is how far a signed call's time may be from now.
+	SignatureWindow = 5 * time.Minute
 	// TokenPrefix starts every webhook URL token; SecretPrefix every signing secret.
 	TokenPrefix  = "wh_"
 	SecretPrefix = "whsec_"
@@ -59,6 +68,8 @@ const (
 var (
 	ErrUnknownHook  = errors.New("no such webhook, or it is turned off")
 	ErrBadSignature = errors.New("the signature does not match the body")
+	ErrStale        = errors.New("the call's timestamp is missing or more than 5 minutes away from the server's clock")
+	ErrReplay       = errors.New("this signed call was already accepted")
 	ErrBadBody      = errors.New("the body must be a JSON object")
 	ErrChatFlow     = errors.New("chat flows cannot be started by triggers")
 	ErrTooMany      = fmt.Errorf("a flow has at most %d triggers", MaxPerFlow)
@@ -143,6 +154,10 @@ type Service struct {
 	log   *slog.Logger
 	now   func() time.Time
 	tick  time.Duration
+	// seen holds signatures accepted within the window, so a captured call
+	// cannot be sent again.
+	seenMu sync.Mutex
+	seen   map[string]time.Time
 }
 
 // New creates the service.
@@ -679,8 +694,9 @@ func clip(v string) string {
 
 // ---- webhooks ----
 
-// Verify checks a "sha256=<hex>" signature of body in constant time.
-func Verify(secret string, body []byte, header string) bool {
+// Verify checks a "sha256=<hex>" signature of timestamp and body in
+// constant time.
+func Verify(secret, timestamp string, body []byte, header string) bool {
 	hexSig, ok := strings.CutPrefix(strings.TrimSpace(header), "sha256=")
 	if !ok {
 		return false
@@ -689,20 +705,56 @@ func Verify(secret string, body []byte, header string) bool {
 	if err != nil {
 		return false
 	}
-	return hmac.Equal(got, Sign(secret, body))
+	return hmac.Equal(got, Sign(secret, timestamp, body))
 }
 
-// Sign is the HMAC-SHA256 of body with secret.
-func Sign(secret string, body []byte) []byte {
+// Sign is the HMAC-SHA256, with secret, of the timestamp, a dot and body.
+func Sign(secret, timestamp string, body []byte) []byte {
 	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte(timestamp))
+	m.Write([]byte{'.'})
 	m.Write(body)
 	return m.Sum(nil)
+}
+
+// fresh tells whether a signed call's time is within the window.
+func (s *Service) fresh(timestamp string) bool {
+	sec, err := strconv.ParseInt(strings.TrimSpace(timestamp), 10, 64)
+	if err != nil {
+		return false
+	}
+	d := s.now().Sub(time.Unix(sec, 0))
+	return d <= SignatureWindow && d >= -SignatureWindow
+}
+
+// firstUse records a signature and tells whether it is new. Entries older
+// than twice the window are dropped: the timestamp check refuses them anyway.
+func (s *Service) firstUse(sig string) bool {
+	key := strings.ToLower(strings.TrimSpace(sig))
+	now := s.now()
+	s.seenMu.Lock()
+	defer s.seenMu.Unlock()
+	if s.seen == nil {
+		s.seen = map[string]time.Time{}
+	}
+	if _, ok := s.seen[key]; ok {
+		return false
+	}
+	if len(s.seen) >= 1024 {
+		for k, t := range s.seen {
+			if now.Sub(t) > 2*SignatureWindow {
+				delete(s.seen, k)
+			}
+		}
+	}
+	s.seen[key] = now
+	return true
 }
 
 // Fire answers a webhook call: it checks the token and the signature, maps
 // the body's keys onto the start form and starts a run. It returns once the
 // run is recorded, with its ID; the run goes on in the background.
-func (s *Service) Fire(ctx context.Context, token, signature string, body []byte) (string, error) {
+func (s *Service) Fire(ctx context.Context, token, signature, timestamp string, body []byte) (string, error) {
 	if !strings.HasPrefix(token, TokenPrefix) || len(token) > 100 {
 		return "", ErrUnknownHook
 	}
@@ -726,8 +778,14 @@ func (s *Service) Fire(ctx context.Context, token, signature string, body []byte
 		if err != nil {
 			return "", err
 		}
-		if !Verify(string(secret), body, signature) {
+		if !Verify(string(secret), timestamp, body, signature) {
 			return "", ErrBadSignature
+		}
+		if !s.fresh(timestamp) {
+			return "", ErrStale
+		}
+		if !s.firstUse(signature) {
+			return "", ErrReplay
 		}
 	}
 	payload := map[string]any{}

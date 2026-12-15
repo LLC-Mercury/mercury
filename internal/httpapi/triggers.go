@@ -146,7 +146,7 @@ func (s *Server) fireHook(limit *rateLimiter) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "bad_request", "could not read the body")
 			return
 		}
-		runID, err := s.d.Triggers.Fire(r.Context(), token, r.Header.Get(trigger.SignatureHeader), body)
+		runID, err := s.d.Triggers.Fire(r.Context(), token, r.Header.Get(trigger.SignatureHeader), r.Header.Get(trigger.TimestampHeader), body)
 		if err != nil {
 			s.triggerError(w, r, err)
 			return
@@ -160,7 +160,12 @@ func (s *Server) triggerError(w http.ResponseWriter, r *http.Request, err error)
 	case errors.Is(err, trigger.ErrUnknownHook):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, trigger.ErrBadSignature):
-		writeError(w, http.StatusUnauthorized, "bad_signature", "send "+trigger.SignatureHeader+": sha256=<hex HMAC-SHA256 of the body with the secret>")
+		writeError(w, http.StatusUnauthorized, "bad_signature", "send "+trigger.TimestampHeader+": <unix seconds> and "+
+			trigger.SignatureHeader+": sha256=<hex HMAC-SHA256 of \"<timestamp>.<body>\" with the secret>")
+	case errors.Is(err, trigger.ErrStale):
+		writeError(w, http.StatusUnauthorized, "stale_signature", err.Error())
+	case errors.Is(err, trigger.ErrReplay):
+		writeError(w, http.StatusConflict, "replayed", err.Error())
 	case errors.Is(err, trigger.ErrBadBody):
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 	case errors.Is(err, trigger.ErrChatFlow):

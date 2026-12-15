@@ -208,7 +208,7 @@ func TestFlowToolRecursion(t *testing.T) {
 	// The flow now calls itself through its own tool.
 	e.publish(t, l, callTool(cl.ID, "loop"))
 	res, err := e.conns.Try(ctx, "o1", "u1", cl.ID, "loop", json.RawMessage(`{"name":"Ann"}`))
-	if err != nil || !res.IsError || !strings.Contains(res.Text, "more than 3 levels deep") {
+	if err != nil || !res.IsError || !strings.Contains(res.Text, "more than 3 levels deep") || strings.Count(res.Text, "flow_") != 1 {
 		t.Fatalf("recursion: %+v %v", res, err)
 	}
 	var runs int

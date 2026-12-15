@@ -1378,6 +1378,22 @@
 
 /* ---------- small screens: the panel becomes a sheet under the canvas ---------- */
 
+/* With five header buttons and a long publish status the name field would
+   shrink to nothing: below this width the buttons get their own row. */
+@media (max-width: 1240px) {
+  .flow-studio .studio-head {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .flow-studio .publish-box {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    min-width: 0;
+  }
+}
+
 @media (max-width: 860px) {
   .flow-studio .studio-head {
     grid-template-columns: auto minmax(0, 1fr);

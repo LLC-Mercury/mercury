@@ -92,6 +92,13 @@ func TestAssistantChatOverHTTP(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("update: %d", resp.StatusCode)
 	}
+	// A config without history_tokens keeps the default memory, not zero.
+	resp, body = e.do(t, "PUT", asst, tok, map[string]any{"name": "Support", "config": map[string]any{
+		"prompt": "Be kind", "credential_id": cred["id"], "model": "tiny",
+	}})
+	if got := body["config"].(map[string]any)["history_tokens"]; resp.StatusCode != 200 || got != 4000.0 {
+		t.Fatalf("default memory: %d %v", resp.StatusCode, got)
+	}
 
 	req, _ := http.NewRequest("POST", e.srv.URL+asst+"/chat", strings.NewReader(`{"query":"hi"}`))
 	req.Header.Set("Content-Type", "application/json")

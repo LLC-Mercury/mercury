@@ -72,6 +72,11 @@ const assistantColumns = `a.id, a.orbit_id, a.name, a.config_json, a.created_at,
 
 const defaultHistoryTokens = 4000
 
+// NewConfig is a config with the defaults filled in. Decode a client's
+// config into it, so a field the client leaves out gets its default rather
+// than zero (zero history tokens would turn the assistant's memory off).
+func NewConfig() Config { return Config{HistoryTokens: defaultHistoryTokens} }
+
 var variableRe = regexp.MustCompile(`\{\{\s*([\pL_][\pL\pN_]{0,39})\s*\}\}`)
 
 // Variables returns the distinct {{placeholders}} in a prompt, in order.
@@ -168,7 +173,7 @@ func (s *Service) CreateAssistant(ctx context.Context, orbitID, actor, name stri
 	if err != nil {
 		return nil, err
 	}
-	cfg := Config{HistoryTokens: defaultHistoryTokens}
+	cfg := NewConfig()
 	st, err := s.settings(ctx, orbitID)
 	if err != nil {
 		return nil, err

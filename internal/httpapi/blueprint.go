@@ -132,7 +132,7 @@ func (s *Server) importBlueprint(w http.ResponseWriter, r *http.Request) {
 	var id string
 	switch p.Kind {
 	case launch.KindAssistant:
-		var cfg studio.Config
+		cfg := studio.NewConfig()
 		if err := json.Unmarshal(p.Body, &cfg); err != nil {
 			writeError(w, http.StatusUnprocessableEntity, "blueprint_invalid", "the assistant settings in the file are broken")
 			return

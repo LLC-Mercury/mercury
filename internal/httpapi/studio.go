@@ -165,6 +165,7 @@ func (s *Server) updateAssistant(w http.ResponseWriter, r *http.Request) {
 		Name   string        `json:"name"`
 		Config studio.Config `json:"config"`
 	}
+	in.Config = studio.NewConfig()
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -449,27 +450,41 @@ func TestWebhook(t *testing.T) {
 		t.Fatal("secret is not sealed")
 	}
 	body := []byte(`{"topic":"launch","extra":"ignored"}`)
-	sig := "sha256=" + hex.EncodeToString(Sign(creds.Secret, body))
+	ts := strconv.FormatInt(fx.clock.now().Unix(), 10)
+	sig := "sha256=" + hex.EncodeToString(Sign(creds.Secret, ts, body))
 
-	if _, err := fx.svc.Fire(ctx, creds.Token, "sha256=00", body); !errors.Is(err, ErrBadSignature) {
+	if _, err := fx.svc.Fire(ctx, creds.Token, "sha256=00", ts, body); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("bad signature: %v", err)
 	}
-	if _, err := fx.svc.Fire(ctx, creds.Token, "", body); !errors.Is(err, ErrBadSignature) {
+	if _, err := fx.svc.Fire(ctx, creds.Token, "", ts, body); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("no signature: %v", err)
 	}
-	if _, err := fx.svc.Fire(ctx, TokenPrefix+"nope", sig, body); !errors.Is(err, ErrUnknownHook) {
+	// The timestamp is part of what is signed: changing it breaks the signature.
+	if _, err := fx.svc.Fire(ctx, creds.Token, sig, ts+"1", body); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("other timestamp: %v", err)
+	}
+	// A correctly signed but old call is refused.
+	old := strconv.FormatInt(fx.clock.now().Add(-6*time.Minute).Unix(), 10)
+	if _, err := fx.svc.Fire(ctx, creds.Token, "sha256="+hex.EncodeToString(Sign(creds.Secret, old, body)), old, body); !errors.Is(err, ErrStale) {
+		t.Fatalf("old call: %v", err)
+	}
+	if _, err := fx.svc.Fire(ctx, TokenPrefix+"nope", sig, ts, body); !errors.Is(err, ErrUnknownHook) {
 		t.Fatalf("unknown: %v", err)
 	}
-	runID, err := fx.svc.Fire(ctx, creds.Token, sig, body)
+	runID, err := fx.svc.Fire(ctx, creds.Token, sig, ts, body)
 	if err != nil || runID == "" {
 		t.Fatalf("fire: %q %v", runID, err)
+	}
+	// The same signed call sent again is a replay.
+	if _, err := fx.svc.Fire(ctx, creds.Token, sig, ts, body); !errors.Is(err, ErrReplay) {
+		t.Fatalf("replay: %v", err)
 	}
 	r := fx.flows.runs[0]
 	if r.inputs["topic"] != "launch" || r.inputs["count"] != 2.0 || r.inputs["extra"] != nil || r.source != Source {
 		t.Fatalf("inputs %+v", r)
 	}
 	bad := []byte(`[1,2]`)
-	if _, err := fx.svc.Fire(ctx, creds.Token, "sha256="+hex.EncodeToString(Sign(creds.Secret, bad)), bad); !errors.Is(err, ErrBadBody) {
+	if _, err := fx.svc.Fire(ctx, creds.Token, "sha256="+hex.EncodeToString(Sign(creds.Secret, ts, bad)), ts, bad); !errors.Is(err, ErrBadBody) {
 		t.Fatalf("array body: %v", err)
 	}
 
@@ -481,17 +496,17 @@ func TestWebhook(t *testing.T) {
 	if fresh.Secret != "" || fresh.Token == creds.Token {
 		t.Fatalf("rotated %+v", fresh)
 	}
-	if _, err := fx.svc.Fire(ctx, creds.Token, sig, body); !errors.Is(err, ErrUnknownHook) {
+	if _, err := fx.svc.Fire(ctx, creds.Token, sig, ts, body); !errors.Is(err, ErrUnknownHook) {
 		t.Fatalf("old token: %v", err)
 	}
-	if _, err := fx.svc.Fire(ctx, fresh.Token, "", body); err != nil {
+	if _, err := fx.svc.Fire(ctx, fresh.Token, "", "", body); err != nil {
 		t.Fatalf("unsigned: %v", err)
 	}
 	// Disabled hooks are unknown to callers.
 	if _, err := fx.svc.Update(ctx, "o1", "ed", "f1", tr.ID, Input{Enabled: ptr(false)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fx.svc.Fire(ctx, fresh.Token, "", body); !errors.Is(err, ErrUnknownHook) {
+	if _, err := fx.svc.Fire(ctx, fresh.Token, "", "", body); !errors.Is(err, ErrUnknownHook) {
 		t.Fatalf("disabled: %v", err)
 	}
 	if _, _, err := fx.svc.Rotate(ctx, "o1", "vw", "f1", tr.ID, nil); !errors.Is(err, identity.ErrForbidden) {

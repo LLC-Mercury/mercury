@@ -12,6 +12,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +69,8 @@ func (e *env) hook(t *testing.T, url string, body []byte, sig string) (*http.Res
 	req, _ := http.NewRequest("POST", url, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if sig != "" {
+		ts, sig, _ := strings.Cut(sig, " ")
+		req.Header.Set(trigger.TimestampHeader, ts)
 		req.Header.Set(trigger.SignatureHeader, sig)
 	}
 	resp, err := e.client.Do(req)
@@ -146,7 +149,11 @@ func TestTriggersOverHTTP(t *testing.T) {
 
 	hookURL := e.srv.URL + "/api/v1/hooks/" + token
 	payload := []byte(`{"name":"Ann","junk":"ignored"}`)
-	sign := func(b []byte) string { return "sha256=" + hex.EncodeToString(trigger.Sign(secret, b)) }
+	// sign gives "<timestamp> <signature>"; hook splits it into the two headers.
+	sign := func(b []byte) string {
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		return ts + " sha256=" + hex.EncodeToString(trigger.Sign(secret, ts, b))
+	}
 
 	if resp, _ := e.hook(t, hookURL, payload, ""); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unsigned: %d", resp.StatusCode)
