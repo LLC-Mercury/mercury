@@ -9,25 +9,91 @@ import (
 	"mercury/internal/llm"
 )
 
+// Library structure modes (ChunkSettings.Mode).
+const (
+	// ModePlain cuts documents into passages that are searched and given to the model.
+	ModePlain = "plain"
+	// ModeParentChild searches small child passages but gives the model the
+	// larger parent (a section, or the whole document) each one came from.
+	ModeParentChild = "parent_child"
+	// ModeQA has a chat model write question-answer pairs for each passage;
+	// questions are searched, the pair is given to the model.
+	ModeQA = "qa"
+)
+
 // ChunkSettings control how documents are cut into passages.
 type ChunkSettings struct {
+	// Mode is plain, parent_child or qa; see the Mode constants.
+	Mode string `json:"mode"`
 	// MaxTokens is the largest passage; Overlap repeats the end of one
 	// passage at the start of the next so a thought cut in two is still found.
+	// In parent_child mode they describe the children.
 	MaxTokens int `json:"max_tokens"`
 	Overlap   int `json:"overlap"`
 	// Separator, if set, cuts there first (for example "###" or "\n\n\n").
 	Separator   string `json:"separator"`
 	RemoveLinks bool   `json:"remove_links"`
+	// Parent is set in parent_child mode, QA in qa mode.
+	Parent ParentSettings `json:"parent,omitzero"`
+	QA     QASettings     `json:"qa,omitzero"`
+}
+
+// ParentSettings describe the parents of parent_child mode.
+type ParentSettings struct {
+	// By is "paragraph" (sections cut at blank lines and headings, merged up
+	// to MaxTokens) or "whole" (the whole document, cut only when longer).
+	By        string `json:"by"`
+	MaxTokens int    `json:"max_tokens"`
+	Separator string `json:"separator"`
+}
+
+// QASettings choose the chat model that writes question-answer pairs.
+type QASettings struct {
+	CredentialID string `json:"credential_id"`
+	Model        string `json:"model"`
+	// Language is auto (the passage's own), ru or en.
+	Language string `json:"language"`
+	// PerChunk is how many pairs to ask for per passage, 1..10.
+	PerChunk int `json:"per_chunk"`
 }
 
 // DefaultChunks suits most documents and embedding models.
-var DefaultChunks = ChunkSettings{MaxTokens: 400, Overlap: 50}
+var DefaultChunks = ChunkSettings{Mode: ModePlain, MaxTokens: 400, Overlap: 50}
+
+// DefaultParent is what parent_child mode starts with.
+var DefaultParent = ParentSettings{By: "paragraph", MaxTokens: 1500}
 
 func (c ChunkSettings) normalized() ChunkSettings {
 	if c.MaxTokens <= 0 {
 		c.MaxTokens = DefaultChunks.MaxTokens
 	}
 	c.MaxTokens = min(max(c.MaxTokens, 50), 2000)
+	switch c.Mode {
+	case ModeParentChild:
+		c.QA = QASettings{}
+		if c.Parent.By != "whole" {
+			c.Parent.By = DefaultParent.By
+		}
+		if c.Parent.MaxTokens <= 0 {
+			c.Parent.MaxTokens = DefaultParent.MaxTokens
+		}
+		c.Parent.MaxTokens = min(max(c.Parent.MaxTokens, 300), 4000)
+		c.MaxTokens = min(c.MaxTokens, c.Parent.MaxTokens)
+	case ModeQA:
+		c.Parent = ParentSettings{}
+		switch c.QA.Language {
+		case "ru", "en":
+		default:
+			c.QA.Language = "auto"
+		}
+		if c.QA.PerChunk <= 0 {
+			c.QA.PerChunk = 5
+		}
+		c.QA.PerChunk = min(c.QA.PerChunk, 10)
+	default:
+		c.Mode = ModePlain
+		c.Parent, c.QA = ParentSettings{}, QASettings{}
+	}
 	c.Overlap = min(max(c.Overlap, 0), c.MaxTokens/2)
 	return c
 }
@@ -37,6 +103,8 @@ type Chunk struct {
 	Page    int    `json:"page"`
 	Content string `json:"content"`
 	Tokens  int    `json:"tokens"`
+	// Children are set on a parent in a preview.
+	Children []Chunk `json:"children,omitempty"`
 }
 
 var (
@@ -103,6 +171,7 @@ type piece struct {
 	text      string
 	tokens    int
 	hardBreak bool
+	heading   bool // starts with a Markdown heading (parent splitting)
 }
 
 // separators go from the strongest boundary to the weakest; each keeps

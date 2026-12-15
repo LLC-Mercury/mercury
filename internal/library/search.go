@@ -101,16 +101,19 @@ func (ix *memIndex) nearest(q []uint64, n int) []int64 {
 
 // Hit is one passage found by a search.
 type Hit struct {
-	PassageID    int64   `json:"passage_id"`
-	DocumentID   string  `json:"document_id"`
-	DocumentName string  `json:"document_name"`
-	LibraryID    string  `json:"library_id"`
-	Page         int     `json:"page"`
-	Position     int     `json:"position"`
-	Content      string  `json:"content"`
-	Score        float64 `json:"score"`
-	Meaning      float64 `json:"meaning"`
-	Words        float64 `json:"words"`
+	PassageID    int64  `json:"passage_id"`
+	DocumentID   string `json:"document_id"`
+	DocumentName string `json:"document_name"`
+	LibraryID    string `json:"library_id"`
+	Page         int    `json:"page"`
+	Position     int    `json:"position"`
+	Content      string `json:"content"`
+	// Match is the child passage that matched when Content is its parent's text.
+	Match    string  `json:"match,omitempty"`
+	ParentID int64   `json:"parent_id,omitempty"`
+	Score    float64 `json:"score"`
+	Meaning  float64 `json:"meaning"`
+	Words    float64 `json:"words"`
 }
 
 // Query is a search request. Zero values take each library's own settings.
@@ -183,6 +186,8 @@ func (s *Service) Retrieve(ctx context.Context, orbitID string, libraryIDs []str
 		set.MinScore = q.MinScore
 	}
 	set = set.normalized()
+	topK := set.TopK
+	set.TopK = widenForParents(libs, topK) // several children may share a parent: see withParents
 
 	res := &SearchResult{Hits: []Hit{}}
 	cands := map[int64]*Hit{}
@@ -253,6 +258,7 @@ func (s *Service) Retrieve(ctx context.Context, orbitID string, libraryIDs []str
 	if len(res.Hits) > set.TopK {
 		res.Hits = res.Hits[:set.TopK]
 	}
+	res.Hits = s.withParents(ctx, res.Hits, topK)
 	s.countHits(res.Hits)
 	res.TookMs = time.Since(start).Milliseconds()
 	return res, nil
@@ -434,6 +440,7 @@ type Passage struct {
 	Enabled  bool   `json:"enabled"`
 	Edited   bool   `json:"edited"`
 	Hits     int    `json:"hits"`
+	ParentID int64  `json:"parent_id,omitempty"`
 }
 
 // ListPassages pages through a document's passages.
@@ -450,7 +457,7 @@ func (s *Service) ListPassages(ctx context.Context, orbitID, libraryID, document
 	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM passages WHERE document_id = ?`, documentID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT id, position, page, content, tokens, enabled, edited, hits FROM passages
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, position, page, content, tokens, enabled, edited, hits, COALESCE(parent_id, 0) FROM passages
 		WHERE document_id = ? ORDER BY position LIMIT ? OFFSET ?`, documentID, limit, offset)
 	if err != nil {
 		return nil, 0, err
@@ -459,7 +466,7 @@ func (s *Service) ListPassages(ctx context.Context, orbitID, libraryID, document
 	out := []Passage{}
 	for rows.Next() {
 		var p Passage
-		if err := rows.Scan(&p.ID, &p.Position, &p.Page, &p.Content, &p.Tokens, &p.Enabled, &p.Edited, &p.Hits); err != nil {
+		if err := rows.Scan(&p.ID, &p.Position, &p.Page, &p.Content, &p.Tokens, &p.Enabled, &p.Edited, &p.Hits, &p.ParentID); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, p)
@@ -544,7 +551,7 @@ func (s *Service) UpdatePassage(ctx context.Context, orbitID, libraryID, documen
 		return nil, err
 	}
 	var p Passage
-	err = s.db.R.QueryRowContext(ctx, `SELECT id, position, page, content, tokens, enabled, edited, hits FROM passages WHERE id = ?`, id).
-		Scan(&p.ID, &p.Position, &p.Page, &p.Content, &p.Tokens, &p.Enabled, &p.Edited, &p.Hits)
+	err = s.db.R.QueryRowContext(ctx, `SELECT id, position, page, content, tokens, enabled, edited, hits, COALESCE(parent_id, 0) FROM passages WHERE id = ?`, id).
+		Scan(&p.ID, &p.Position, &p.Page, &p.Content, &p.Tokens, &p.Enabled, &p.Edited, &p.Hits, &p.ParentID)
 	return &p, notFound(err)
 }

@@ -77,9 +77,15 @@ func (s *Service) fail(ctx context.Context, d *Document, de *DocumentError) {
 }
 
 // setStatus moves the document to the next phase, unless it changed meanwhile.
+// "generating" is stored as status 'chunking' with phase 'generating' (see
+// migration 0018); every other status clears the phase.
 func (s *Service) setStatus(ctx context.Context, d *Document, status string, extra string, args ...any) error {
-	q := `UPDATE documents SET status = ?, updated_at = ?` + extra + ` WHERE id = ? AND generation = ? AND status NOT IN ('paused', 'error')`
-	all := append([]any{status, s.opt.Now().UnixMilli()}, args...)
+	phase := ""
+	if status == "generating" {
+		status, phase = "chunking", "generating"
+	}
+	q := `UPDATE documents SET status = ?, phase = ?, updated_at = ?` + extra + ` WHERE id = ? AND generation = ? AND status NOT IN ('paused', 'error')`
+	all := append([]any{status, phase, s.opt.Now().UnixMilli()}, args...)
 	all = append(all, d.ID, d.generation)
 	res, err := s.db.W.ExecContext(ctx, q, all...)
 	if err != nil {
@@ -100,10 +106,13 @@ func (s *Service) notifyDocument(ctx context.Context, d *Document) {
 
 type passageRow struct {
 	Chunk
-	hash  string
-	vec   []byte
-	signs []byte
-	scale float32
+	// parent is the 1-based index of the row's parent among the document's
+	// parents; 0 means none.
+	parent int
+	hash   string
+	vec    []byte
+	signs  []byte
+	scale  float32
 }
 
 func (s *Service) index(ctx context.Context, d *Document) error {
@@ -113,6 +122,11 @@ func (s *Service) index(ctx context.Context, d *Document) error {
 	}
 	if err := s.setStatus(ctx, d, "parsing", ""); err != nil {
 		return err
+	}
+	if kind, err := s.documentKind(ctx, d.ID); err != nil {
+		return err
+	} else if kind == kindQA {
+		return s.indexImported(ctx, d, lib)
 	}
 	doc, err := s.extract(d)
 	if err != nil {
@@ -128,27 +142,51 @@ func (s *Service) index(ctx context.Context, d *Document) error {
 	if err := s.setStatus(ctx, d, "chunking", `, pages = ?, empty_pages = ?, chars = ?`, len(doc.Pages), doc.Empty, chars); err != nil {
 		return err
 	}
-	chunks := Split(doc, lib.Chunks)
+	var parents []Chunk
+	var rows []passageRow
+	switch lib.Chunks.Mode {
+	case ModeParentChild:
+		parents, rows = parentRows(SplitParents(doc, lib.Chunks))
+	case ModeQA:
+		chunks := Split(doc, lib.Chunks)
+		doc = nil
+		if len(chunks) == 0 {
+			return &DocumentError{Code: "no_text"}
+		}
+		if parents, err = s.generateQA(ctx, d, lib, chunks); err != nil {
+			return err
+		}
+		parents, rows = parentRows(parents)
+	default:
+		for _, c := range Split(doc, lib.Chunks) {
+			rows = append(rows, passageRow{Chunk: c, hash: hashText(c.Content)})
+		}
+	}
 	doc = nil
-	if len(chunks) == 0 {
+	if len(rows) == 0 {
 		return &DocumentError{Code: "no_text"}
 	}
-	rows := make([]passageRow, len(chunks))
+	return s.embedAndWrite(ctx, d, lib, rows, parents)
+}
+
+// embedAndWrite embeds the searched passages (children, if there are
+// parents) and replaces the document's passages and parents.
+func (s *Service) embedAndWrite(ctx context.Context, d *Document, lib *Library, rows []passageRow, parents []Chunk) error {
 	tokens := 0
-	for i, c := range chunks {
-		rows[i] = passageRow{Chunk: c, hash: hashText(c.Content)}
-		tokens += c.Tokens
+	for _, r := range rows {
+		tokens += r.Tokens
 	}
 	if err := s.setStatus(ctx, d, "embedding", `, passages = ?, tokens = ?, done = 0`, len(rows), tokens); err != nil {
 		return err
 	}
 	dims := lib.Dims
 	if lib.Semantic() {
+		var err error
 		if dims, err = s.embedAll(ctx, d, lib, rows); err != nil {
 			return err
 		}
 	}
-	return s.writePassages(ctx, d, lib, rows, dims)
+	return s.writePassages(ctx, d, lib, rows, parents, dims)
 }
 
 // embedAll fills in vectors batch by batch, reporting progress and
@@ -313,8 +351,8 @@ func (s *Service) remember(ctx context.Context, orbitID, key string, batch []pas
 	})
 }
 
-// writePassages replaces the document's passages in one transaction.
-func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, rows []passageRow, dims int) error {
+// writePassages replaces the document's passages and parents in one transaction.
+func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, rows []passageRow, parents []Chunk, dims int) error {
 	libTerm := libraryTerm(lib.ID)
 	now := s.opt.Now().UnixMilli()
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
@@ -340,8 +378,12 @@ func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM passages WHERE document_id = ?`, d.ID); err != nil {
 			return err
 		}
-		ins, err := tx.PrepareContext(ctx, `INSERT INTO passages(document_id, library_id, position, page, content, tokens, hash, vec, bits, scale)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		parentIDs, err := writeParents(ctx, tx, d.ID, lib.ID, parents)
+		if err != nil {
+			return err
+		}
+		ins, err := tx.PrepareContext(ctx, `INSERT INTO passages(document_id, library_id, position, page, content, tokens, hash, vec, bits, scale, parent_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return err
 		}
@@ -352,7 +394,11 @@ func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, 
 		}
 		defer fts.Close()
 		for i, r := range rows {
-			res, err := ins.ExecContext(ctx, d.ID, lib.ID, i, r.Page, r.Content, r.Tokens, r.hash, nullBytes(r.vec), nullBytes(r.signs), r.scale)
+			var parentID any
+			if r.parent > 0 {
+				parentID = parentIDs[r.parent-1]
+			}
+			res, err := ins.ExecContext(ctx, d.ID, lib.ID, i, r.Page, r.Content, r.Tokens, r.hash, nullBytes(r.vec), nullBytes(r.signs), r.scale, parentID)
 			if err != nil {
 				return err
 			}
@@ -377,4 +423,28 @@ func nullBytes(b []byte) any {
 		return nil
 	}
 	return b
+}
+
+// writeParents replaces a document's parents inside tx and returns their IDs in order.
+func writeParents(ctx context.Context, tx *sql.Tx, documentID, libraryID string, parents []Chunk) ([]int64, error) {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM passage_parents WHERE document_id = ?`, documentID); err != nil {
+		return nil, err
+	}
+	if len(parents) == 0 {
+		return nil, nil
+	}
+	ins, err := tx.PrepareContext(ctx, `INSERT INTO passage_parents(document_id, library_id, position, page, content, tokens) VALUES (?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return nil, err
+	}
+	defer ins.Close()
+	ids := make([]int64, len(parents))
+	for i, p := range parents {
+		res, err := ins.ExecContext(ctx, documentID, libraryID, i, p.Page, p.Content, p.Tokens)
+		if err != nil {
+			return nil, err
+		}
+		ids[i], _ = res.LastInsertId()
+	}
+	return ids, nil
 }

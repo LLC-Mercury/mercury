@@ -277,6 +277,9 @@ func (s *Service) checkInput(ctx context.Context, orbitID string, in *LibraryInp
 	if in.Chunks != nil && in.Chunks.Separator != "" && utf8.RuneCountInString(in.Chunks.Separator) > 20 {
 		return validation("separator", "too_long", "separator is longer than 20 characters")
 	}
+	if in.Chunks != nil {
+		return s.checkStructure(ctx, orbitID, in.Chunks)
+	}
 	return nil
 }
 
@@ -498,15 +501,19 @@ type Document struct {
 }
 
 const documentSelect = `SELECT id, library_id, orbit_id, name, size, sha256, status, error, enabled, pages, empty_pages, chars,
-	passages, tokens, done, generation, created_at, updated_at FROM documents`
+	passages, tokens, done, generation, created_at, updated_at, phase FROM documents`
 
 func scanDocument(row interface{ Scan(...any) error }) (*Document, error) {
 	var d Document
 	var created, updated int64
+	var phase string
 	err := row.Scan(&d.ID, &d.LibraryID, &d.orbitID, &d.Name, &d.Size, &d.sha, &d.Status, &d.Error, &d.Enabled, &d.Pages,
-		&d.EmptyPages, &d.Chars, &d.Passages, &d.Tokens, &d.Done, &d.generation, &created, &updated)
+		&d.EmptyPages, &d.Chars, &d.Passages, &d.Tokens, &d.Done, &d.generation, &created, &updated, &phase)
 	if err != nil {
 		return nil, err
+	}
+	if d.Status == "chunking" && phase != "" {
+		d.Status = phase // "generating": see setStatus
 	}
 	d.CreatedAt, d.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
 	return &d, nil
@@ -635,7 +642,7 @@ func (s *Service) DocumentAction(ctx context.Context, orbitID, libraryID, id, ac
 
 func (d *Document) indexing() bool {
 	switch d.Status {
-	case "queued", "parsing", "chunking", "embedding":
+	case "queued", "parsing", "chunking", "generating", "embedding":
 		return true
 	}
 	return false
@@ -679,11 +686,10 @@ func (s *Service) Preview(ctx context.Context, orbitID, libraryID, id, actor str
 	if err != nil {
 		return nil, 0, err
 	}
-	doc, err := s.extract(d)
+	chunks, err := s.previewChunks(ctx, d, set)
 	if err != nil {
 		return nil, 0, err
 	}
-	chunks := Split(doc, set)
 	total := len(chunks)
 	return chunks[:min(total, 30)], total, nil
 }

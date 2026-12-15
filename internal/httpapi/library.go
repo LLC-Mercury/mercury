@@ -29,13 +29,14 @@ func (s *Server) registerLibrary(api *http.ServeMux) {
 	api.HandleFunc("POST "+doc+"/preview", s.authed(s.previewDocument))
 	api.HandleFunc("GET "+doc+"/passages", s.authed(s.listPassages))
 	api.HandleFunc("PATCH "+doc+"/passages/{passageID}", s.authed(s.updatePassage))
+	s.registerLibraryStructure(api, lib, doc)
 }
 
 // isUpload reports whether a request is a document upload, which is the one
 // place that takes multipart bodies larger than the usual limit.
 func isUpload(r *http.Request) bool {
 	return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/orbits/") &&
-		strings.HasSuffix(r.URL.Path, "/documents") && strings.Contains(r.URL.Path, "/libraries/")
+		(strings.HasSuffix(r.URL.Path, "/documents") || strings.HasSuffix(r.URL.Path, "/qa-import")) && strings.Contains(r.URL.Path, "/libraries/")
 }
 
 func (s *Server) libraryError(w http.ResponseWriter, r *http.Request, err error) {
