@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, type AgentConfig, type Connector, type FlowGraph, type FlowIssue, type FlowKind, type FlowNode, type Knowledge, type Provider } from "../api";
+import { api, type AgentConfig, type Connector, type FlowGraph, type FlowIssue, type FlowKind, type FlowNode, type Knowledge, type OrbitChannels, type Provider } from "../api";
 import { KnowledgePicker } from "../pages/KnowledgePicker";
 import { ModelPicker } from "../pages/ModelPicker";
 import { ToolsPicker } from "../pages/ToolsPicker";
@@ -87,7 +87,7 @@ export function NodePanel(props: {
 
         <Settings node={node} ctx={ctx} kind={kind} />
 
-        {!["start", "end", "answer", "variables", "merge", "if_else"].includes(node.type) && (
+        {!["start", "end", "answer", "variables", "merge", "if_else", "human"].includes(node.type) && (
           <ErrorPolicy node={node} onChange={onChange} ft={ft} />
         )}
 
@@ -142,10 +142,10 @@ function Settings({ node, ctx, kind }: { node: FlowNode; ctx: Ctx; kind: FlowKin
       return kind === "chat" && arr(d.inputs).length === 0 ? (
         <>
           <p className="muted">{`{{sys.query}}: ${ft.sys.query}`}</p>
-          <InputFields d={d} set={set} ft={ft} />
+          <InputFields list={arr<FormDef>(d.inputs)} onChange={(inputs) => set({ inputs })} ft={ft} title={ft.inputs} />
         </>
       ) : (
-        <InputFields d={d} set={set} ft={ft} />
+        <InputFields list={arr<FormDef>(d.inputs)} onChange={(inputs) => set({ inputs })} ft={ft} title={ft.inputs} />
       );
     case "end":
       return (
@@ -337,6 +337,8 @@ function Settings({ node, ctx, kind }: { node: FlowNode; ctx: Ctx; kind: FlowKin
       );
     case "tool":
       return <ToolSettings ctx={ctx} />;
+    case "human":
+      return <HumanSettings node={node} ctx={ctx} />;
     case "doc_extract":
       return (
         <>
@@ -398,10 +400,12 @@ function LoopOutput({ node, ctx }: { node: FlowNode; ctx: Ctx }) {
   );
 }
 
-function InputFields({ d, set, ft }: { d: D; set: (p: D) => void; ft: FlowText }) {
-  type F = { name: string; label: string; type: string; required: boolean; options?: string[]; max_length?: number };
-  const list = arr<F>(d.inputs);
-  const upd = (i: number, p: Partial<F>) => set({ inputs: list.map((f, j) => (j === i ? { ...f, ...p } : f)) });
+type FormDef = { name: string; label: string; type: string; required: boolean; options?: string[]; max_length?: number };
+
+/** The editor for a form's fields: the start step's inputs and the human step's form. */
+function InputFields(props: { list: FormDef[]; onChange: (v: FormDef[]) => void; ft: FlowText; title: string; hint?: string }) {
+  const { list, onChange, ft, title, hint } = props;
+  const upd = (i: number, p: Partial<FormDef>) => onChange(list.map((f, j) => (j === i ? { ...f, ...p } : f)));
   const types: [string, string][] = [
     ["text", "text"],
     ["paragraph", "paragraph"],
@@ -411,7 +415,7 @@ function InputFields({ d, set, ft }: { d: D; set: (p: D) => void; ft: FlowText }
     ["json", "json"],
   ];
   return (
-    <Section title={ft.inputs}>
+    <Section title={title} hint={hint}>
       {list.map((f, i) => (
         <div key={i} className="input-def">
           <div className="field-pair">
@@ -445,7 +449,7 @@ function InputFields({ d, set, ft }: { d: D; set: (p: D) => void; ft: FlowText }
               <input type="checkbox" checked={f.required} onChange={(e) => upd(i, { required: e.target.checked })} />
               {ft.required}
             </label>
-            <RemoveButton ft={ft} onClick={() => set({ inputs: list.filter((_, j) => j !== i) })} />
+            <RemoveButton ft={ft} onClick={() => onChange(list.filter((_, j) => j !== i))} />
           </div>
         </div>
       ))}
@@ -454,10 +458,87 @@ function InputFields({ d, set, ft }: { d: D; set: (p: D) => void; ft: FlowText }
         onClick={() => {
           let k = list.length + 1;
           while (list.some((f) => f.name === `field${k}`)) k++;
-          set({ inputs: [...list, { name: `field${k}`, label: "", type: "text", required: false }] });
+          onChange([...list, { name: `field${k}`, label: "", type: "text", required: false }]);
         }}
       />
     </Section>
+  );
+}
+
+// The orbit's notification channels, asked once per orbit; null when the server cannot tell.
+const channelsCache = new Map<string, Promise<OrbitChannels | null>>();
+function loadChannels(orbitId: string): Promise<OrbitChannels | null> {
+  let p = channelsCache.get(orbitId);
+  if (!p) {
+    p = api.orbitChannels(orbitId).catch(() => null);
+    channelsCache.set(orbitId, p);
+    // A failed or changed answer is asked again next time the step is opened.
+    p.then(() => window.setTimeout(() => channelsCache.delete(orbitId), 30000));
+  }
+  return p;
+}
+
+const TIMEOUT_MIN = 1;
+const TIMEOUT_MAX = 720;
+
+/** Settings of «Ждать человека»: the form, how long to wait and whom to tell. */
+function HumanSettings({ node, ctx }: { node: FlowNode; ctx: Ctx }) {
+  const { d, set, bad, ft, orbitId } = ctx;
+  const [channels, setChannels] = useState<OrbitChannels | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    loadChannels(orbitId).then((c) => live && setChannels(c));
+    return () => {
+      live = false;
+    };
+  }, [orbitId]);
+  const notify = (d.notify && typeof d.notify === "object" ? d.notify : {}) as { email?: string; telegram_chat?: string };
+  const setNotify = (p: { email?: string; telegram_chat?: string }) => set({ notify: { email: notify.email ?? "", telegram_chat: notify.telegram_chat ?? "", ...p } });
+  const hours = num(d.timeout_hours, 72);
+  const onTimeout = str(d.on_timeout) || "fail";
+  const missing = channels ? !channels.email?.configured || !channels.telegram?.configured : true;
+  return (
+    <>
+      <RefField label={ft.humanTitle} value={str(d.title)} single hint={ft.humanTitleHint} onChange={(title) => set({ title })} invalid={bad("title")} />
+      <RefField label={ft.humanMessage} value={str(d.message)} rows={4} hint={ft.humanMessageHint} onChange={(message) => set({ message })} invalid={bad("message")} />
+      <InputFields list={arr<FormDef>(d.fields)} onChange={(fields) => set({ fields })} ft={ft} title={ft.humanFields} hint={ft.humanFieldsHint(node.id)} />
+      <label className="field">
+        <span className="field-label">{ft.submitLabel}</span>
+        <input value={str(d.submit_label)} maxLength={40} placeholder={ft.submitLabelDefault} aria-invalid={bad("submit_label") || undefined} onChange={(e) => set({ submit_label: e.target.value })} />
+      </label>
+      <div className="human-timeout">
+        <NumberField label={ft.timeoutHours} value={hours} min={TIMEOUT_MIN} max={TIMEOUT_MAX} onChange={(timeout_hours) => set({ timeout_hours })} />
+        <div className="segmented" role="radiogroup" aria-label={ft.timeoutHours}>
+          {ft.timeoutPresets.map(([h, l]) => (
+            <button key={h} type="button" role="radio" aria-checked={hours === h} onClick={() => set({ timeout_hours: h })}>
+              {l}
+            </button>
+          ))}
+        </div>
+      </div>
+      <Segmented
+        label={ft.onTimeout}
+        value={onTimeout}
+        options={[
+          ["fail", ft.onTimeoutFail],
+          ["branch", ft.onTimeoutBranch],
+        ]}
+        onChange={(on_timeout) => set({ on_timeout })}
+      />
+      {onTimeout === "branch" && <p className="field-hint">{ft.onTimeoutBranchHint(node.id)}</p>}
+      <Section title={ft.notifyTitle}>
+        <RefField label={ft.notifyEmail} value={notify.email ?? ""} single placeholder="name@example.com" hint={ft.notifyEmailHint} onChange={(email) => setNotify({ email })} invalid={bad("notify.email")} />
+        <RefField label={ft.notifyTelegram} value={notify.telegram_chat ?? ""} single placeholder="-1001234567890" hint={ft.notifyTelegramHint} onChange={(telegram_chat) => setNotify({ telegram_chat })} invalid={bad("notify.telegram_chat")} />
+        {channels && (
+          <ul className="channel-state">
+            <li data-on={channels.email?.configured || undefined}>{channels.email?.configured ? ft.channelEmailOn(channels.email.from ?? "") : ft.channelEmailOff}</li>
+            <li data-on={channels.telegram?.configured || undefined}>{channels.telegram?.configured ? ft.channelTelegramOn(channels.telegram.bot ?? "") : ft.channelTelegramOff}</li>
+          </ul>
+        )}
+        {channels !== undefined && missing && <p className="field-hint">{ft.channelSetup}</p>}
+        <p className="field-hint">{ft.linkInHistory}</p>
+      </Section>
+    </>
   );
 }
 

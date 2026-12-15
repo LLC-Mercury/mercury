@@ -1,10 +1,11 @@
 import { AnimatePresence, m } from "motion/react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, type Flow, type FlowGraph, type FlowRunDetail, type FlowRunResult, type FlowRunSummary, type NodeRun } from "../api";
 import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { fmtMs, Glyph } from "./NodeCard";
 import { useFlowText, type FlowText } from "./strings";
+import { OpenWaits, RunWaits } from "./Waits";
 
 type InputDef = { name: string; label: string; type: string; required: boolean; options?: string[] };
 type Turn = { query: string; answer: string; status: string; error?: string; runId?: string };
@@ -20,8 +21,10 @@ export function RunPanel(props: {
   view: RunView;
   onView: (v: RunView | ((v: RunView) => RunView)) => void;
   onFocusNode: (id: string) => void;
+  /** Editors may answer a «Ждать человека» form from here. */
+  canRespond?: boolean;
 }) {
-  const { orbitId, flow, graph, blocked, beforeRun, view, onView, onFocusNode } = props;
+  const { orbitId, flow, graph, blocked, beforeRun, view, onView, onFocusNode, canRespond = false } = props;
   const ft = useFlowText();
   const { t } = useI18n();
   const [tab, setTab] = useState<"run" | "history">("run");
@@ -37,6 +40,53 @@ export function RunPanel(props: {
   const running = view.live;
 
   useEffect(() => () => abort.current?.abort(), []);
+
+  // A run that waits for a person carries on without this stream: follow it by asking for
+  // its trace. Right after an answer given here every 2 s, otherwise every 10 s, so an
+  // answer from the email or the link shows up too. Stops once the run has finished.
+  const [answered, setAnswered] = useState<{ runId: string; nodeId: string } | null>(null);
+  const [pollTick, setPollTick] = useState(0);
+  const shown = view.result;
+  const shownId = shown ? ("run_id" in shown ? shown.run_id : shown.id) : "";
+  const shownStatus = shown?.status ?? "";
+  useEffect(() => {
+    if (view.live || !shownId || flow.kind !== "flow" || (shownStatus !== "waiting" && shownStatus !== "running")) return;
+    const fast =
+      shownStatus === "running" || (answered?.runId === shownId && view.nodes.some((n) => n.node_id === answered.nodeId && n.status === "waiting"));
+    let live = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const d = await api.flowRun(orbitId, flow.id, shownId);
+        if (!live) return;
+        onView((v) => {
+          const cur = v.result;
+          if (v.live || !cur || ("run_id" in cur ? cur.run_id : cur.id) !== shownId) return v;
+          return { nodes: d.nodes, result: { ...d, waits: d.waits ?? cur.waits }, live: false };
+        });
+      } catch {
+        if (live) setPollTick((x) => x + 1);
+      }
+    }, fast ? 2000 : 10000);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [view, answered, pollTick, shownId, shownStatus, orbitId, flow.id, flow.kind, onView]);
+
+  const waitsHere =
+    flow.kind === "flow" && shown && shownStatus === "waiting" ? (
+      <RunWaits
+        orbitId={orbitId}
+        flowId={flow.id}
+        graph={graph}
+        canRespond={canRespond}
+        runId={shownId}
+        status={shownStatus}
+        nodes={view.nodes}
+        waits={shown.waits}
+        onAnswered={(w) => setAnswered({ runId: shownId, nodeId: w.node_id })}
+      />
+    ) : null;
 
   // Ctrl+Enter starts a run of a flow from anywhere in the editor.
   const runRef = useRef(run);
@@ -61,6 +111,7 @@ export function RunPanel(props: {
     }
     const ctrl = new AbortController();
     abort.current = ctrl;
+    setAnswered(null);
     onView({ nodes: [], live: true });
     if (flow.kind === "chat") setTurns((ts) => [...ts, { query: q ?? "", answer: "", status: "running" }]);
     const patchTurn = (p: Partial<Turn>) =>
@@ -131,8 +182,20 @@ export function RunPanel(props: {
         </button>
       </div>
 
+      {flow.kind === "flow" && (
+        <OpenWaits orbitId={orbitId} flowId={flow.id} graph={graph} canRespond={canRespond} exclude={shownId} refresh={`${shownId}:${shownStatus}:${view.live}`} />
+      )}
+
       {tab === "history" ? (
-        <History orbitId={orbitId} flowId={flow.id} ft={ft} onOpen={(d) => onView({ nodes: d.nodes, result: d, live: false })} view={view} onFocusNode={onFocusNode} />
+        <History
+          orbitId={orbitId}
+          flowId={flow.id}
+          ft={ft}
+          onOpen={(d) => onView({ nodes: d.nodes, result: d, live: false })}
+          view={view}
+          onFocusNode={onFocusNode}
+          extra={waitsHere}
+        />
       ) : (
         <>
           {flow.kind === "flow" ? (
@@ -224,6 +287,7 @@ export function RunPanel(props: {
             </p>
           )}
           <RunResult view={view} kind={flow.kind} ft={ft} />
+          {waitsHere}
           <Trace nodes={view.nodes} ft={ft} onFocusNode={onFocusNode} />
         </>
       )}
@@ -361,8 +425,9 @@ function Trace({ nodes, ft, onFocusNode }: { nodes: NodeRun[]; ft: FlowText; onF
                 </span>
                 <span className="trace-status" data-status={n.status}>
                   {n.status === "running" ? <span className="node-run-spin" aria-hidden="true" /> : ft.status[n.status]}
+                  {n.status === "waiting" && <span className="wait-dot" aria-hidden="true" />}
                 </span>
-                <span className="muted trace-ms">{n.status !== "running" && n.status !== "skipped" ? fmtMs(n.ms) : ""}</span>
+                <span className="muted trace-ms">{n.status !== "running" && n.status !== "skipped" && n.status !== "waiting" ? fmtMs(n.ms) : ""}</span>
               </button>
               {open === n.id && (
                 <div className="trace-body">
@@ -396,8 +461,16 @@ function Trace({ nodes, ft, onFocusNode }: { nodes: NodeRun[]; ft: FlowText; onF
   );
 }
 
-function History(props: { orbitId: string; flowId: string; ft: FlowText; view: RunView; onOpen: (d: FlowRunDetail) => void; onFocusNode: (id: string) => void }) {
-  const { orbitId, flowId, ft, view, onOpen, onFocusNode } = props;
+function History(props: {
+  orbitId: string;
+  flowId: string;
+  ft: FlowText;
+  view: RunView;
+  onOpen: (d: FlowRunDetail) => void;
+  onFocusNode: (id: string) => void;
+  extra?: ReactNode;
+}) {
+  const { orbitId, flowId, ft, view, onOpen, onFocusNode, extra } = props;
   const { t, lang } = useI18n();
   const [runs, setRuns] = useState<FlowRunSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -441,6 +514,7 @@ function History(props: { orbitId: string; flowId: string; ft: FlowText; view: R
       {current && view.result && (
         <>
           <RunResult view={view} kind={view.result && "answer" in view.result && view.result.answer ? "chat" : "flow"} ft={ft} />
+          {extra}
           <Trace nodes={view.nodes} ft={ft} onFocusNode={onFocusNode} />
         </>
       )}

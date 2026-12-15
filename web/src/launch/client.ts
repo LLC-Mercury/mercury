@@ -352,3 +352,24 @@ export function pageClient(code: string) {
     followUps: (messageId: string) => pageFetch<{ data: string[] }>("POST", `${base}/messages/${messageId}/follow-ups`, {}).then((r) => r.data),
   };
 }
+
+// ---- the page a «Ждать человека» step's link opens ----
+
+export type WaitPage = {
+  flow_name: string;
+  title: string;
+  message: string;
+  fields: InputField[];
+  submit_label: string;
+  status: "waiting" | "answered" | "expired" | "cancelled";
+  expires_at: string;
+};
+
+/** waitClient reads and answers one human step's form; no sign-in needed. */
+export function waitClient(token: string) {
+  const base = `/api/v1/public/waits/${encodeURIComponent(token)}`;
+  return {
+    info: () => pageFetch<WaitPage>("GET", base),
+    answer: (values: Record<string, unknown>) => pageFetch<{ status: string }>("POST", base, { values }),
+  };
+}
