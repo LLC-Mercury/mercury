@@ -337,6 +337,29 @@ function Settings({ node, ctx, kind }: { node: FlowNode; ctx: Ctx; kind: FlowKin
       );
     case "tool":
       return <ToolSettings ctx={ctx} />;
+    case "doc_extract":
+      return (
+        <>
+          <RefField
+            label={ft.docSource}
+            value={str(d.source)}
+            single
+            placeholder="https://example.com/report.pdf"
+            hint={ft.docSourceHint}
+            onChange={(source) => set({ source })}
+            invalid={bad("source")}
+          />
+          <RefField label={ft.docFilename} value={str(d.filename)} single hint={ft.docFilenameHint} onChange={(filename) => set({ filename })} />
+          <NumberField label={ft.docMaxChars} value={num(d.max_chars, 50000)} min={1} max={500000} step={1000} onChange={(max_chars) => set({ max_chars })} />
+        </>
+      );
+    case "list_op":
+      return (
+        <>
+          <RefField label={ft.items} value={str(d.items)} single onChange={(items) => set({ items })} invalid={bad("items")} />
+          <ListOps d={d} set={set} ft={ft} bad={bad} />
+        </>
+      );
     case "agent":
       return (
         <>
@@ -574,6 +597,126 @@ function Cases({ d, set, ft }: { d: D; set: (p: D) => void; ft: FlowText }) {
       </button>
       <p className="muted">{ft.elseBranch}: …</p>
     </>
+  );
+}
+
+type ListOpRow = { kind: string; field?: string; op?: string; value?: string; order?: string; offset?: number; limit?: number | null };
+
+const LIST_OP_KINDS = ["filter", "sort", "unique", "slice", "pluck"] as const;
+const MAX_LIST_OPS = 10;
+
+function ListOps({ d, set, ft, bad }: { d: D; set: (p: D) => void; ft: FlowText; bad: (f: string) => boolean }) {
+  const ops = arr<ListOpRow>(d.ops);
+  const upd = (i: number, p: Partial<ListOpRow>) => set({ ops: ops.map((o, j) => (j === i ? { ...o, ...p } : o)) });
+  const move = (i: number, to: number) => {
+    const next = [...ops];
+    [next[i], next[to]] = [next[to], next[i]];
+    set({ ops: next });
+  };
+  const fresh = (kind: string): ListOpRow => {
+    switch (kind) {
+      case "filter":
+        return { kind, field: "", op: "equals", value: "" };
+      case "sort":
+        return { kind, field: "", order: "asc" };
+      case "slice":
+        return { kind, offset: 0, limit: 10 };
+      default:
+        return { kind, field: "" };
+    }
+  };
+  return (
+    <Section title={ft.listOps} hint={ft.listOpsHint}>
+      {ops.map((o, i) => {
+        const fieldInput = (
+          <label className="field">
+            <span className="field-label">{ft.listField}</span>
+            <input
+              className="mono"
+              value={o.field ?? ""}
+              placeholder={o.kind === "pluck" ? ft.listFieldNeeded : ft.listFieldItself}
+              aria-invalid={bad(`ops.${i}.field`) || undefined}
+              onChange={(e) => upd(i, { field: e.target.value.replace(/[{}\s]/g, "") })}
+            />
+          </label>
+        );
+        return (
+          <section key={i} className="op-box" data-invalid={bad(`ops.${i}.kind`) || undefined}>
+            <div className="op-head">
+              <span className="op-n">{i + 1}</span>
+              <h3>{ft.listOpKinds[o.kind] ?? o.kind}</h3>
+              <button type="button" className="btn-icon" aria-label={ft.moveUp} title={ft.moveUp} disabled={i === 0} onClick={() => move(i, i - 1)}>
+                ↑
+              </button>
+              <button type="button" className="btn-icon" aria-label={ft.moveDown} title={ft.moveDown} disabled={i === ops.length - 1} onClick={() => move(i, i + 1)}>
+                ↓
+              </button>
+              <RemoveButton ft={ft} onClick={() => set({ ops: ops.filter((_, j) => j !== i) })} />
+            </div>
+            {o.kind === "filter" && (
+              <>
+                {fieldInput}
+                <label className="field">
+                  <span className="field-label">{ft.listCompare}</span>
+                  <select value={o.op ?? "equals"} aria-invalid={bad(`ops.${i}.op`) || undefined} onChange={(e) => upd(i, { op: e.target.value })}>
+                    {Object.entries(ft.ops).map(([v, l]) => (
+                      <option key={v} value={v}>
+                        {l}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!unary.has(o.op ?? "") && (
+                  <RefField value={o.value ?? ""} single placeholder={ft.value} invalid={bad(`ops.${i}.value`)} onChange={(value) => upd(i, { value })} />
+                )}
+              </>
+            )}
+            {o.kind === "sort" && (
+              <>
+                {fieldInput}
+                <label className="field">
+                  <span className="field-label">{ft.sortOrder}</span>
+                  <select value={o.order || "asc"} aria-invalid={bad(`ops.${i}.order`) || undefined} onChange={(e) => upd(i, { order: e.target.value })}>
+                    <option value="asc">{ft.sortAsc}</option>
+                    <option value="desc">{ft.sortDesc}</option>
+                  </select>
+                </label>
+              </>
+            )}
+            {(o.kind === "unique" || o.kind === "pluck") && fieldInput}
+            {o.kind === "slice" && (
+              <div className="field-pair">
+                <NumberField label={ft.sliceOffset} value={num(o.offset)} min={0} max={1000000} onChange={(offset) => upd(i, { offset })} />
+                <label className="field">
+                  <span className="field-label">{ft.sliceLimit}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={typeof o.limit === "number" ? o.limit : ""}
+                    placeholder={ft.sliceLimitAll}
+                    aria-invalid={bad(`ops.${i}.limit`) || undefined}
+                    onChange={(e) => {
+                      const v = e.target.value === "" ? null : Math.max(0, Math.floor(Number(e.target.value)));
+                      if (v === null || Number.isFinite(v)) upd(i, { limit: v });
+                    }}
+                  />
+                </label>
+              </div>
+            )}
+          </section>
+        );
+      })}
+      {ops.length < MAX_LIST_OPS && (
+        <div className="op-add">
+          {LIST_OP_KINDS.map((k) => (
+            <button key={k} type="button" className="btn-text" onClick={() => set({ ops: [...ops, fresh(k)] })}>
+              + {ft.listOpKinds[k]}
+            </button>
+          ))}
+        </div>
+      )}
+    </Section>
   );
 }
 

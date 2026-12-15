@@ -25,6 +25,8 @@ export const KINDS: { type: string; group: Group; chatOnly?: boolean; flowOnly?:
   { type: "code", group: "data", data: () => ({ code: "function main(input) {\n  return { result: input };\n}\n", inputs: [], outputs: [{ name: "result", type: "any" }], timeout_ms: 5000 }) },
   { type: "variables", group: "data", data: () => ({ vars: [{ name: "value", value: "" }] }) },
   { type: "merge", group: "data", data: () => ({ sources: ["", ""] }) },
+  { type: "list_op", group: "data", data: () => ({ items: "", ops: [{ kind: "filter", field: "", op: "not_empty", value: "" }] }) },
+  { type: "doc_extract", group: "data", data: () => ({ source: "", filename: "", max_chars: 50000 }) },
   { type: "if_else", group: "logic", data: () => ({ cases: [{ id: "yes", logic: "and", conditions: [{ left: "", op: "equals", right: "" }] }] }) },
   { type: "loop", group: "logic", data: () => ({ items: "", output: "", parallel: false, concurrency: 4, on_item_error: "fail" }) },
   { type: "http", group: "net", data: () => ({ method: "GET", url: "", headers: [], query: [], body_type: "none", body: "", form: [], timeout_s: 30 }) },
@@ -112,6 +114,24 @@ export function outputsOf(n: FlowNode): Out[] {
       out = [
         { name: "text", type: "string" },
         { name: "steps", type: "array" },
+      ];
+      break;
+    case "doc_extract":
+      out = [
+        { name: "text", type: "string" },
+        { name: "truncated", type: "boolean" },
+        { name: "chars", type: "number" },
+        { name: "format", type: "string" },
+        { name: "title", type: "string" },
+        { name: "pages", type: "number" },
+      ];
+      break;
+    case "list_op":
+      out = [
+        { name: "result", type: "array" },
+        { name: "count", type: "number" },
+        { name: "first", type: "any" },
+        { name: "last", type: "any" },
       ];
       break;
     default:
@@ -306,6 +326,12 @@ export function summaryOf(n: FlowNode): string {
       return clip(str(d.items));
     case "tool":
       return str(d.tool);
+    case "doc_extract":
+      return clip(str(d.source));
+    case "list_op":
+      return clip(
+        [str(d.items), ...arr<{ kind: string }>(d.ops).map((o) => o.kind)].filter(Boolean).join(" → "),
+      );
   }
   return "";
 }

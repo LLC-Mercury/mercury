@@ -88,6 +88,12 @@ export function Glyph({ type }: { type: string }) {
         </>
       );
       break;
+    case "doc_extract":
+      body = <path d="M4.5 2.5h6l3 3v10h-9zM10.5 2.5v3h3M7 9.5h4M7 12.5h4" {...p} />;
+      break;
+    case "list_op":
+      body = <path d="M3 4.5h7.5M3 9h5M3 13.5h2.5M14 4v9.5M11.8 11.3l2.2 2.2 2.2-2.2" {...p} />;
+      break;
     case "tool":
       body = <path d="M11.5 3.5a3.5 3.5 0 0 0-3.2 4.8L3.5 13a1.1 1.1 0 0 0 1.5 1.5l4.7-4.8a3.5 3.5 0 0 0 4.8-3.2l-2 2-2-.5-.5-2z" {...p} />;
       break;
