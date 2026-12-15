@@ -120,10 +120,13 @@ func run(args []string) error {
 	registerMaintenance(queue, ids, launchSvc, log)
 	flowSvc := flow.New(db, ids, &flowServices{studio: studioSvc, connectors: connectorSvc, box: box,
 		private: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
-		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log})
+		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log, PublicURL: cfg.PublicURL})
 	flowTools.flows = flowSvc
 	triggerSvc := trigger.New(db, keys, ids, flowSvc, queue, trigger.Options{Log: log})
 	queue.Register(trigger.JobKind, triggerSvc.HandleJob)
+	// A triggered run that waited for a person finishes later: the trigger
+	// hears how it ended.
+	flowSvc.OnFinish(triggerSvc.RunEnded)
 
 	reg.AddGauge("mercury_generations_active", "Model answers being generated.", func() float64 { return float64(studioSvc.Active.Load()) })
 	reg.AddGauge("mercury_flow_runs_active", "Flow runs in progress.", func() float64 { return float64(flowSvc.Active.Load()) })
@@ -140,10 +143,11 @@ func run(args []string) error {
 		if err := sched.Add("maintenance.cleanup", "@every 1h", "maintenance.cleanup", nil); err != nil {
 			return err
 		}
-		wg.Add(3)
+		wg.Add(4)
 		go func() { defer wg.Done(); queue.Run(ctx, cfg.Workers) }()
 		go func() { defer wg.Done(); sched.Run(ctx) }()
 		go func() { defer wg.Done(); triggerSvc.Run(ctx) }()
+		go func() { defer wg.Done(); flowSvc.RunWaits(ctx) }()
 	}
 
 	var srv *http.Server

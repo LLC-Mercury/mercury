@@ -100,6 +100,7 @@ func New(d Deps) http.Handler {
 	s.registerLaunch(api)
 	if d.Flows != nil {
 		s.flowRoutes(api)
+		s.waitRoutes(api)
 	}
 	if d.Triggers != nil {
 		s.triggerRoutes(api)
@@ -114,6 +115,9 @@ func New(d Deps) http.Handler {
 	root.HandleFunc("GET /metrics", s.metrics)
 	root.HandleFunc("GET /embed.js", s.embedScript)
 	s.registerMCP(root)
+	if d.Flows != nil {
+		s.publicWaitRoutes(root)
+	}
 	root.Handle("/api/", s.apiGuard(api))
 	root.Handle("/", d.SPA)
 
@@ -323,9 +327,9 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 	})
 }
 
-// redactPath hides secrets carried in URLs (invite and webhook tokens) from the access log.
+// redactPath hides secrets carried in URLs (invite, webhook and wait tokens) from the access log.
 func redactPath(p string) string {
-	for _, prefix := range []string{"/api/v1/invites/", "/invite/", "/api/v1/hooks/"} {
+	for _, prefix := range []string{"/api/v1/invites/", "/invite/", "/api/v1/hooks/", "/api/v1/public/waits/", "/w/"} {
 		if rest, ok := strings.CutPrefix(p, prefix); ok && rest != "" {
 			suffix := ""
 			if i := strings.IndexByte(rest, '/'); i >= 0 {

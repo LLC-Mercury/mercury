@@ -197,6 +197,15 @@ type runState struct {
 	answer   strings.Builder
 	outputs  map[string]any
 	streamed map[string]bool // answer node ids whose start was streamed
+	newWaits []*newWait      // human steps that began waiting in this part of the run
+	now      func() time.Time
+}
+
+func (r *runState) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
 }
 
 func (r *runState) send(e Event) {
@@ -256,62 +265,83 @@ type done struct {
 	err    error
 }
 
+// sched is the scheduling state of one scope run: the state of each edge,
+// how many undecided inputs each node still has, and the nodes ready to
+// start. At the top level it also holds the human steps waiting for a
+// person; a paused run saves it and a resumed run starts from it.
+type sched struct {
+	r         *runState
+	parent    string
+	iteration *int
+	state     map[*Edge]int
+	pending   map[string]int
+	ready     []*cnode
+	// waits maps a human step waiting for a person to its wait id.
+	waits map[string]string
+	// fresh counts the waits that began in this part of the run: once there
+	// is one, no new step starts; the running ones finish and the run pauses.
+	fresh int
+}
+
+func (r *runState) newSched(parent string, iteration *int) *sched {
+	s := &sched{r: r, parent: parent, iteration: iteration, state: map[*Edge]int{}, pending: map[string]int{}, waits: map[string]string{}}
+	for _, n := range r.g.order {
+		if n.Parent == parent {
+			s.pending[n.ID] = len(n.in)
+			if parent != "" && len(n.in) == 0 {
+				s.ready = append(s.ready, n)
+			}
+		}
+	}
+	if parent == "" {
+		s.ready = append(s.ready, r.g.start)
+	}
+	return s
+}
+
+// resolve decides the outgoing edges of a node that finished (or was
+// skipped) and queues or skips the nodes behind them.
+func (s *sched) resolve(n *cnode, handle string, skipped bool) {
+	for _, e := range n.out {
+		if !skipped && e.SourceHandle == handle {
+			s.state[e] = edgeTaken
+		} else {
+			s.state[e] = edgeSkipped
+		}
+		t := s.r.g.nodes[e.Target]
+		s.pending[t.ID]--
+		if s.pending[t.ID] > 0 {
+			continue
+		}
+		taken := false
+		for _, in := range t.in {
+			if s.state[in] == edgeTaken {
+				taken = true
+				break
+			}
+		}
+		if taken {
+			s.ready = append(s.ready, t)
+		} else {
+			s.r.skip(t, s.iteration)
+			s.resolve(t, "", true)
+		}
+	}
+}
+
 // runScope runs the nodes of one scope: the top level (parent "") or one
 // iteration of a loop. It returns when nothing more can run.
 func (r *runState) runScope(ctx context.Context, parent string, sc *scope, iteration *int) error {
+	return r.drive(ctx, r.newSched(parent, iteration), sc)
+}
+
+// drive starts ready nodes until nothing more can run. A ready human step
+// does not run: it becomes a wait (r.waitFor), and from then on no new node
+// starts; the nodes already running finish and drive returns with s.waits
+// holding the steps that wait for a person.
+func (r *runState) drive(ctx context.Context, s *sched, sc *scope) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
-	var members []*cnode
-	for _, n := range r.g.order {
-		if n.Parent == parent {
-			members = append(members, n)
-		}
-	}
-	state := map[*Edge]int{}
-	waiting := map[string]int{}
-	for _, n := range members {
-		waiting[n.ID] = len(n.in)
-	}
-	var ready []*cnode
-	if parent == "" {
-		ready = append(ready, r.g.start)
-	} else {
-		for _, n := range members {
-			if len(n.in) == 0 {
-				ready = append(ready, n)
-			}
-		}
-	}
-
-	var resolve func(n *cnode, handle string, skipped bool)
-	resolve = func(n *cnode, handle string, skipped bool) {
-		for _, e := range n.out {
-			if !skipped && e.SourceHandle == handle {
-				state[e] = edgeTaken
-			} else {
-				state[e] = edgeSkipped
-			}
-			t := r.g.nodes[e.Target]
-			waiting[t.ID]--
-			if waiting[t.ID] > 0 {
-				continue
-			}
-			taken := false
-			for _, in := range t.in {
-				if state[in] == edgeTaken {
-					taken = true
-					break
-				}
-			}
-			if taken {
-				ready = append(ready, t)
-			} else {
-				r.skip(t, iteration)
-				resolve(t, "", true)
-			}
-		}
-	}
 
 	results := make(chan done)
 	running := 0
@@ -320,12 +350,24 @@ func (r *runState) runScope(ctx context.Context, parent string, sc *scope, itera
 		if firstErr == nil && ctx.Err() != nil {
 			firstErr = ctx.Err()
 		}
-		for firstErr == nil && len(ready) > 0 && running < r.limits.Parallel {
-			n := ready[0]
-			ready = ready[1:]
+		if firstErr == nil {
+			kept := s.ready[:0]
+			for _, n := range s.ready {
+				if _, ok := n.spec.(*humanNode); ok && s.parent == "" {
+					s.waits[n.ID] = r.waitFor(n, sc)
+					s.fresh++
+					continue
+				}
+				kept = append(kept, n)
+			}
+			s.ready = kept
+		}
+		for firstErr == nil && s.fresh == 0 && len(s.ready) > 0 && running < r.limits.Parallel {
+			n := s.ready[0]
+			s.ready = s.ready[1:]
 			running++
 			go func() {
-				h, err := r.runNode(ctx, n, sc, iteration)
+				h, err := r.runNode(ctx, n, sc, s.iteration)
 				results <- done{n, h, err}
 			}()
 		}
@@ -342,7 +384,7 @@ func (r *runState) runScope(ctx context.Context, parent string, sc *scope, itera
 			continue
 		}
 		if firstErr == nil {
-			resolve(d.n, d.handle, false)
+			s.resolve(d.n, d.handle, false)
 		}
 	}
 	return firstErr

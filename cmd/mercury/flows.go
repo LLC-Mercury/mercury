@@ -117,7 +117,7 @@ func (r *flowRunner) Form(ctx context.Context, orbitID, flowID string) (*connect
 		return nil, err
 	}
 	out := &connector.FlowForm{Name: info.Name, Description: info.Description, Kind: info.Kind, Published: info.Published,
-		Outputs: info.Outputs, Inputs: make([]connector.FlowInput, len(info.Inputs))}
+		HasHuman: info.HasHuman, Outputs: info.Outputs, Inputs: make([]connector.FlowInput, len(info.Inputs))}
 	for i, f := range info.Inputs {
 		out.Inputs[i] = connector.FlowInput{Name: f.Name, Label: f.Label, Type: f.Type, Required: f.Required,
 			Options: f.Options, MaxLength: f.MaxLength}
@@ -151,6 +151,9 @@ func (r *flowRunner) Run(ctx context.Context, orbitID, flowID, caller string, in
 	switch res.Status {
 	case "succeeded":
 		return res.Outputs, nil
+	case "waiting":
+		// The flow got a human step after the tool was checked.
+		return nil, &connector.Failure{Code: "flow_waits_for_person", Detail: "the flow waits for a person; a tool must answer right away"}
 	case "stopped":
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

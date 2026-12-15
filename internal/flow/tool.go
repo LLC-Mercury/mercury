@@ -15,6 +15,9 @@ type ToolInfo struct {
 	Published   bool
 	Inputs      []InputField
 	Outputs     []string
+	// HasHuman tells that the live version waits for a person somewhere: such
+	// a flow cannot be a tool, the agent would wait for days.
+	HasHuman bool
 }
 
 // ToolInfo reads what a flow offers as a tool. It is cheap enough to call
@@ -40,6 +43,9 @@ func (s *Service) ToolInfo(ctx context.Context, orbitID, id string) (*ToolInfo, 
 	}
 	seen := map[string]bool{}
 	for _, n := range g.Nodes {
+		if n.Type == "human" {
+			info.HasHuman = true
+		}
 		if n.Parent != "" {
 			continue
 		}

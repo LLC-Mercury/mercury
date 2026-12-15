@@ -320,6 +320,15 @@ func compile(g *Graph, kind string) (*compiled, []Issue) {
 		n.spec.check(c, n, cg)
 	}
 
+	humans := 0
+	for _, n := range cg.order {
+		if n.Type == "human" {
+			if humans++; humans == maxHumanSteps+1 {
+				c.err("too_many_human", n.ID, "", fmt.Sprintf("a flow waits for a person in at most %d steps", maxHumanSteps))
+			}
+		}
+	}
+
 	switch kind {
 	case "flow":
 		ends := 0

@@ -149,12 +149,14 @@ func TestFlowToolRejects(t *testing.T) {
 	ff.set("o1/draft", &FlowForm{Name: "Draft", Kind: "flow"})
 	ff.set("o1/chat", &FlowForm{Name: "Chat", Kind: "chat", Published: true})
 	ff.set("o2/other", &FlowForm{Name: "Other", Kind: "flow", Published: true})
+	ff.set("o1/human", &FlowForm{Name: "Approval", Kind: "flow", Published: true, HasHuman: true})
 	create := func(id string) error {
 		_, err := s.Create(ctx, "o1", "admin", Input{Kind: KindFlow, Config: Config{FlowID: id}})
 		return err
 	}
 	flowFailure(t, create("draft"), "flow_not_published")
 	flowFailure(t, create("chat"), "flow_kind")
+	flowFailure(t, create("human"), "flow_waits_for_person")
 	flowFailure(t, create("other"), "flow_not_found")
 	flowFailure(t, create("missing"), "flow_not_found")
 	var ve *identity.ValidationError

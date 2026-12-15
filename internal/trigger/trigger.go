@@ -681,6 +681,17 @@ func (s *Service) record(triggerID string, res *flow.RunResult, runErr error) {
 	}
 }
 
+// RunEnded hears about a triggered run that went on after waiting for a
+// person (flow.Service.OnFinish), so the trigger shows how it ended, not
+// "waiting" forever. Runs started by anything else are ignored.
+func (s *Service) RunEnded(e flow.RunEnd) {
+	id, ok := strings.CutPrefix(e.EndUser, "trigger:")
+	if e.Source != Source || !ok || id == "" || e.Result == nil {
+		return
+	}
+	s.record(id, e.Result, nil)
+}
+
 func clip(v string) string {
 	if len(v) <= 1000 {
 		return v

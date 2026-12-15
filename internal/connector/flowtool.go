@@ -31,6 +31,8 @@ type FlowForm struct {
 	Published   bool
 	Inputs      []FlowInput
 	Outputs     []string
+	// HasHuman tells that the flow waits for a person in some step.
+	HasHuman bool
 }
 
 // FlowInput is a field of a flow's start form.
@@ -69,6 +71,8 @@ func (s *Service) flowForm(ctx context.Context, orbitID, flowID string) (*FlowFo
 		return nil, &Failure{Code: "flow_kind", Detail: "a chat flow cannot be a tool; choose a flow with inputs and a result"}
 	case !form.Published:
 		return nil, &Failure{Code: "flow_not_published", Detail: "publish the flow first: a tool runs its published version"}
+	case form.HasHuman:
+		return nil, &Failure{Code: "flow_waits_for_person", Detail: "the flow waits for a person in one of its steps; a tool must answer right away"}
 	}
 	return form, nil
 }
