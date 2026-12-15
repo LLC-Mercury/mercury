@@ -49,6 +49,9 @@ type Service struct {
 
 	mu    sync.Mutex
 	cache map[string]*annotationSet // app id -> loaded annotations
+	gens  map[string]uint64         // app id -> bumped by forget, so a load racing an edit is not stored
+
+	afterLoad func() // test hook: runs between the database read and the cache store
 }
 
 // New creates the service.
@@ -56,7 +59,7 @@ func New(db *store.DB, roles Roles, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{db: db, roles: roles, log: log, now: time.Now, cache: map[string]*annotationSet{}}
+	return &Service{db: db, roles: roles, log: log, now: time.Now, cache: map[string]*annotationSet{}, gens: map[string]uint64{}}
 }
 
 func newID() string { return uuid.Must(uuid.NewV7()).String() }

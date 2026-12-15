@@ -146,3 +146,115 @@ func TestRetentionDeletesOldLogs(t *testing.T) {
 		t.Fatalf("messages left %d", left)
 	}
 }
+
+func enableAnnotations(t *testing.T, s *Service) {
+	t.Helper()
+	site := DefaultSite()
+	site.Annotations.Enabled = true
+	if _, err := s.SaveSite(context.Background(), "o1", "ed", "a1", site); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A load that fails (here: the request was cancelled) must not leave
+// "annotations off" cached for the app.
+func TestAnnotationsFailedLoadNotCached(t *testing.T) {
+	s, _ := setup(t)
+	ctx := context.Background()
+	enableAnnotations(t, s)
+	if _, err := s.CreateAnnotation(ctx, "o1", "ed", "a1", "Где мой заказ?", "В кабинете."); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, ok := s.MatchAnnotation(cancelled, "a1", "где мой заказ"); ok {
+		t.Fatal("matched with a cancelled context")
+	}
+	if _, ok := s.MatchAnnotation(ctx, "a1", "где мой заказ"); !ok {
+		t.Fatal("a cancelled first load poisoned the cache")
+	}
+}
+
+// Another process editing the database is seen on the next match.
+func TestAnnotationsSeeOutsideEdits(t *testing.T) {
+	s, db := setup(t)
+	ctx := context.Background()
+	enableAnnotations(t, s)
+	a, err := s.CreateAnnotation(ctx, "o1", "ed", "a1", "Где мой заказ?", "В кабинете.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.MatchAnnotation(ctx, "a1", "где мой заказ"); !ok {
+		t.Fatal("no match")
+	}
+	if _, err := db.W.Exec(`DELETE FROM annotations WHERE id = ?`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.MatchAnnotation(ctx, "a1", "где мой заказ"); ok {
+		t.Fatal("an answer deleted elsewhere is still served")
+	}
+}
+
+// An edit landing between the database read and the cache store must not
+// leave the old set cached.
+func TestAnnotationsEditDuringLoad(t *testing.T) {
+	s, db := setup(t)
+	ctx := context.Background()
+	enableAnnotations(t, s)
+	a, err := s.CreateAnnotation(ctx, "o1", "ed", "a1", "Где мой заказ?", "В кабинете.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.afterLoad = func() {
+		s.afterLoad = nil
+		// Same count and the same max(updated_at): only the in-process
+		// generation can tell the set is stale.
+		if _, err := db.W.Exec(`UPDATE annotations SET answer = 'new' WHERE id = ?`, a.ID); err != nil {
+			t.Error(err)
+		}
+		s.forget("a1")
+	}
+	if m, ok := s.MatchAnnotation(ctx, "a1", "где мой заказ"); !ok || m.Answer != "В кабинете." {
+		t.Fatalf("first match %+v %v", m, ok)
+	}
+	if m, ok := s.MatchAnnotation(ctx, "a1", "где мой заказ"); !ok || m.Answer != "new" {
+		t.Fatalf("stale set served: %+v %v", m, ok)
+	}
+}
+
+// Turns sharing a millisecond at a page boundary are all reachable.
+func TestLogsPagingSameTimestamp(t *testing.T) {
+	s, db := setup(t)
+	ctx := context.Background()
+	at := time.Now().UnixMilli()
+	if _, err := db.W.Exec(`INSERT INTO conversations(id, assistant_id, end_user, source, created_at, updated_at) VALUES ('c1', 'a1', 'v:x', 'web', ?1, ?1)`, at); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"m1", "m2", "m3"} {
+		if _, err := db.W.Exec(`INSERT INTO messages(id, conversation_id, query, status, created_at) VALUES (?, 'c1', 'q', 'done', ?)`, id, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[string]bool{}
+	f := LogFilter{Limit: 2}
+	for page := 0; page < 3; page++ {
+		list, err := s.Logs(ctx, "o1", "ed", f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) == 0 {
+			break
+		}
+		for _, x := range list {
+			if seen[x.ID] {
+				t.Fatalf("%s shown twice", x.ID)
+			}
+			seen[x.ID] = true
+		}
+		last := list[len(list)-1]
+		f.Before, f.BeforeID = last.CreatedAt.UnixMilli(), last.ID
+	}
+	if len(seen) != 3 {
+		t.Fatalf("saw %v, want all three turns", seen)
+	}
+}

@@ -305,14 +305,15 @@ type Turn struct {
 
 // LogFilter narrows the logs.
 type LogFilter struct {
-	AppID  string
-	Source string // console, web, api, mcp, trigger, agent
-	Rating string // like, dislike, rated
-	Status string // error
-	Query  string
-	Since  int64 // unix ms; 0 means no lower bound
-	Before int64 // unix ms cursor; 0 means now
-	Limit  int
+	AppID    string
+	Source   string // console, web, api, mcp, trigger, agent
+	Rating   string // like, dislike, rated
+	Status   string // error
+	Query    string
+	Since    int64  // unix ms; 0 means no lower bound
+	Before   int64  // unix ms cursor; 0 means now
+	BeforeID string // id of the last turn shown, so turns sharing Before's millisecond are not skipped
+	Limit    int
 }
 
 const turnsFrom = `(
@@ -360,7 +361,12 @@ func (s *Service) turns(ctx context.Context, orbitID string, f LogFilter, full b
 	if f.Since > 0 {
 		where, args = append(where, "t.at >= ?"), append(args, f.Since)
 	}
-	if f.Before > 0 {
+	switch {
+	case f.Before > 0 && f.BeforeID != "":
+		// Compound cursor: the order below is (at, id), so rows sharing the
+		// boundary millisecond continue after the last id shown.
+		where, args = append(where, "(t.at < ? OR (t.at = ? AND t.id < ?))"), append(args, f.Before, f.Before, f.BeforeID)
+	case f.Before > 0:
 		where, args = append(where, "t.at < ?"), append(args, f.Before)
 	}
 	answer := "substr(t.answer, 1, 400)"
@@ -374,7 +380,7 @@ func (s *Service) turns(ctx context.Context, orbitID string, f LogFilter, full b
 	args = append(args, limit)
 	return s.db.R.QueryContext(ctx, `SELECT t.id, t.app_id, t.app_name, t.kind, t.conv, t.source, t.who, t.query, t.inputs, `+answer+`,
 		t.status, t.error, t.tin, t.tout, t.cost, t.lat, t.ann, t.at, COALESCE(fb.rating, 0), COALESCE(fb.comment, '')
-		FROM `+turnsFrom+` WHERE `+strings.Join(where, " AND ")+` ORDER BY t.at DESC LIMIT ?`, args...)
+		FROM `+turnsFrom+` WHERE `+strings.Join(where, " AND ")+` ORDER BY t.at DESC, t.id DESC LIMIT ?`, args...)
 }
 
 func scanTurn(rows *sql.Rows) (Turn, error) {
