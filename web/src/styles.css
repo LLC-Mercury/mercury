@@ -1065,7 +1065,7 @@ input[type="range"] {
 
 .studio-head {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   gap: 12px;
   align-items: center;
   padding: 10px clamp(16px, 3vw, 32px);
@@ -1305,6 +1305,265 @@ input[type="range"] {
   outline: none;
 }
 
+/* ---------- Publishing ---------- */
+
+.publish-box {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.publish-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+
+/* The dot echoes the planet in the logo: grey while drafting, lit once live. */
+.publish-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--qs-2);
+  box-shadow: inset -2px -2px 0 rgba(0, 0, 0, 0.18);
+}
+
+.publish-status.is-live {
+  color: var(--ink);
+}
+
+.publish-status.is-live .publish-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--qs-sun);
+}
+
+.studio-tabs {
+  flex-shrink: 0; /* the panel scrolls; the tabs must not be squeezed */
+  margin: -8px 0 4px;
+}
+
+.access {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.access-block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.access-block h3 {
+  font-family: var(--font-display);
+  font-size: 1.0625rem;
+  font-weight: 500;
+}
+
+.access-note {
+  color: var(--muted);
+  padding: 12px 14px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+}
+
+.access-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.copy-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.copy-field input {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.8125rem;
+}
+
+.key-reveal {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.key-reveal-note {
+  font-weight: 500;
+  color: var(--accent-ink);
+  background: color-mix(in oklab, var(--accent) 22%, transparent);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .key-reveal-note {
+    color: var(--ink);
+  }
+}
+
+:root[data-theme="dark"] .key-reveal-note {
+  color: var(--ink);
+}
+
+.key-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+
+.key-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.key-list .key-name {
+  font-weight: 500;
+}
+
+.key-list code {
+  grid-row: 2;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.key-list .muted {
+  grid-row: 3;
+  font-size: 0.8125rem;
+}
+
+.key-list button {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+}
+
+.key-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.api-example summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.api-example pre {
+  margin-top: 8px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 0.75rem;
+  line-height: 1.6;
+}
+
+.version-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.version-list li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  gap: 12px;
+  padding: 0 0 18px;
+}
+
+/* An orbit line connects versions; the live one is lit. */
+.version-list li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 16px;
+  bottom: 0;
+  width: 2px;
+  background: var(--line);
+}
+
+.version-mark {
+  margin-top: 5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--qs-2);
+  background: var(--bg);
+}
+
+.version-list li.is-live .version-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--qs-sun);
+}
+
+.version-live {
+  margin-left: 8px;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.version-list p + p {
+  margin-top: 2px;
+}
+
+/* ---------- Public chat page ---------- */
+
+.public-page {
+  min-height: 100dvh;
+  padding-top: 64px;
+  display: flex;
+  flex-direction: column;
+}
+
+.public-page .chat {
+  width: 100%;
+  min-height: 0;
+}
+
+.public-page .chat-head h2 {
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+}
+
+.public-foot {
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.75rem;
+  padding: 0 0 14px;
+}
+
+.public-gone {
+  min-height: 100dvh;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}
+
+.public-gone h1 {
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+}
+
 @media (max-width: 960px) {
   .studio {
     height: auto;
@@ -1328,5 +1587,18 @@ input[type="range"] {
   .field-pair,
   .inline-create {
     grid-template-columns: 1fr;
+  }
+
+  .studio-head {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .save-state {
+    display: none;
+  }
+
+  .publish-box {
+    grid-column: 1 / -1;
+    justify-content: space-between;
   }
 }

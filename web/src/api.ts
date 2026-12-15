@@ -37,7 +37,13 @@ export type Assistant = {
   variables: string[];
   created_at: string;
   updated_at: string;
+  live?: { id: string; number: number; published_at: string };
+  changed: boolean;
+  public: { enabled: boolean; code?: string };
 };
+export type Version = { id: string; number: number; name: string; notes: string; published_by: string; published_at: string; live: boolean };
+export type APIKey = { id: string; name: string; prefix: string; created_at: string; last_used_at?: string };
+export type PublicApp = { name: string; greeting: string; variables: string[] };
 export type Conversation = { id: string; title: string; inputs: Record<string, string>; created_at: string; updated_at: string };
 export type ChatMessage = {
   id: string;
@@ -196,33 +202,78 @@ export const api = {
     ),
   deleteConversation: (orbitId: string, id: string, convId: string) =>
     call<void>("DELETE", `/api/v1/orbits/${orbitId}/assistants/${id}/conversations/${convId}`),
+
+  publish: (orbitId: string, id: string) => call<Assistant>("POST", `/api/v1/orbits/${orbitId}/assistants/${id}/publish`, {}),
+  versions: (orbitId: string, id: string) =>
+    call<{ data: Version[] }>("GET", `/api/v1/orbits/${orbitId}/assistants/${id}/versions`).then((r) => r.data),
+  restoreVersion: (orbitId: string, id: string, versionId: string) =>
+    call<Assistant>("POST", `/api/v1/orbits/${orbitId}/assistants/${id}/versions/${versionId}/restore`),
+  setPublic: (orbitId: string, id: string, enabled: boolean, newLink = false) =>
+    call<Assistant>("PUT", `/api/v1/orbits/${orbitId}/assistants/${id}/public`, { enabled, new_link: newLink }),
+  apiKeys: (orbitId: string, id: string) =>
+    call<{ data: APIKey[] }>("GET", `/api/v1/orbits/${orbitId}/assistants/${id}/api-keys`).then((r) => r.data),
+  createAPIKey: (orbitId: string, id: string, name: string) =>
+    call<{ key: APIKey; secret: string }>("POST", `/api/v1/orbits/${orbitId}/assistants/${id}/api-keys`, { name }),
+  deleteAPIKey: (orbitId: string, id: string, keyId: string) =>
+    call<void>("DELETE", `/api/v1/orbits/${orbitId}/assistants/${id}/api-keys/${keyId}`),
 };
 
+/** What a chat window needs: the console preview and the public page differ only here. */
+export type ChatBackend = {
+  conversations: () => Promise<Conversation[]>;
+  messages: (convId: string) => Promise<ChatMessage[]>;
+  send: (body: ChatBody, on: ChatHandlers, signal: AbortSignal) => Promise<void>;
+};
+export type ChatBody = { conversation_id?: string; query: string; inputs?: Record<string, string> };
+export type ChatHandlers = {
+  start: (conversationId: string, messageId: string) => void;
+  delta: (text: string) => void;
+  end: (e: ChatEnd) => void;
+  error: (code: string, message: string) => void;
+};
+
+export function consoleChat(orbitId: string, assistantId: string): ChatBackend {
+  return {
+    conversations: () => api.conversations(orbitId, assistantId),
+    messages: (convId) => api.messages(orbitId, assistantId, convId),
+    send: (body, on, signal) => streamChat(`/api/v1/orbits/${orbitId}/assistants/${assistantId}/chat`, true, body, on, signal),
+  };
+}
+
+/** The public page: no account, the server tells visitors apart by a cookie. */
+export function publicChat(code: string): ChatBackend & { info: () => Promise<PublicApp> } {
+  const base = `/api/v1/public/${encodeURIComponent(code)}`;
+  return {
+    info: () => plain<PublicApp>("GET", base),
+    conversations: () => plain<{ data: Conversation[] }>("GET", `${base}/conversations`).then((r) => r.data),
+    messages: (convId) => plain<{ data: ChatMessage[] }>("GET", `${base}/conversations/${convId}/messages`).then((r) => r.data),
+    send: (body, on, signal) => streamChat(`${base}/chat`, false, body, on, signal),
+  };
+}
+
+async function plain<T>(method: string, path: string): Promise<T> {
+  return parse<T>(await fetch(path, { method, credentials: "same-origin" }));
+}
+
 /**
- * chat sends one message and streams the answer. Aborting the signal stops
- * generation on the server; the partial answer is kept there.
+ * streamChat sends one message and streams the answer. Aborting the signal
+ * stops generation on the server; the partial answer is kept there.
  */
-export async function chat(
-  orbitId: string,
-  assistantId: string,
-  body: { conversation_id?: string; query: string; inputs?: Record<string, string> },
-  on: {
-    start: (conversationId: string, messageId: string) => void;
-    delta: (text: string) => void;
-    end: (e: ChatEnd) => void;
-    error: (code: string, message: string) => void;
-  },
-  signal: AbortSignal,
-): Promise<void> {
+async function streamChat(path: string, authed: boolean, body: ChatBody, on: ChatHandlers, signal: AbortSignal): Promise<void> {
   const send = () =>
-    fetch(`/api/v1/orbits/${orbitId}/assistants/${assistantId}/chat`, {
+    fetch(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "text/event-stream", Authorization: `Bearer ${accessToken}` },
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        ...(authed ? { Authorization: `Bearer ${accessToken}` } : {}),
+      },
       body: JSON.stringify(body),
+      credentials: "same-origin",
       signal,
     });
   let res = await send();
-  if (res.status === 401) {
+  if (res.status === 401 && authed) {
     if (!(await refresh())) {
       onSignedOut();
       throw new ApiError(401, "session_expired", "Session expired");

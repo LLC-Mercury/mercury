@@ -40,12 +40,15 @@ type Deps struct {
 type Server struct {
 	d          Deps
 	authLimit  *rateLimiter
+	appLimit   *rateLimiter // public chat messages per IP
+	keyLimit   *rateLimiter // Service API calls per key
 	publicHost string
 }
 
 // New builds the root handler.
 func New(d Deps) http.Handler {
-	s := &Server{d: d, authLimit: newRateLimiter(10, time.Minute, 5)}
+	s := &Server{d: d, authLimit: newRateLimiter(10, time.Minute, 5),
+		appLimit: newRateLimiter(20, time.Minute, 10), keyLimit: newRateLimiter(600, time.Minute, 120)}
 	if u, err := url.Parse(d.PublicURL); err == nil {
 		s.publicHost = u.Host
 	}

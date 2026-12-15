@@ -1,11 +1,26 @@
+import { m } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, type Assistant, type AssistantConfig, type Model, type Orbit, type Provider } from "../api";
+import {
+  api,
+  ApiError,
+  consoleChat,
+  type Assistant,
+  type AssistantConfig,
+  type Model,
+  type Orbit,
+  type Provider,
+} from "../api";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
+import { Access } from "./Access";
 import { Chat } from "./Chat";
 
 type Draft = { name: string; config: AssistantConfig };
-type SaveState = { kind: "idle" } | { kind: "saving" } | { kind: "saved" } | { kind: "error"; text: string; field?: string };
+type SaveState =
+  | { kind: "idle" }
+  | { kind: "saving" }
+  | { kind: "saved" }
+  | { kind: "error"; text: string; field?: string };
 
 const variableRe = /\{\{\s*([\p{L}_][\p{L}\p{N}_]{0,39})\s*\}\}/gu;
 
@@ -14,13 +29,20 @@ function variablesOf(prompt: string): string[] {
 }
 
 /** Full-screen editor for one assistant: settings on the left, a live chat on the right. */
-export function AssistantStudio(props: { orbit: Orbit; assistantId: string; providers: Provider[]; onClose: () => void }) {
+export function AssistantStudio(props: {
+  orbit: Orbit;
+  assistantId: string;
+  providers: Provider[];
+  onClose: () => void;
+}) {
   const { orbit, assistantId, providers, onClose } = props;
   const { t } = useI18n();
   const [assistant, setAssistant] = useState<Assistant | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [save, setSave] = useState<SaveState>({ kind: "idle" });
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [pane, setPane] = useState<"setup" | "access">("setup");
+  const [publishing, setPublishing] = useState(false);
   const canEdit = orbit.role !== "viewer";
 
   const dirty = useRef(false);
@@ -33,7 +55,10 @@ export function AssistantStudio(props: { orbit: Orbit; assistantId: string; prov
     api.assistant(orbit.id, assistantId).then(
       (a) => {
         setAssistant(a);
-        setDraft({ name: a.name, config: { ...a.config, params: a.config.params ?? {} } });
+        setDraft({
+          name: a.name,
+          config: { ...a.config, params: a.config.params ?? {} },
+        });
       },
       (e) => setLoadError(errorText(t, e)),
     );
@@ -54,7 +79,12 @@ export function AssistantStudio(props: { orbit: Orbit; assistantId: string; prov
           setAssistant(a);
           setSave(dirty.current ? { kind: "saving" } : { kind: "saved" });
         },
-        (e) => setSave({ kind: "error", text: errorText(t, e), field: e instanceof ApiError ? e.field : undefined }),
+        (e) =>
+          setSave({
+            kind: "error",
+            text: errorText(t, e),
+            field: e instanceof ApiError ? e.field : undefined,
+          }),
       )
       .finally(() => {
         inflight.current = null;
@@ -72,7 +102,8 @@ export function AssistantStudio(props: { orbit: Orbit; assistantId: string; prov
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => void flush(), 600);
   };
-  const setConfig = (patch: Partial<AssistantConfig>) => update((d) => ({ ...d, config: { ...d.config, ...patch } }));
+  const setConfig = (patch: Partial<AssistantConfig>) =>
+    update((d) => ({ ...d, config: { ...d.config, ...patch } }));
 
   if (loadError) {
     return (
@@ -87,12 +118,53 @@ export function AssistantStudio(props: { orbit: Orbit; assistantId: string; prov
   if (!assistant || !draft) return <main className="studio" aria-busy="true" />;
 
   const c = draft.config;
-  const bad = (field: string) => (save.kind === "error" && save.field === field) || undefined;
+  const bad = (field: string) =>
+    (save.kind === "error" && save.field === field) || undefined;
+  const ready = Boolean(c.credential_id && c.model);
+
+  // Server-side changes from the Access pane; a restored version replaces the draft.
+  const adopt = (a: Assistant) => {
+    if (a.updated_at !== assistant.updated_at) {
+      window.clearTimeout(timer.current);
+      dirty.current = false;
+      setDraft({
+        name: a.name,
+        config: { ...a.config, params: a.config.params ?? {} },
+      });
+      setPane("setup");
+    }
+    setAssistant(a);
+  };
+
+  async function publish() {
+    setPublishing(true);
+    try {
+      await flush();
+      setAssistant(await api.publish(orbit.id, assistantId));
+    } catch (e) {
+      setSave({ kind: "error", text: errorText(t, e) });
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  const status = !assistant.live
+    ? t.notPublished
+    : assistant.changed
+      ? t.unpublished
+      : t.liveVersion(assistant.live.number);
+  const tabs: ["setup" | "access", string][] = [
+    ["setup", t.tabSetup],
+    ["access", t.tabAccess],
+  ];
 
   return (
     <main className="studio">
       <header className="studio-head">
-        <button className="btn-text studio-back" onClick={() => flush().then(onClose)}>
+        <button
+          className="btn-text studio-back"
+          onClick={() => flush().then(onClose)}
+        >
           ← {t.back}
         </button>
         <input
@@ -105,147 +177,228 @@ export function AssistantStudio(props: { orbit: Orbit; assistantId: string; prov
           onChange={(e) => update((d) => ({ ...d, name: e.target.value }))}
         />
         <span className={`save-state save-${save.kind}`} role="status">
-          {save.kind === "saving" ? t.saving : save.kind === "saved" ? t.saved : ""}
+          {save.kind === "saving"
+            ? t.saving
+            : save.kind === "saved"
+              ? t.saved
+              : ""}
         </span>
+        <div className="publish-box">
+          <span
+            className={`publish-status ${assistant.live && !assistant.changed ? "is-live" : ""}`}
+          >
+            <span className="publish-dot" aria-hidden="true" />
+            {status}
+          </span>
+          {canEdit && (
+            <button
+              className="btn btn-primary"
+              title={t.publishHint}
+              disabled={
+                publishing ||
+                !ready ||
+                (Boolean(assistant.live) &&
+                  !assistant.changed &&
+                  save.kind !== "saving")
+              }
+              onClick={publish}
+            >
+              {publishing ? t.publishing : t.publish}
+            </button>
+          )}
+        </div>
       </header>
 
       <div className="studio-body">
         <section className="studio-config" aria-label={t.instructions}>
-          {!canEdit && <p className="muted">{t.readOnly}</p>}
-          {save.kind === "error" && (
-            <p className="form-error" role="alert">
-              {save.text}
-            </p>
-          )}
-          <fieldset disabled={!canEdit} className="config-fields">
-            <ModelPicker
-              orbitId={orbit.id}
-              providers={providers}
-              credentialId={c.credential_id}
-              model={c.model}
-              onChange={(credential_id, model) => setConfig({ credential_id, model })}
-            />
-
-            <label className="field">
-              <span className="field-label">{t.instructions}</span>
-              <textarea
-                className="prompt-input"
-                value={c.prompt}
-                rows={10}
-                maxLength={20000}
-                aria-invalid={bad("prompt")}
-                onChange={(e) => setConfig({ prompt: e.target.value })}
-                placeholder={t.instructionsExample}
-              />
-              <span className="field-hint">{t.instructionsHint}</span>
-            </label>
-            {variablesOf(c.prompt).length > 0 && (
-              <p className="variable-chips">
-                <span className="field-label">{t.variables}:</span>
-                {variablesOf(c.prompt).map((v) => (
-                  <code key={v}>{v}</code>
-                ))}
-              </p>
-            )}
-
-            <label className="field">
-              <span className="field-label">{t.greeting}</span>
-              <textarea
-                value={c.greeting}
-                rows={2}
-                maxLength={2000}
-                aria-invalid={bad("greeting")}
-                onChange={(e) => setConfig({ greeting: e.target.value })}
-              />
-              <span className="field-hint">{t.greetingHint}</span>
-            </label>
-
-            <div className="field">
-              <span className="field-label" id="temp-label">
-                {t.creativity}: <strong>{c.params.temperature ?? t.providerDefault}</strong>
-              </span>
-              <div className="range-row">
-                <input
-                  type="range"
-                  min={0}
-                  max={2}
-                  step={0.1}
-                  aria-labelledby="temp-label"
-                  value={c.params.temperature ?? 1}
-                  onChange={(e) => setConfig({ params: { ...c.params, temperature: Number(e.target.value) } })}
-                />
-                {c.params.temperature !== undefined && (
-                  <button
-                    type="button"
-                    className="btn-text"
-                    onClick={() => setConfig({ params: { ...c.params, temperature: undefined } })}
-                  >
-                    {t.providerDefault}
-                  </button>
+          <div className="tabs studio-tabs" role="tablist">
+            {tabs.map(([id, label]) => (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={pane === id}
+                onClick={() => flush().then(() => setPane(id))}
+              >
+                {label}
+                {pane === id && (
+                  <m.span
+                    className="tab-rule"
+                    layoutId="studio-tab-rule"
+                    transition={{ type: "spring", stiffness: 500, damping: 40 }}
+                  />
                 )}
-              </div>
-              <span className="field-hint">{t.creativityHint}</span>
-            </div>
-
-            <div className="field-pair">
-              <label className="field">
-                <span className="field-label">{t.maxAnswer}</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={200000}
-                  step={256}
-                  value={c.params.max_tokens ?? 0}
-                  aria-invalid={bad("max_tokens")}
-                  onChange={(e) => setConfig({ params: { ...c.params, max_tokens: Math.max(0, Number(e.target.value) || 0) } })}
+              </button>
+            ))}
+          </div>
+          {pane === "access" ? (
+            <Access orbit={orbit} assistant={assistant} onChange={adopt} />
+          ) : (
+            <>
+              {!canEdit && <p className="muted">{t.readOnly}</p>}
+              {save.kind === "error" && (
+                <p className="form-error" role="alert">
+                  {save.text}
+                </p>
+              )}
+              <fieldset disabled={!canEdit} className="config-fields">
+                <ModelPicker
+                  orbitId={orbit.id}
+                  providers={providers}
+                  credentialId={c.credential_id}
+                  model={c.model}
+                  onChange={(credential_id, model) =>
+                    setConfig({ credential_id, model })
+                  }
                 />
-                <span className="field-hint">{t.maxAnswerHint}</span>
-              </label>
-              <div className="field">
-                <span className="field-label" id="mem-label">
-                  {t.memory}: <strong>{c.history_tokens}</strong>
-                </span>
-                <input
-                  type="range"
-                  min={0}
-                  max={32000}
-                  step={1000}
-                  aria-labelledby="mem-label"
-                  value={c.history_tokens}
-                  onChange={(e) => setConfig({ history_tokens: Number(e.target.value) })}
-                />
-                <span className="field-hint">{t.memoryHint}</span>
-              </div>
-            </div>
-          </fieldset>
 
-          {canEdit && (
-            <button
-              className="btn-text danger-text"
-              onClick={async () => {
-                if (!window.confirm(t.confirmDelete)) return;
-                window.clearTimeout(timer.current);
-                dirty.current = false;
-                try {
-                  await api.deleteAssistant(orbit.id, assistantId);
-                  onClose();
-                } catch (e) {
-                  setSave({ kind: "error", text: errorText(t, e) });
-                }
-              }}
-            >
-              {t.deleteAssistant}
-            </button>
+                <label className="field">
+                  <span className="field-label">{t.instructions}</span>
+                  <textarea
+                    className="prompt-input"
+                    value={c.prompt}
+                    rows={10}
+                    maxLength={20000}
+                    aria-invalid={bad("prompt")}
+                    onChange={(e) => setConfig({ prompt: e.target.value })}
+                    placeholder={t.instructionsExample}
+                  />
+                  <span className="field-hint">{t.instructionsHint}</span>
+                </label>
+                {variablesOf(c.prompt).length > 0 && (
+                  <p className="variable-chips">
+                    <span className="field-label">{t.variables}:</span>
+                    {variablesOf(c.prompt).map((v) => (
+                      <code key={v}>{v}</code>
+                    ))}
+                  </p>
+                )}
+
+                <label className="field">
+                  <span className="field-label">{t.greeting}</span>
+                  <textarea
+                    value={c.greeting}
+                    rows={2}
+                    maxLength={2000}
+                    aria-invalid={bad("greeting")}
+                    onChange={(e) => setConfig({ greeting: e.target.value })}
+                  />
+                  <span className="field-hint">{t.greetingHint}</span>
+                </label>
+
+                <div className="field">
+                  <span className="field-label" id="temp-label">
+                    {t.creativity}:{" "}
+                    <strong>{c.params.temperature ?? t.providerDefault}</strong>
+                  </span>
+                  <div className="range-row">
+                    <input
+                      type="range"
+                      min={0}
+                      max={2}
+                      step={0.1}
+                      aria-labelledby="temp-label"
+                      value={c.params.temperature ?? 1}
+                      onChange={(e) =>
+                        setConfig({
+                          params: {
+                            ...c.params,
+                            temperature: Number(e.target.value),
+                          },
+                        })
+                      }
+                    />
+                    {c.params.temperature !== undefined && (
+                      <button
+                        type="button"
+                        className="btn-text"
+                        onClick={() =>
+                          setConfig({
+                            params: { ...c.params, temperature: undefined },
+                          })
+                        }
+                      >
+                        {t.providerDefault}
+                      </button>
+                    )}
+                  </div>
+                  <span className="field-hint">{t.creativityHint}</span>
+                </div>
+
+                <div className="field-pair">
+                  <label className="field">
+                    <span className="field-label">{t.maxAnswer}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={200000}
+                      step={256}
+                      value={c.params.max_tokens ?? 0}
+                      aria-invalid={bad("max_tokens")}
+                      onChange={(e) =>
+                        setConfig({
+                          params: {
+                            ...c.params,
+                            max_tokens: Math.max(
+                              0,
+                              Number(e.target.value) || 0,
+                            ),
+                          },
+                        })
+                      }
+                    />
+                    <span className="field-hint">{t.maxAnswerHint}</span>
+                  </label>
+                  <div className="field">
+                    <span className="field-label" id="mem-label">
+                      {t.memory}: <strong>{c.history_tokens}</strong>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={32000}
+                      step={1000}
+                      aria-labelledby="mem-label"
+                      value={c.history_tokens}
+                      onChange={(e) =>
+                        setConfig({ history_tokens: Number(e.target.value) })
+                      }
+                    />
+                    <span className="field-hint">{t.memoryHint}</span>
+                  </div>
+                </div>
+              </fieldset>
+
+              {canEdit && (
+                <button
+                  className="btn-text danger-text"
+                  onClick={async () => {
+                    if (!window.confirm(t.confirmDelete)) return;
+                    window.clearTimeout(timer.current);
+                    dirty.current = false;
+                    try {
+                      await api.deleteAssistant(orbit.id, assistantId);
+                      onClose();
+                    } catch (e) {
+                      setSave({ kind: "error", text: errorText(t, e) });
+                    }
+                  }}
+                >
+                  {t.deleteAssistant}
+                </button>
+              )}
+            </>
           )}
         </section>
 
         <section className="studio-chat" aria-label={t.preview}>
           <Chat
-            orbitId={orbit.id}
-            assistant={assistant}
+            backend={consoleChat(orbit.id, assistant.id)}
+            scope={assistant.id}
+            title={t.preview}
+            details
             greeting={c.greeting}
             variables={variablesOf(c.prompt)}
-            ready={Boolean(c.credential_id && c.model)}
+            ready={ready}
             beforeSend={flush}
           />
         </section>
@@ -282,13 +435,17 @@ function ModelPicker(props: {
   }, [orbitId, credentialId]);
 
   const options = models ? [...models] : [];
-  if (model && !options.some((m) => m.id === model)) options.unshift({ id: model });
+  if (model && !options.some((m) => m.id === model))
+    options.unshift({ id: model });
 
   return (
     <div className="field-pair">
       <label className="field">
         <span className="field-label">{t.provider}</span>
-        <select value={credentialId} onChange={(e) => onChange(e.target.value, "")}>
+        <select
+          value={credentialId}
+          onChange={(e) => onChange(e.target.value, "")}
+        >
           <option value="">{t.chooseProvider}</option>
           {providers.map((p) => (
             <option key={p.id} value={p.id}>
@@ -299,8 +456,16 @@ function ModelPicker(props: {
       </label>
       <label className="field">
         <span className="field-label">{t.model}</span>
-        <select value={model} disabled={!credentialId || (!models && !error)} onChange={(e) => onChange(credentialId, e.target.value)}>
-          <option value="">{credentialId && !models && !error ? t.loadingModels : t.chooseModel}</option>
+        <select
+          value={model}
+          disabled={!credentialId || (!models && !error)}
+          onChange={(e) => onChange(credentialId, e.target.value)}
+        >
+          <option value="">
+            {credentialId && !models && !error
+              ? t.loadingModels
+              : t.chooseModel}
+          </option>
           {options.map((m) => (
             <option key={m.id} value={m.id}>
               {m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id}

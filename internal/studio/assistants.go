@@ -35,7 +35,30 @@ type Assistant struct {
 	Variables []string  `json:"variables"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// Live is the published version people outside the console talk to.
+	Live *VersionInfo `json:"live,omitempty"`
+	// Changed reports draft edits that are not published yet.
+	Changed bool       `json:"changed"`
+	Public  PublicLink `json:"public"`
 }
+
+// VersionInfo summarises a published version.
+type VersionInfo struct {
+	ID          string    `json:"id"`
+	Number      int       `json:"number"`
+	PublishedAt time.Time `json:"published_at"`
+}
+
+// PublicLink is the assistant's public chat page.
+type PublicLink struct {
+	Enabled bool   `json:"enabled"`
+	Code    string `json:"code,omitempty"`
+}
+
+const assistantColumns = `a.id, a.orbit_id, a.name, a.config_json, a.created_at, a.updated_at,
+	a.public_code, a.public_enabled, v.id, v.number, v.published_at, v.name, v.config_json
+	FROM assistants a LEFT JOIN assistant_versions v ON v.id = a.live_version_id`
 
 const defaultHistoryTokens = 4000
 
@@ -65,8 +88,8 @@ func (s *Service) ListAssistants(ctx context.Context, orbitID, actor string) ([]
 	if _, err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT id, orbit_id, name, config_json, created_at, updated_at
-		FROM assistants WHERE orbit_id = ? ORDER BY updated_at DESC LIMIT 500`, orbitID)
+	rows, err := s.db.R.QueryContext(ctx, `SELECT `+assistantColumns+`
+		WHERE a.orbit_id = ? ORDER BY a.updated_at DESC LIMIT 500`, orbitID)
 	if err != nil {
 		return nil, err
 	}
@@ -88,9 +111,17 @@ func scanAssistant(r scanner) (*Assistant, error) {
 	var a Assistant
 	var cfg string
 	var created, updated int64
-	if err := r.Scan(&a.ID, &a.OrbitID, &a.Name, &cfg, &created, &updated); err != nil {
+	var code, vID, vName, vCfg sql.NullString
+	var vNumber, vAt sql.NullInt64
+	if err := r.Scan(&a.ID, &a.OrbitID, &a.Name, &cfg, &created, &updated, &code, &a.Public.Enabled,
+		&vID, &vNumber, &vAt, &vName, &vCfg); err != nil {
 		return nil, err
 	}
+	a.Public.Code = code.String
+	if vID.Valid {
+		a.Live = &VersionInfo{ID: vID.String, Number: int(vNumber.Int64), PublishedAt: time.UnixMilli(vAt.Int64)}
+	}
+	a.Changed = !vID.Valid || vName.String != a.Name || vCfg.String != cfg
 	if err := json.Unmarshal([]byte(cfg), &a.Config); err != nil {
 		return nil, err
 	}
@@ -108,8 +139,8 @@ func (s *Service) GetAssistant(ctx context.Context, orbitID, actor, id string) (
 }
 
 func (s *Service) assistant(ctx context.Context, orbitID, id string) (*Assistant, error) {
-	row := s.db.R.QueryRowContext(ctx, `SELECT id, orbit_id, name, config_json, created_at, updated_at
-		FROM assistants WHERE id = ? AND orbit_id = ?`, id, orbitID)
+	row := s.db.R.QueryRowContext(ctx, `SELECT `+assistantColumns+`
+		WHERE a.id = ? AND a.orbit_id = ?`, id, orbitID)
 	a, err := scanAssistant(row)
 	if err != nil {
 		return nil, notFound(err)
@@ -133,7 +164,7 @@ func (s *Service) CreateAssistant(ctx context.Context, orbitID, actor, name stri
 		return nil, err
 	}
 	now := s.now()
-	a := &Assistant{ID: newID(), OrbitID: orbitID, Name: name, Config: cfg, Variables: []string{}, CreatedAt: now, UpdatedAt: now}
+	a := &Assistant{ID: newID(), OrbitID: orbitID, Name: name, Config: cfg, Variables: []string{}, CreatedAt: now, UpdatedAt: now, Changed: true}
 	body, _ := json.Marshal(cfg)
 	_, err = s.db.W.ExecContext(ctx, `INSERT INTO assistants(id, orbit_id, name, config_json, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, a.ID, orbitID, a.Name, string(body), actor, now.UnixMilli(), now.UnixMilli())

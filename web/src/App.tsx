@@ -5,6 +5,7 @@ import { useI18n } from "./i18n";
 import { Auth } from "./pages/Auth";
 import { InvitePage } from "./pages/InvitePage";
 import { Orbits } from "./pages/Orbits";
+import { PublicChat } from "./pages/PublicChat";
 import { useTheme } from "./theme";
 
 type State = { phase: "loading" } | { phase: "out"; allowSignup: boolean } | { phase: "in"; account: Account };
@@ -14,7 +15,25 @@ function inviteToken(): string | null {
   return m ? m[1] : null;
 }
 
+function publicCode(): string | null {
+  const m = location.pathname.match(/^\/c\/([A-Za-z0-9_-]+)$/);
+  return m ? m[1] : null;
+}
+
 export function App() {
+  const code = publicCode();
+  if (code) {
+    return (
+      <>
+        <TopBar />
+        <PublicChat code={code} />
+      </>
+    );
+  }
+  return <Console />;
+}
+
+function Console() {
   const [state, setState] = useState<State>({ phase: "loading" });
   const [invite, setInvite] = useState<string | null>(inviteToken);
   const [focus, setFocus] = useState<string | undefined>();

@@ -27,6 +27,7 @@ func (s *Server) registerStudio(api *http.ServeMux) {
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/assistants/{assistantID}/conversations/{convID}/messages", s.authed(s.listMessages))
 	api.HandleFunc("DELETE /api/v1/orbits/{orbitID}/assistants/{assistantID}/conversations/{convID}", s.authed(s.deleteConversation))
 	api.HandleFunc("POST /api/v1/orbits/{orbitID}/assistants/{assistantID}/chat", s.authed(s.chat))
+	s.registerPublish(api)
 }
 
 // studioError adds the studio's own errors on top of the identity mapping.
@@ -44,6 +45,10 @@ func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) 
 		writeError(w, status, pf.Code, pf.Detail)
 	case errors.Is(err, studio.ErrNotConfigured):
 		writeError(w, http.StatusConflict, "assistant_not_configured", "choose a provider and a model for this assistant first")
+	case errors.Is(err, studio.ErrNotPublished):
+		writeError(w, http.StatusConflict, "assistant_not_published", "publish the assistant first")
+	case errors.Is(err, studio.ErrBadAPIKey):
+		writeError(w, http.StatusUnauthorized, "invalid_api_key", "the API key is invalid or revoked")
 	default:
 		s.identityError(w, r, err)
 	}
@@ -211,15 +216,30 @@ func (s *Server) deleteConversation(w http.ResponseWriter, r *http.Request) {
 // Closing the connection stops generation; the partial answer is kept.
 // Problems found before generation starts are ordinary JSON errors.
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ConversationID string            `json:"conversation_id"`
-		Query          string            `json:"query"`
-		Inputs         map[string]string `json:"inputs"`
-	}
+	var in chatRequest
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
+	s.streamChat(w, r, func(onStart func(string, string) error, onDelta func(string) error) (*studio.ChatResult, error) {
+		return s.d.Studio.Chat(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"), in.input(), onStart, onDelta)
+	})
+}
+
+type chatRequest struct {
+	ConversationID string            `json:"conversation_id"`
+	Query          string            `json:"query"`
+	Inputs         map[string]string `json:"inputs"`
+}
+
+func (c chatRequest) input() studio.ChatInput {
+	return studio.ChatInput{ConversationID: c.ConversationID, Query: c.Query, Inputs: c.Inputs}
+}
+
+type chatRunner func(onStart func(conversationID, messageID string) error, onDelta func(string) error) (*studio.ChatResult, error)
+
+// streamChat runs one turn and writes it as Server-Sent Events.
+func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, run chatRunner) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "internal", "streaming unsupported")
@@ -267,8 +287,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	onDelta := func(d string) error { return send("message", map[string]string{"delta": d}) }
 
-	res, err := s.d.Studio.Chat(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"),
-		studio.ChatInput{ConversationID: in.ConversationID, Query: in.Query, Inputs: in.Inputs}, onStart, onDelta)
+	res, err := run(onStart, onDelta)
 	if !started {
 		s.studioError(w, r, err)
 		return
@@ -283,6 +302,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if res != nil && r.Context().Err() == nil {
+		res.Answer = "" // already streamed
 		send("message_end", res)
 	}
 }

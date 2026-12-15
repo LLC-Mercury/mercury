@@ -1,20 +1,24 @@
 import { m } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { api, chat, type Assistant, type ChatMessage, type Conversation } from "../api";
+import { type ChatBackend, type ChatMessage, type Conversation } from "../api";
 import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
 
 type Props = {
-  orbitId: string;
-  assistant: Assistant;
+  backend: ChatBackend;
+  /** Changes when the chat should start over (another assistant). */
+  scope: string;
+  title: string;
   greeting: string;
   variables: string[];
   ready: boolean;
-  beforeSend: () => Promise<void>;
+  /** Console only: shows tokens and timing under answers. */
+  details?: boolean;
+  beforeSend?: () => Promise<void>;
 };
 
-/** Preview chat: streams answers, keeps conversations, can stop mid-answer. */
-export function Chat({ orbitId, assistant, greeting, variables, ready, beforeSend }: Props) {
+/** A chat window: streams answers, keeps conversations, can stop mid-answer. */
+export function Chat({ backend, scope, title, greeting, variables, ready, details, beforeSend }: Props) {
   const { t, lang } = useI18n();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [convId, setConvId] = useState<string | null>(null);
@@ -27,11 +31,11 @@ export function Chat({ orbitId, assistant, greeting, variables, ready, beforeSen
   const stick = useRef(true);
   const when = new Intl.DateTimeFormat(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
-  const loadConversations = () => api.conversations(orbitId, assistant.id).then(setConversations, () => undefined);
+  const loadConversations = () => backend.conversations().then(setConversations, () => undefined);
   useEffect(() => {
     loadConversations();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [assistant.id]);
+  }, [scope]);
 
   useEffect(() => () => ctrl?.abort(), [ctrl]);
 
@@ -52,7 +56,7 @@ export function Chat({ orbitId, assistant, greeting, variables, ready, beforeSen
       return;
     }
     try {
-      setMessages(await api.messages(orbitId, assistant.id, id));
+      setMessages(await backend.messages(id));
       setConvId(id);
       stick.current = true;
     } catch (e) {
@@ -65,7 +69,7 @@ export function Chat({ orbitId, assistant, greeting, variables, ready, beforeSen
     const query = text.trim();
     if (!query || ctrl || !ready) return;
     setError(null);
-    await beforeSend();
+    await beforeSend?.();
     const c = new AbortController();
     setCtrl(c);
     setText("");
@@ -78,7 +82,7 @@ export function Chat({ orbitId, assistant, greeting, variables, ready, beforeSen
         query,
         answer: "",
         status: "streaming",
-        model: assistant.config.model,
+        model: "",
         tokens_in: 0,
         tokens_out: 0,
         latency_ms: 0,
@@ -86,9 +90,7 @@ export function Chat({ orbitId, assistant, greeting, variables, ready, beforeSen
       },
     ]);
     try {
-      await chat(
-        orbitId,
-        assistant.id,
+      await backend.send(
         { conversation_id: convId ?? undefined, query, inputs: isNew ? inputs : undefined },
         {
           start: (conv, msgId) => {
@@ -129,7 +131,7 @@ export function Chat({ orbitId, assistant, greeting, variables, ready, beforeSen
   return (
     <div className="chat">
       <div className="chat-head">
-        <h2>{t.preview}</h2>
+        <h2>{title}</h2>
         {conversations.length > 0 && (
           <select aria-label={t.history} value={convId ?? ""} onChange={(e) => openConversation(e.target.value)}>
             <option value="">{t.newChat}</option>
@@ -179,7 +181,8 @@ export function Chat({ orbitId, assistant, greeting, variables, ready, beforeSen
               )}
             </div>
             {msg.status === "error" && <p className="form-error">{msg.error}</p>}
-            {(msg.status === "done" || msg.status === "stopped") && (
+            {msg.status === "stopped" && !details && <p className="chat-meta">{t.stopped}</p>}
+            {details && (msg.status === "done" || msg.status === "stopped") && (
               <p className="chat-meta">
                 {msg.status === "stopped" && `${t.stopped}. `}
                 {msg.tokens_in + msg.tokens_out > 0 && `${t.tokens(msg.tokens_in, msg.tokens_out)}, `}
