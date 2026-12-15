@@ -94,6 +94,16 @@ export function Glyph({ type }: { type: string }) {
     case "list_op":
       body = <path d="M3 4.5h7.5M3 9h5M3 13.5h2.5M14 4v9.5M11.8 11.3l2.2 2.2 2.2-2.2" {...p} />;
       break;
+    case "human":
+      body = (
+        <>
+          <circle cx="6.5" cy="5" r="2.3" {...p} />
+          <path d="M2.5 15c0-2.6 1.8-4.4 4-4.4 1 0 1.9.3 2.6.9" {...p} />
+          <circle cx="13" cy="12" r="3.2" {...p} />
+          <path d="M13 10.4V12l1.1.8" {...p} />
+        </>
+      );
+      break;
     case "tool":
       body = <path d="M11.5 3.5a3.5 3.5 0 0 0-3.2 4.8L3.5 13a1.1 1.1 0 0 0 1.5 1.5l4.7-4.8a3.5 3.5 0 0 0 4.8-3.2l-2 2-2-.5-.5-2z" {...p} />;
       break;
@@ -113,9 +123,10 @@ function RunBadge({ run }: { run?: RunMark }) {
   return (
     <span className="node-run" data-status={run.status}>
       {run.status === "running" ? <span className="node-run-spin" aria-hidden="true" /> : null}
+      {run.status === "waiting" ? <span className="wait-dot" aria-hidden="true" /> : null}
       {ft.status[run.status] ?? run.status}
       {run.count > 1 ? ` ×${run.count}` : ""}
-      {run.status !== "running" && run.status !== "skipped" && run.ms > 0 ? `, ${fmtMs(run.ms)}` : ""}
+      {run.status !== "running" && run.status !== "skipped" && run.status !== "waiting" && run.ms > 0 ? `, ${fmtMs(run.ms)}` : ""}
     </span>
   );
 }
@@ -130,9 +141,9 @@ export const StepNode = memo(function StepNode({ data, selected }: NodeProps<Ste
   const kind = kindOf(n.type);
   const handles = handlesOf(n);
   const multi = handles.length > 1 || (handles.length === 1 && handles[0].id !== "");
-  const summary = summaryOf(n);
+  const summary = summaryOf(n, ft.humanWords);
   const label = (id: string, lbl?: string) =>
-    lbl ?? (id === "error" || id === "else" ? ft.handles[id] : n.type === "if_else" ? `${ft.caseN(handles.findIndex((h) => h.id === id))}` : id);
+    lbl ?? (id === "error" || id === "else" || id === "timeout" ? ft.handles[id] : n.type === "if_else" ? `${ft.caseN(handles.findIndex((h) => h.id === id))}` : id);
   return (
     <div
       className="node-card"

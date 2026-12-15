@@ -431,8 +431,10 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
     const sel = selected.size === 1 ? g.nodes.find((n) => selected.has(n.id)) : undefined;
     const node: FlowNode = { id, type, title: ft.kinds[type]?.[0] ?? type, position: viewCenter(), data: kind.data() };
     if (type === "loop") node.size = { w: 460, h: 260 };
+    if (type === "human") node.data = { ...node.data, title: ft.humanDefaultTitle, fields: [{ name: "comment", label: ft.humanDefaultComment, type: "paragraph", required: false }] };
     const edges = [...g.edges];
-    if (sel && sel.type === "loop" && type !== "loop" && type !== "start" && type !== "end" && type !== "answer") {
+    // A person's answer cannot be awaited inside a loop, so that step goes after it.
+    if (sel && sel.type === "loop" && type !== "loop" && type !== "start" && type !== "end" && type !== "answer" && type !== "human") {
       node.parent = sel.id;
       const inside = g.nodes.filter((n) => n.parent === sel.id);
       node.position = { x: LOOP_PAD + inside.length * 40, y: LOOP_PAD + 40 + inside.length * 30 };
@@ -838,6 +840,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
                 view={view}
                 onView={setView}
                 onFocusNode={focusNode}
+                canRespond={canEdit}
               />
             )}
           </div>

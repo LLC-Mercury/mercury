@@ -161,6 +161,36 @@ const ru = {
   anonymous: "посетитель",
   money: (v: number) => (v === 0 ? "$0" : v < 0.01 ? "<$0.01" : `$${v.toFixed(2)}`),
   ms: (v: number) => (v < 1000 ? `${v} мс` : `${(v / 1000).toFixed(1)} с`),
+  // The page a «Ждать человека» step's link opens
+  waitNotFound: "Такой формы нет",
+  waitNotFoundHint: "Проверьте ссылку: возможно, она скопирована не целиком.",
+  waitThanks: "Спасибо, ответ отправлен.",
+  waitThanksHint: "Процесс продолжил работу. Эту страницу можно закрыть.",
+  waitAnswered: "На эту форму уже ответили",
+  waitAnsweredHint: "Ответ уже принят, второй раз отправить нельзя.",
+  waitExpired: "Время на ответ вышло",
+  waitExpiredHint: "Процесс больше не ждёт ответа на эту форму.",
+  waitCancelled: "Форма больше не нужна",
+  waitCancelledHint: "Процесс остановили, отвечать не нужно.",
+  waitRateLimited: "Слишком много попыток. Подождите минуту и попробуйте снова.",
+  waitRetry: "Попробовать снова",
+  waitSubmit: "Отправить",
+  waitSending: "Отправляю…",
+  waitFixFields: "Проверьте отмеченные поля.",
+  waitBadJson: "Здесь нужен корректный JSON.",
+  waitRequired: "Заполните это поле.",
+  waitStepStatus: "ждёт ответа",
+  waitingResult: "Процесс ждёт ответа человека. Результат появится, когда на форму ответят.",
+  timeLeft: (ms: number): string => {
+    if (ms <= 0) return "время вышло";
+    const left = (n: number) => (n % 10 === 1 && n % 100 !== 11 ? "остался" : "осталось");
+    const min = Math.max(1, Math.round(ms / 60000));
+    if (min < 60) return `${min % 10 === 1 && min % 100 !== 11 ? "осталась" : "осталось"} ${min} ${plural(min, "минута", "минуты", "минут")}`;
+    const h = Math.round(ms / 3600000);
+    if (h < 48) return `${left(h)} ${h} ${plural(h, "час", "часа", "часов")}`;
+    const d = Math.round(ms / 86400000);
+    return `${left(d)} ${d} ${plural(d, "день", "дня", "дней")}`;
+  },
 };
 
 const en: typeof ru = {
@@ -310,6 +340,34 @@ const en: typeof ru = {
   anonymous: "visitor",
   money: (v) => (v === 0 ? "$0" : v < 0.01 ? "<$0.01" : `$${v.toFixed(2)}`),
   ms: (v) => (v < 1000 ? `${v} ms` : `${(v / 1000).toFixed(1)} s`),
+  waitNotFound: "No such form",
+  waitNotFoundHint: "Check the link: it may not have been copied in full.",
+  waitThanks: "Thank you, your answer is sent.",
+  waitThanksHint: "The flow is carrying on. You can close this page.",
+  waitAnswered: "This form has already been answered",
+  waitAnsweredHint: "An answer was already accepted, it cannot be sent twice.",
+  waitExpired: "The time to answer is up",
+  waitExpiredHint: "The flow no longer waits for this form.",
+  waitCancelled: "This form is no longer needed",
+  waitCancelledHint: "The flow was stopped, no answer is needed.",
+  waitRateLimited: "Too many attempts. Wait a minute and try again.",
+  waitRetry: "Try again",
+  waitSubmit: "Send",
+  waitSending: "Sending…",
+  waitFixFields: "Check the marked fields.",
+  waitBadJson: "This needs valid JSON.",
+  waitRequired: "Fill in this field.",
+  waitStepStatus: "waiting for a person",
+  waitingResult: "The flow is waiting for a person. The result comes once the form is answered.",
+  timeLeft: (ms) => {
+    if (ms <= 0) return "time's up";
+    const min = Math.max(1, Math.round(ms / 60000));
+    if (min < 60) return `${min} ${min === 1 ? "minute" : "minutes"} left`;
+    const h = Math.round(ms / 3600000);
+    if (h < 48) return `${h} ${h === 1 ? "hour" : "hours"} left`;
+    const d = Math.round(ms / 86400000);
+    return `${d} days left`;
+  },
 };
 
 function plural(n: number, one: string, few: string, many: string): string {

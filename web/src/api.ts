@@ -300,7 +300,7 @@ export type NodeRun = {
   title: string;
   parent?: string;
   iteration?: number;
-  status: "running" | "succeeded" | "failed" | "skipped" | "stopped" | "retrying";
+  status: "running" | "succeeded" | "failed" | "skipped" | "stopped" | "retrying" | "waiting";
   attempt: number;
   inputs?: Record<string, unknown>;
   outputs?: Record<string, unknown>;
@@ -313,7 +313,35 @@ export type NodeRun = {
   ms: number;
   seq: number;
 };
-export type RunStatus = "running" | "succeeded" | "failed" | "stopped" | "paused" | "interrupted";
+export type RunStatus = "running" | "succeeded" | "failed" | "stopped" | "paused" | "interrupted" | "waiting";
+/** A «Ждать человека» step's open form, as a run's result lists it. */
+export type FlowWait = { id: string; node_id: string; title: string; link: string; expires_at: string };
+export type WaitField = {
+  name: string;
+  label: string;
+  type: "text" | "paragraph" | "number" | "select" | "checkbox" | "json";
+  required: boolean;
+  options?: string[];
+  max_length?: number;
+};
+/** A wait as the console lists it. */
+export type WaitRecord = {
+  id: string;
+  run_id: string;
+  node_id: string;
+  title: string;
+  message: string;
+  fields: WaitField[];
+  status: "waiting" | "answered" | "expired" | "cancelled";
+  created_at: string;
+  expires_at: string;
+  answered_at?: string;
+  responded_by?: string;
+  values?: Record<string, unknown>;
+  notify_error?: string;
+};
+/** Which notification channels the orbit has set up. */
+export type OrbitChannels = { email: { configured: boolean; from?: string }; telegram: { configured: boolean; bot?: string } };
 export type FlowRunResult = {
   run_id: string;
   conversation_id?: string;
@@ -327,6 +355,7 @@ export type FlowRunResult = {
   cost?: number | null;
   steps: number;
   elapsed_ms: number;
+  waits?: FlowWait[];
 };
 export type FlowRunSummary = {
   id: string;
@@ -349,6 +378,7 @@ export type FlowRunDetail = FlowRunSummary & {
   outputs: Record<string, unknown>;
   answer?: string;
   nodes: NodeRun[];
+  waits?: FlowWait[];
 };
 export type FlowConversation = { id: string; title: string; created_at: string; updated_at: string };
 export type FlowRunHandlers = {
@@ -624,6 +654,11 @@ export const api = {
     ).then((r) => r.data),
   flowRun: (orbitId: string, id: string, runId: string) => call<FlowRunDetail>("GET", `${flowPath(orbitId, id)}/runs/${runId}`),
   stopFlowRun: (orbitId: string, id: string, runId: string) => call<void>("POST", `${flowPath(orbitId, id)}/runs/${runId}/stop`, {}),
+  flowWaits: (orbitId: string, id: string, status = "waiting") =>
+    call<{ data: WaitRecord[] }>("GET", `${flowPath(orbitId, id)}/waits${status ? `?status=${encodeURIComponent(status)}` : ""}`).then((r) => r.data ?? []),
+  respondWait: (orbitId: string, id: string, waitId: string, values: Record<string, unknown>) =>
+    call<{ status: string }>("POST", `${flowPath(orbitId, id)}/waits/${waitId}/respond`, { values }),
+  orbitChannels: (orbitId: string) => call<OrbitChannels>("GET", `/api/v1/orbits/${orbitId}/channels`),
   flowConversations: (orbitId: string, id: string) =>
     call<{ data: FlowConversation[] }>("GET", `${flowPath(orbitId, id)}/conversations`).then((r) => r.data),
   deleteFlowConversation: (orbitId: string, id: string, convId: string) =>

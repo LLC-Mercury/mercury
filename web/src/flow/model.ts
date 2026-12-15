@@ -29,6 +29,20 @@ export const KINDS: { type: string; group: Group; chatOnly?: boolean; flowOnly?:
   { type: "doc_extract", group: "data", data: () => ({ source: "", filename: "", max_chars: 50000 }) },
   { type: "if_else", group: "logic", data: () => ({ cases: [{ id: "yes", logic: "and", conditions: [{ left: "", op: "equals", right: "" }] }] }) },
   { type: "loop", group: "logic", data: () => ({ items: "", output: "", parallel: false, concurrency: 4, on_item_error: "fail" }) },
+  {
+    type: "human",
+    group: "logic",
+    flowOnly: true,
+    data: () => ({
+      title: "Проверьте и подтвердите",
+      message: "",
+      fields: [{ name: "comment", label: "Комментарий", type: "paragraph", required: false }],
+      submit_label: "",
+      timeout_hours: 72,
+      on_timeout: "fail",
+      notify: { email: "", telegram_chat: "" },
+    }),
+  },
   { type: "http", group: "net", data: () => ({ method: "GET", url: "", headers: [], query: [], body_type: "none", body: "", form: [], timeout_s: 30 }) },
   { type: "tool", group: "net", data: () => ({ connector: "", tool: "", arguments: [] }) },
 ];
@@ -38,16 +52,24 @@ export const kindOf = (type: string) => KINDS.find((k) => k.type === type);
 const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
+/** The value type a form field gives: the start step's inputs and a human step's answers. */
+const fieldType = (t: string) => (t === "number" ? "number" : t === "checkbox" ? "boolean" : t === "json" ? "any" : "string");
+
 /** What a node publishes for later steps. */
 export function outputsOf(n: FlowNode): Out[] {
   const d = n.data;
   let out: Out[];
   switch (n.type) {
     case "start":
-      out = arr<{ name: string; type: string }>(d.inputs).map((f) => ({
-        name: f.name,
-        type: f.type === "number" ? "number" : f.type === "checkbox" ? "boolean" : f.type === "json" ? "any" : "string",
-      }));
+      out = arr<{ name: string; type: string }>(d.inputs).map((f) => ({ name: f.name, type: fieldType(f.type) }));
+      break;
+    case "human":
+      out = [
+        ...arr<{ name: string; type: string }>(d.fields).map((f) => ({ name: f.name, type: fieldType(f.type) })),
+        { name: "responded_by", type: "string" },
+        { name: "responded_at", type: "string" },
+        { name: "timed_out", type: "boolean" },
+      ];
       break;
     case "end":
       out = arr<Named>(d.outputs).map((o) => ({ name: o.name, type: "any" }));
@@ -156,6 +178,9 @@ export function handlesOf(n: FlowNode): Handle[] {
       break;
     case "classifier":
       h = arr<{ id: string; name: string }>(n.data.classes).map((c) => ({ id: c.id, label: c.name || c.id }));
+      break;
+    case "human":
+      h = n.data.on_timeout === "branch" ? [{ id: "" }, { id: "timeout" }] : [{ id: "" }];
       break;
     default:
       h = [{ id: "" }];
@@ -288,8 +313,12 @@ export function sortForCanvas(nodes: FlowNode[]): FlowNode[] {
   return [...nodes].sort((a, b) => (a.parent ? 1 : 0) - (b.parent ? 1 : 0));
 }
 
+/** Words the human step's summary needs; the card passes them in its language. */
+export type SummaryWords = { fields: (n: number) => string; hours: (n: number) => string };
+const plainWords: SummaryWords = { fields: (k) => `${k} fields`, hours: (h) => `${h} h` };
+
 /** A one-line description of what the node is set to do, for the card. */
-export function summaryOf(n: FlowNode): string {
+export function summaryOf(n: FlowNode, words: SummaryWords = plainWords): string {
   const d = n.data;
   const clip = (s: string, k = 64) => (s.length > k ? s.slice(0, k - 1) + "…" : s);
   switch (n.type) {
@@ -332,6 +361,10 @@ export function summaryOf(n: FlowNode): string {
       return clip(
         [str(d.items), ...arr<{ kind: string }>(d.ops).map((o) => o.kind)].filter(Boolean).join(" → "),
       );
+    case "human": {
+      const h = typeof d.timeout_hours === "number" && d.timeout_hours > 0 ? d.timeout_hours : 72;
+      return [words.fields(arr(d.fields).length), words.hours(h), clip(str(d.title), 40)].filter(Boolean).join(" · ");
+    }
   }
   return "";
 }

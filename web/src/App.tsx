@@ -9,11 +9,18 @@ import { useTheme } from "./theme";
 
 // The console loads apart, so a public app page or the widget stays light.
 const Orbits = lazy(() => import("./pages/Orbits").then((x) => ({ default: x.Orbits })));
+// The form a «Ждать человека» step sends people to: rare, so it loads only when opened.
+const WaitPage = lazy(() => import("./launch/WaitPage").then((x) => ({ default: x.WaitPage })));
 
 type State = { phase: "loading" } | { phase: "out"; allowSignup: boolean } | { phase: "in"; account: Account };
 
 function inviteToken(): string | null {
   const m = location.pathname.match(/^\/invite\/([A-Za-z0-9_-]+)$/);
+  return m ? m[1] : null;
+}
+
+function waitToken(): string | null {
+  const m = location.pathname.match(/^\/w\/([A-Za-z0-9_-]+)$/);
   return m ? m[1] : null;
 }
 
@@ -23,6 +30,20 @@ function publicCode(): string | null {
 }
 
 export function App() {
+  const token = waitToken();
+  if (token) {
+    return (
+      <Suspense
+        fallback={
+          <div className="splash" aria-busy="true">
+            <Droplet size={72} />
+          </div>
+        }
+      >
+        <WaitPage token={token} />
+      </Suspense>
+    );
+  }
   const code = publicCode();
   if (code) {
     const embed = new URLSearchParams(location.search).get("embed") === "1";

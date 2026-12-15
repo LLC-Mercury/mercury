@@ -6,6 +6,7 @@ import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { Chat, type Extras } from "../pages/Chat";
 import { pageClient, type InputField, type PageClient, type PageInfo } from "./client";
+import { FormField as Field, inputValue } from "./FormFields";
 import { parseCSV, saveText, toCSV, toRecords } from "./csv";
 import { useLaunchText } from "./strings";
 
@@ -320,16 +321,6 @@ function Writer({ client, variables, site }: { client: PageClient; variables: st
 
 type StepMark = { id: string; title: string; status: string };
 
-function inputValue(f: InputField, raw: unknown): unknown {
-  if (f.type === "number") return raw === "" || raw === undefined ? undefined : Number(raw);
-  if (f.type === "checkbox") return raw === true || raw === "true" || raw === "1" || raw === "да" || raw === "yes";
-  if (f.type === "json") {
-    if (typeof raw !== "string" || !raw.trim()) return undefined;
-    return JSON.parse(raw);
-  }
-  return raw ?? "";
-}
-
 function show(v: unknown): string {
   if (typeof v === "string") return v;
   if (v === undefined || v === null) return "";
@@ -442,7 +433,7 @@ function FlowForm({ client, fields, site }: { client: PageClient; fields: InputF
                   <m.li key={s.id} data-status={s.status} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }}>
                     <span className="public-step-dot" aria-hidden="true" />
                     {s.title}
-                    <span className="muted"> {lt.status[s.status] ?? ""}</span>
+                    <span className="muted"> {lt.status[s.status] ?? (s.status === "waiting" ? lt.waitStepStatus : "")}</span>
                   </m.li>
                 ))}
               </ol>
@@ -462,6 +453,8 @@ function FlowForm({ client, fields, site }: { client: PageClient; fields: InputF
                       ))}
                     </dl>
                   )
+                ) : result.status === "waiting" ? (
+                  <p className="muted">{lt.waitingResult}</p>
                 ) : (
                   <p className="form-error">{result.status === "stopped" ? lt.stopped : lt.failed}</p>
                 )}
@@ -499,56 +492,6 @@ function FlowForm({ client, fields, site }: { client: PageClient; fields: InputF
         />
       )}
     </div>
-  );
-}
-
-function Field({ f, value, bad, onChange }: { f: InputField; value: unknown; bad: boolean; onChange: (v: unknown) => void }) {
-  const label = (
-    <span className="field-label">
-      {f.label || f.name}
-      {f.required && <span aria-hidden="true"> *</span>}
-    </span>
-  );
-  if (f.type === "checkbox") {
-    return (
-      <label className="check">
-        <input type="checkbox" checked={value === true} onChange={(e) => onChange(e.target.checked)} />
-        {f.label || f.name}
-      </label>
-    );
-  }
-  return (
-    <label className="field">
-      {label}
-      {f.type === "select" ? (
-        <select value={String(value ?? "")} required={f.required} onChange={(e) => onChange(e.target.value)}>
-          <option value="" />
-          {(f.options ?? []).map((o) => (
-            <option key={o} value={o}>
-              {o}
-            </option>
-          ))}
-        </select>
-      ) : f.type === "paragraph" || f.type === "json" ? (
-        <textarea
-          value={String(value ?? "")}
-          rows={f.type === "json" ? 5 : 4}
-          required={f.required}
-          maxLength={f.max_length || undefined}
-          aria-invalid={bad}
-          spellCheck={f.type !== "json"}
-          onChange={(e) => onChange(e.target.value)}
-        />
-      ) : (
-        <input
-          type={f.type === "number" ? "number" : "text"}
-          value={String(value ?? "")}
-          required={f.required}
-          maxLength={f.max_length || undefined}
-          onChange={(e) => onChange(e.target.value)}
-        />
-      )}
-    </label>
   );
 }
 

@@ -1638,3 +1638,223 @@
   flex-direction: column;
   gap: 10px;
 }
+
+/* ---------- «Ждать человека» ---------- */
+
+.flow-studio {
+  --wait: var(--k-logic);
+}
+
+.node-card[data-status="waiting"] {
+  border-color: var(--wait);
+  border-style: dashed;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--wait) 24%, transparent);
+}
+
+.node-run[data-status="waiting"] {
+  color: var(--wait);
+}
+
+.run-status[data-status="waiting"]::before {
+  background: var(--wait);
+  animation: wait-pulse 2.6s ease-in-out infinite;
+}
+
+.history-row .run-status[data-status="waiting"] {
+  white-space: normal;
+  line-height: 1.2;
+}
+
+.trace-status[data-status="waiting"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--wait);
+}
+
+.run-waits {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wait-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--wait) 45%, var(--line));
+  background: color-mix(in srgb, var(--wait) 6%, var(--bg));
+}
+
+.wait-card[data-state="sent"] {
+  border-color: color-mix(in srgb, var(--ok) 50%, var(--line));
+  background: var(--bg);
+}
+
+.wait-card[data-state="closed"] {
+  border-color: var(--line);
+  background: var(--bg);
+}
+
+.wait-card[data-state="sent"] .wait-dot,
+.wait-card[data-state="closed"] .wait-dot {
+  animation: none;
+  background: var(--qs-2);
+}
+
+.wait-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 0.875rem;
+}
+
+.wait-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wait-left {
+  flex: none;
+  font-size: 0.8125rem;
+}
+
+.wait-run {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+}
+
+.wait-link {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: center;
+}
+
+.wait-link input {
+  flex: 1 1 100%;
+}
+
+.run-panel .wait-link input {
+  height: 32px;
+  padding: 0 8px;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+}
+
+.wait-link .btn-text {
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+.wait-toggle {
+  align-self: flex-start;
+}
+
+.wait-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.wait-form .wait-message {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 0.875rem;
+}
+
+.wait-sent {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--ok);
+}
+
+.open-waits {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--wait) 40%, var(--line));
+}
+
+.open-waits summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.open-waits summary::-webkit-details-marker {
+  display: none;
+}
+
+.open-waits summary::after {
+  content: "›";
+  margin-left: auto;
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+
+.open-waits[open] summary::after {
+  transform: rotate(90deg);
+}
+
+.open-waits > :not(summary) {
+  margin-top: 8px;
+}
+
+.channel-state {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.channel-state li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.channel-state li::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--qs-2);
+  transform: translateY(-1px);
+}
+
+.channel-state li[data-on]::before {
+  background: var(--ok);
+}
+
+.human-timeout {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .run-status[data-status="waiting"]::before,
+  .open-waits summary::after {
+    animation: none;
+    transition: none;
+  }
+}
