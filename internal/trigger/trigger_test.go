@@ -551,3 +551,36 @@ func TestWaitingRunEndsLater(t *testing.T) {
 		t.Fatalf("finished run %+v", tr)
 	}
 }
+
+// A signed call whose run did not start (the server was busy) can be retried
+// as-is; once a run started, the same call is a replay again.
+func TestWebhookRetryAfterFailedStart(t *testing.T) {
+	fx := setup(t)
+	ctx := context.Background()
+	_, creds, err := fx.svc.Create(ctx, "o1", "ed", "f1", Input{Kind: KindWebhook})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"topic":"launch"}`)
+	ts := strconv.FormatInt(fx.clock.now().Unix(), 10)
+	sig := "sha256=" + hex.EncodeToString(Sign(creds.Secret, ts, body))
+
+	fx.flows.mu.Lock()
+	fx.flows.err = flow.ErrBusy
+	fx.flows.mu.Unlock()
+	if _, err := fx.svc.Fire(ctx, creds.Token, sig, ts, body); !errors.Is(err, flow.ErrBusy) {
+		t.Fatalf("busy: %v", err)
+	}
+	fx.flows.mu.Lock()
+	fx.flows.err = nil
+	fx.flows.mu.Unlock()
+	if runID, err := fx.svc.Fire(ctx, creds.Token, sig, ts, body); err != nil || runID == "" {
+		t.Fatalf("retry after busy: %q %v", runID, err)
+	}
+	if _, err := fx.svc.Fire(ctx, creds.Token, sig, ts, body); !errors.Is(err, ErrReplay) {
+		t.Fatalf("replay after the run started: %v", err)
+	}
+	if n := fx.flows.count(); n != 1 {
+		t.Fatalf("runs started: %d", n)
+	}
+}

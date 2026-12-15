@@ -661,3 +661,31 @@ func TestInterruptedOnStart(t *testing.T) {
 		t.Fatalf("status %q", st)
 	}
 }
+
+// NaN and infinities are not numbers: JSON cannot carry them, so a run
+// holding one could not be saved.
+func TestNumberInputNotFinite(t *testing.T) {
+	s, _, _ := setup(t)
+	g := &Graph{
+		Nodes: []Node{
+			node("start", "start", startNode{Inputs: []InputField{{Name: "n", Type: "number"}}}),
+			node("end", "end", endNode{Outputs: []NamedValue{{Name: "n", Value: "{{start.n}}"}}}),
+		},
+		Edges: []Edge{edge("start", "", "end")},
+	}
+	id := create(t, s, "flow", g)
+	for _, v := range []string{"NaN", "nan", "Inf", "-Inf", "+Infinity", "infinity"} {
+		_, err := s.Run(context.Background(), "o1", "vw", id, RunInput{Inputs: map[string]any{"n": v}}, nil, nil)
+		var ve *identity.ValidationError
+		if !errors.As(err, &ve) || ve.Reason != "not_a_number" {
+			t.Fatalf("%q: %v", v, err)
+		}
+	}
+	if _, ok := toNumber(json.Number("NaN")); ok {
+		t.Fatal("json.Number NaN")
+	}
+	res, err := s.Run(context.Background(), "o1", "vw", id, RunInput{Inputs: map[string]any{"n": "1,5"}}, nil, nil)
+	if err != nil || res.Outputs["n"] != 1.5 {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
