@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -42,6 +43,15 @@ func (p *openAI) Models(ctx context.Context) ([]Model, error) {
 			Name            string   `json:"name"`
 			AliasOf         string   `json:"alias_of"`
 			PricePerRequest *float64 `json:"price_per_request"`
+			// apils.in: USD per million tokens.
+			Currency   string   `json:"currency"`
+			InputPerM  *float64 `json:"input_price_per_million_tokens"`
+			OutputPerM *float64 `json:"output_price_per_million_tokens"`
+			// OpenRouter and its clones: USD per token, as strings.
+			Pricing *struct {
+				Prompt     string `json:"prompt"`
+				Completion string `json:"completion"`
+			} `json:"pricing"`
 		} `json:"data"`
 	}
 	if err := getJSON(ctx, p.client, p.base+"/models", p.headers(), &out); err != nil {
@@ -59,7 +69,18 @@ func (p *openAI) Models(ctx context.Context) ([]Model, error) {
 		case (p.kind == AnyModel || p.kind == Apilsin) && !isChatID(m.ID):
 			continue
 		}
-		models = append(models, Model{ID: m.ID, Name: m.Name})
+		model := Model{ID: m.ID, Name: m.Name}
+		switch {
+		case m.InputPerM != nil && m.OutputPerM != nil && (m.Currency == "" || strings.EqualFold(m.Currency, "USD")):
+			model.Price = &Price{Input: *m.InputPerM, Output: *m.OutputPerM}
+		case m.Pricing != nil:
+			in, err1 := strconv.ParseFloat(m.Pricing.Prompt, 64)
+			out, err2 := strconv.ParseFloat(m.Pricing.Completion, 64)
+			if err1 == nil && err2 == nil && in >= 0 && out >= 0 {
+				model.Price = &Price{Input: in * 1e6, Output: out * 1e6}
+			}
+		}
+		models = append(models, model)
 	}
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
 	return models, nil

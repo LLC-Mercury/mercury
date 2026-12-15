@@ -124,6 +124,7 @@ func (s *Service) AddCredential(ctx context.Context, orbitID, actor string, in C
 		return nil, nil, err
 	}
 	s.models.Store(c.ID, cachedModels{at: s.now(), models: models})
+	s.rememberPrices(ctx, c.ID, models)
 	return c, models, nil
 }
 
@@ -169,6 +170,7 @@ func (s *Service) Models(ctx context.Context, orbitID, actor, credID string, fre
 		return nil, classify(err)
 	}
 	s.models.Store(credID, cachedModels{at: s.now(), models: models})
+	s.rememberPrices(ctx, credID, models)
 	return models, nil
 }
 

@@ -4,6 +4,7 @@ import { api, streamOrbit, type Account, type Assistant, type Invite, type Membe
 import { AssistantStudio } from "./AssistantStudio";
 import { Assistants } from "./Assistants";
 import { Providers } from "./Providers";
+import { Spend } from "./Spend";
 import { Members } from "./Members";
 import { OrbitGlyph } from "../components/OrbitGlyph";
 import { errorText } from "../errors";
@@ -163,7 +164,7 @@ function CreateOrbit({ onCreated, onCancel }: { onCreated: (o: Orbit) => void; o
   );
 }
 
-type Tab = "assistants" | "providers" | "members";
+type Tab = "assistants" | "providers" | "spend" | "members";
 
 function OrbitDetail(props: {
   orbit: Orbit;
@@ -214,6 +215,7 @@ function OrbitDetail(props: {
   const tabs: [Tab, string, number][] = [
     ["assistants", t.tabAssistants, assistants.length],
     ["providers", t.tabProviders, providers.length],
+    ["spend", t.tabSpend, 0],
     ["members", t.tabMembers, members.length],
   ];
 
@@ -254,6 +256,7 @@ function OrbitDetail(props: {
           />
         )}
         {tab === "providers" && <Providers orbit={orbit} providers={providers} onChanged={loadProviders} />}
+        {tab === "spend" && <Spend orbit={orbit} />}
         {tab === "members" && (
           <Members orbit={orbit} account={account} members={members} invites={invites} onChanged={loadMembers} onLeft={onLeft} />
         )}

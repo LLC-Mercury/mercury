@@ -1,5 +1,11 @@
 import { m } from "motion/react";
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import { type ChatBackend, type ChatMessage, type Conversation } from "../api";
 import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
@@ -18,7 +24,16 @@ type Props = {
 };
 
 /** A chat window: streams answers, keeps conversations, can stop mid-answer. */
-export function Chat({ backend, scope, title, greeting, variables, ready, details, beforeSend }: Props) {
+export function Chat({
+  backend,
+  scope,
+  title,
+  greeting,
+  variables,
+  ready,
+  details,
+  beforeSend,
+}: Props) {
   const { t, lang } = useI18n();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [convId, setConvId] = useState<string | null>(null);
@@ -29,9 +44,15 @@ export function Chat({ backend, scope, title, greeting, variables, ready, detail
   const [ctrl, setCtrl] = useState<AbortController | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  const when = new Intl.DateTimeFormat(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const when = new Intl.DateTimeFormat(lang, {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 
-  const loadConversations = () => backend.conversations().then(setConversations, () => undefined);
+  const loadConversations = () =>
+    backend.conversations().then(setConversations, () => undefined);
   useEffect(() => {
     loadConversations();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -45,7 +66,10 @@ export function Chat({ backend, scope, title, greeting, variables, ready, detail
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
-  const patchLast = (fn: (msg: ChatMessage) => ChatMessage) => setMessages((list) => list.map((x, i) => (i === list.length - 1 ? fn(x) : x)));
+  const patchLast = (fn: (msg: ChatMessage) => ChatMessage) =>
+    setMessages((list) =>
+      list.map((x, i) => (i === list.length - 1 ? fn(x) : x)),
+    );
 
   async function openConversation(id: string) {
     ctrl?.abort();
@@ -91,7 +115,11 @@ export function Chat({ backend, scope, title, greeting, variables, ready, detail
     ]);
     try {
       await backend.send(
-        { conversation_id: convId ?? undefined, query, inputs: isNew ? inputs : undefined },
+        {
+          conversation_id: convId ?? undefined,
+          query,
+          inputs: isNew ? inputs : undefined,
+        },
         {
           start: (conv, msgId) => {
             setConvId(conv);
@@ -99,8 +127,20 @@ export function Chat({ backend, scope, title, greeting, variables, ready, detail
           },
           delta: (d) => patchLast((x) => ({ ...x, answer: x.answer + d })),
           end: (r) =>
-            patchLast((x) => ({ ...x, status: r.status, tokens_in: r.usage.input_tokens, tokens_out: r.usage.output_tokens, latency_ms: r.latency_ms })),
-          error: (code, message) => patchLast((x) => ({ ...x, status: "error", error: codeText(t, code, message) })),
+            patchLast((x) => ({
+              ...x,
+              status: r.status,
+              tokens_in: r.usage.input_tokens,
+              tokens_out: r.usage.output_tokens,
+              latency_ms: r.latency_ms,
+              cost: r.cost,
+            })),
+          error: (code, message) =>
+            patchLast((x) => ({
+              ...x,
+              status: "error",
+              error: codeText(t, code, message),
+            })),
         },
         c.signal,
       );
@@ -133,7 +173,11 @@ export function Chat({ backend, scope, title, greeting, variables, ready, detail
       <div className="chat-head">
         <h2>{title}</h2>
         {conversations.length > 0 && (
-          <select aria-label={t.history} value={convId ?? ""} onChange={(e) => openConversation(e.target.value)}>
+          <select
+            aria-label={t.history}
+            value={convId ?? ""}
+            onChange={(e) => openConversation(e.target.value)}
+          >
             <option value="">{t.newChat}</option>
             {conversations.map((c) => (
               <option key={c.id} value={c.id}>
@@ -143,7 +187,10 @@ export function Chat({ backend, scope, title, greeting, variables, ready, detail
           </select>
         )}
         {convId && (
-          <button className="btn btn-quiet" onClick={() => openConversation("")}>
+          <button
+            className="btn btn-quiet"
+            onClick={() => openConversation("")}
+          >
             {t.newChat}
           </button>
         )}
@@ -162,8 +209,12 @@ export function Chat({ backend, scope, title, greeting, variables, ready, detail
           <p className="chat-empty">{t.configureFirst}</p>
         ) : (
           <>
-            {greeting && !convId && <p className="chat-answer chat-greeting">{greeting}</p>}
-            {messages.length === 0 && !greeting && <p className="chat-empty">{t.chatEmpty}</p>}
+            {greeting && !convId && (
+              <p className="chat-answer chat-greeting">{greeting}</p>
+            )}
+            {messages.length === 0 && !greeting && (
+              <p className="chat-empty">{t.chatEmpty}</p>
+            )}
           </>
         )}
         {messages.map((msg) => (
@@ -176,16 +227,26 @@ export function Chat({ backend, scope, title, greeting, variables, ready, detail
                   className="chat-bead"
                   aria-label={msg.answer ? undefined : t.thinking}
                   animate={{ scale: [1, 1.25, 1], opacity: [0.7, 1, 0.7] }}
-                  transition={{ duration: 1.1, repeat: Infinity, ease: "easeInOut" }}
+                  transition={{
+                    duration: 1.1,
+                    repeat: Infinity,
+                    ease: "easeInOut",
+                  }}
                 />
               )}
             </div>
-            {msg.status === "error" && <p className="form-error">{msg.error}</p>}
-            {msg.status === "stopped" && !details && <p className="chat-meta">{t.stopped}</p>}
+            {msg.status === "error" && (
+              <p className="form-error">{msg.error}</p>
+            )}
+            {msg.status === "stopped" && !details && (
+              <p className="chat-meta">{t.stopped}</p>
+            )}
             {details && (msg.status === "done" || msg.status === "stopped") && (
               <p className="chat-meta">
                 {msg.status === "stopped" && `${t.stopped}. `}
-                {msg.tokens_in + msg.tokens_out > 0 && `${t.tokens(msg.tokens_in, msg.tokens_out)}, `}
+                {msg.tokens_in + msg.tokens_out > 0 &&
+                  `${t.tokens(msg.tokens_in, msg.tokens_out)}, `}
+                {msg.cost != null && `${t.money(msg.cost)}, `}
                 {msg.latency_ms > 0 && t.seconds(msg.latency_ms)}
               </p>
             )}
@@ -204,7 +265,11 @@ export function Chat({ backend, scope, title, greeting, variables, ready, detail
           {variables.map((v) => (
             <label key={v} className="field">
               <span className="field-label">{v}</span>
-              <input value={inputs[v] ?? ""} maxLength={2000} onChange={(e) => setInputs({ ...inputs, [v]: e.target.value })} />
+              <input
+                value={inputs[v] ?? ""}
+                maxLength={2000}
+                onChange={(e) => setInputs({ ...inputs, [v]: e.target.value })}
+              />
             </label>
           ))}
         </div>
@@ -222,11 +287,19 @@ export function Chat({ backend, scope, title, greeting, variables, ready, detail
           onKeyDown={onKey}
         />
         {ctrl ? (
-          <button type="button" className="btn btn-quiet" onClick={() => ctrl.abort()}>
+          <button
+            type="button"
+            className="btn btn-quiet"
+            onClick={() => ctrl.abort()}
+          >
             {t.stop}
           </button>
         ) : (
-          <button type="submit" className="btn btn-primary" disabled={!ready || !text.trim()}>
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={!ready || !text.trim()}
+          >
             {t.send}
           </button>
         )}

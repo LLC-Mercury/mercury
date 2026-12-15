@@ -55,6 +55,7 @@ export type ChatMessage = {
   tokens_in: number;
   tokens_out: number;
   latency_ms: number;
+  cost?: number | null;
   created_at: string;
 };
 export type ChatEnd = {
@@ -62,7 +63,24 @@ export type ChatEnd = {
   message_id: string;
   status: "done" | "stopped" | "error";
   usage: { input_tokens: number; output_tokens: number };
+  cost: number | null;
   latency_ms: number;
+};
+export type UsageLine = { messages: number; unpriced: number; tokens_in: number; tokens_out: number; cost: number };
+export type Usage = {
+  month: string;
+  limit: number | null;
+  currency: "USD";
+  total: UsageLine;
+  by_assistant: { assistant_id: string; name: string; total: UsageLine; by_source: Record<string, UsageLine> }[];
+};
+export type ModelPrice = {
+  credential_id: string;
+  provider: string;
+  model: string;
+  input: number | null;
+  output: number | null;
+  source: "" | "provider" | "manual";
 };
 
 type Session = { access_token: string; access_expires_at: string; account: Account };
@@ -214,6 +232,12 @@ export const api = {
     call<{ data: APIKey[] }>("GET", `/api/v1/orbits/${orbitId}/assistants/${id}/api-keys`).then((r) => r.data),
   createAPIKey: (orbitId: string, id: string, name: string) =>
     call<{ key: APIKey; secret: string }>("POST", `/api/v1/orbits/${orbitId}/assistants/${id}/api-keys`, { name }),
+  usage: (orbitId: string, month?: string) =>
+    call<Usage>("GET", `/api/v1/orbits/${orbitId}/usage${month ? `?month=${month}` : ""}`),
+  setBudget: (orbitId: string, limit: number) => call<void>("PUT", `/api/v1/orbits/${orbitId}/budget`, { limit }),
+  prices: (orbitId: string) => call<{ data: ModelPrice[] }>("GET", `/api/v1/orbits/${orbitId}/prices`).then((r) => r.data),
+  setPrice: (orbitId: string, b: { credential_id: string; model: string; input: number | null; output: number | null }) =>
+    call<void>("PUT", `/api/v1/orbits/${orbitId}/prices`, b),
   deleteAPIKey: (orbitId: string, id: string, keyId: string) =>
     call<void>("DELETE", `/api/v1/orbits/${orbitId}/assistants/${id}/api-keys/${keyId}`),
 };

@@ -1564,6 +1564,197 @@ input[type="range"] {
   font-size: 1.5rem;
 }
 
+/* ---------- Spend ---------- */
+
+.spend {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  max-width: 720px;
+}
+
+.spend-month {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.spend-month h3 {
+  min-width: 14ch;
+  text-align: center;
+  font-weight: 500;
+  text-transform: capitalize;
+}
+
+.spend-month .btn-icon {
+  width: 32px;
+  height: 32px;
+  font-size: 1.25rem;
+  color: var(--ink);
+}
+
+.spend-month .btn-icon:disabled {
+  color: var(--line);
+  cursor: default;
+}
+
+.spend-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.spend-amount {
+  font-family: var(--font-display);
+  font-size: clamp(2rem, 5vw, 2.75rem);
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.spend-sub {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+/* The meter is an orbit seen edge-on: a thin track, the planet at the spend. */
+.meter {
+  position: relative;
+  height: 6px;
+  margin: 10px 0 4px;
+  border-radius: 3px;
+  background: var(--line);
+}
+
+.meter-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--qs-2), var(--accent));
+}
+
+.meter-fill::after {
+  content: "";
+  position: absolute;
+  right: -7px;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  translate: 0 -50%;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--qs-sun);
+}
+
+.meter-fill.is-full,
+.meter-fill.is-full::after {
+  background: #c24d3a;
+}
+
+.meter-fill.is-full::after {
+  box-shadow: 0 0 0 4px rgba(194, 77, 58, 0.3);
+}
+
+.spend-alert {
+  border-style: solid;
+  border-color: #c24d3a;
+  color: var(--ink);
+}
+
+.spend-block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.spend-block h3 {
+  font-family: var(--font-display);
+  font-size: 1.0625rem;
+  font-weight: 500;
+}
+
+.spend-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+
+.spend-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.spend-list .muted {
+  grid-row: 2;
+  font-size: 0.8125rem;
+}
+
+.spend-cost {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.price-table {
+  border-top: 1px solid var(--line);
+}
+
+.price-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px 96px 104px;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.price-headrow {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.price-model {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.price-model .muted {
+  font-size: 0.8125rem;
+}
+
+.price-row input {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.price-actions {
+  text-align: right;
+}
+
+@media (max-width: 640px) {
+  .price-row {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .price-model,
+  .price-actions {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
+
+  .price-headrow {
+    display: none;
+  }
+}
+
 @media (max-width: 960px) {
   .studio {
     height: auto;

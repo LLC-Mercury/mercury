@@ -91,6 +91,14 @@ type Usage struct {
 type Model struct {
 	ID   string `json:"id"`
 	Name string `json:"name,omitempty"`
+	// Price is set when the provider publishes its prices in the model list.
+	Price *Price `json:"price,omitempty"`
+}
+
+// Price is a model's price in US dollars per million tokens.
+type Price struct {
+	Input  float64 `json:"input"`
+	Output float64 `json:"output"`
 }
 
 // Provider is one configured provider account.

@@ -28,6 +28,7 @@ func (s *Server) registerStudio(api *http.ServeMux) {
 	api.HandleFunc("DELETE /api/v1/orbits/{orbitID}/assistants/{assistantID}/conversations/{convID}", s.authed(s.deleteConversation))
 	api.HandleFunc("POST /api/v1/orbits/{orbitID}/assistants/{assistantID}/chat", s.authed(s.chat))
 	s.registerPublish(api)
+	s.registerSpend(api)
 }
 
 // studioError adds the studio's own errors on top of the identity mapping.
@@ -45,6 +46,8 @@ func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) 
 		writeError(w, status, pf.Code, pf.Detail)
 	case errors.Is(err, studio.ErrNotConfigured):
 		writeError(w, http.StatusConflict, "assistant_not_configured", "choose a provider and a model for this assistant first")
+	case errors.Is(err, studio.ErrSpendLimit):
+		writeError(w, http.StatusPaymentRequired, "spend_limit_reached", "the orbit has reached its monthly spend limit")
 	case errors.Is(err, studio.ErrNotPublished):
 		writeError(w, http.StatusConflict, "assistant_not_published", "publish the assistant first")
 	case errors.Is(err, studio.ErrBadAPIKey):

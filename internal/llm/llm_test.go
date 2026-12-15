@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -216,5 +217,34 @@ func TestAggregatorDefaults(t *testing.T) {
 		if err != nil || p.(*openAI).base != base {
 			t.Fatalf("%s: %v", kind, err)
 		}
+	}
+}
+
+func TestModelPricesFromList(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[
+			{"id":"a","currency":"USD","input_price_per_million_tokens":0.5,"output_price_per_million_tokens":2},
+			{"id":"b","pricing":{"prompt":"0.000003","completion":"0.000015"}},
+			{"id":"c","currency":"RUB","input_price_per_million_tokens":50,"output_price_per_million_tokens":200},
+			{"id":"d"}]}`)
+	}))
+	defer srv.Close()
+	p, _ := New(Config{Kind: OpenAICompatible, BaseURL: srv.URL}, srv.Client())
+	models, err := p.Models(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]*Price{}
+	for _, m := range models {
+		got[m.ID] = m.Price
+	}
+	if got["a"] == nil || got["a"].Input != 0.5 || got["a"].Output != 2 {
+		t.Fatalf("a: %+v", got["a"])
+	}
+	if got["b"] == nil || math.Abs(got["b"].Input-3) > 1e-9 || math.Abs(got["b"].Output-15) > 1e-9 {
+		t.Fatalf("b: %+v", got["b"])
+	}
+	if got["c"] != nil || got["d"] != nil {
+		t.Fatal("prices in other currencies or missing prices must be left out")
 	}
 }

@@ -2,6 +2,7 @@ package studio
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -23,15 +24,17 @@ type Conversation struct {
 
 // Message is a question with its answer.
 type Message struct {
-	ID        string    `json:"id"`
-	Query     string    `json:"query"`
-	Answer    string    `json:"answer"`
-	Status    string    `json:"status"`
-	Error     string    `json:"error,omitempty"`
-	Model     string    `json:"model"`
-	TokensIn  int       `json:"tokens_in"`
-	TokensOut int       `json:"tokens_out"`
-	LatencyMS int64     `json:"latency_ms"`
+	ID        string `json:"id"`
+	Query     string `json:"query"`
+	Answer    string `json:"answer"`
+	Status    string `json:"status"`
+	Error     string `json:"error,omitempty"`
+	Model     string `json:"model"`
+	TokensIn  int    `json:"tokens_in"`
+	TokensOut int    `json:"tokens_out"`
+	LatencyMS int64  `json:"latency_ms"`
+	// Cost in US dollars; nil when the model had no price.
+	Cost      *float64  `json:"cost"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -49,6 +52,7 @@ type ChatResult struct {
 	Status         string    `json:"status"`
 	Answer         string    `json:"answer,omitempty"`
 	Usage          llm.Usage `json:"usage"`
+	Cost           *float64  `json:"cost"`
 	LatencyMS      int64     `json:"latency_ms"`
 }
 
@@ -141,7 +145,7 @@ func (s *Service) messages(ctx context.Context, assistantID string, o owner, con
 	if _, err := s.conversation(ctx, assistantID, o, convID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, created_at
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, created_at
 		FROM messages WHERE conversation_id = ? ORDER BY created_at LIMIT 1000`, convID)
 	if err != nil {
 		return nil, err
@@ -151,8 +155,13 @@ func (s *Service) messages(ctx context.Context, assistantID string, o owner, con
 	for rows.Next() {
 		var m Message
 		var created int64
-		if err := rows.Scan(&m.ID, &m.Query, &m.Answer, &m.Status, &m.Error, &m.Model, &m.TokensIn, &m.TokensOut, &m.LatencyMS, &created); err != nil {
+		var cost sql.NullInt64
+		if err := rows.Scan(&m.ID, &m.Query, &m.Answer, &m.Status, &m.Error, &m.Model, &m.TokensIn, &m.TokensOut, &m.LatencyMS, &cost, &created); err != nil {
 			return nil, err
+		}
+		if cost.Valid {
+			c := dollars(cost.Int64)
+			m.Cost = &c
 		}
 		m.CreatedAt = time.UnixMilli(created)
 		out = append(out, m)
@@ -273,6 +282,9 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 			return nil, err
 		}
 	}
+	if err := s.checkBudget(ctx, rt.orbitID); err != nil {
+		return nil, err
+	}
 	p, err := s.provider(ctx, rt.orbitID, rt.config.CredentialID)
 	if err != nil {
 		if errors.Is(err, identity.ErrNotFound) {
@@ -332,13 +344,25 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	// Record the turn even when the client went away mid-answer.
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	now := s.now().UnixMilli()
-	_, err = s.db.W.ExecContext(saveCtx, `INSERT INTO messages(id, conversation_id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, res.MessageID, conv.ID, query, res.Answer, res.Status, errText,
-		rt.config.Model, usage.InputTokens, usage.OutputTokens, res.LatencyMS, now)
-	if err == nil {
-		_, err = s.db.W.ExecContext(saveCtx, `UPDATE conversations SET updated_at = ? WHERE id = ?`, now, conv.ID)
+	cost, priced := s.costOf(saveCtx, rt.config.CredentialID, rt.config.Model, usage)
+	var costCol any
+	if priced {
+		costCol = cost
+		c := dollars(cost)
+		res.Cost = &c
 	}
+	at := s.now()
+	err = s.db.Tx(saveCtx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(saveCtx, `INSERT INTO messages(id, conversation_id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, res.MessageID, conv.ID, query, res.Answer, res.Status, errText,
+			rt.config.Model, usage.InputTokens, usage.OutputTokens, res.LatencyMS, costCol, at.UnixMilli()); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(saveCtx, `UPDATE conversations SET updated_at = ? WHERE id = ?`, at.UnixMilli(), conv.ID); err != nil {
+			return err
+		}
+		return recordUsage(saveCtx, tx, rt.orbitID, month(at), rt.assistantID, o.source, usage, cost, priced)
+	})
 	if err != nil {
 		return res, err
 	}
