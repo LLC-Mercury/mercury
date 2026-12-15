@@ -29,6 +29,7 @@ const ru = {
   runError: {
     step_limit: "Прогон израсходовал все 5000 шагов. Уменьшите список в цикле или число шагов внутри него.",
     timeout: "Прогон шёл дольше 10 минут и был остановлен.",
+    wait_timeout: "Никто не ответил вовремя, и процесс остановлен. Чтобы он шёл дальше без ответа, выберите в шаге «Пойти по ветке «Время вышло»».",
     node_failed: "Шаг завершился с ошибкой:",
   } as Record<string, string>,
   apiButton: "API",
@@ -395,6 +396,7 @@ const en: FlowText = {
   runError: {
     step_limit: "The run used all 5000 steps. Shorten the loop's list or the steps inside it.",
     timeout: "The run took longer than 10 minutes and was stopped.",
+    wait_timeout: "Nobody answered in time, so the run was stopped. To continue without an answer, pick the timeout branch in the step.",
     node_failed: "A step failed:",
   } as Record<string, string>,
   apiButton: "API",

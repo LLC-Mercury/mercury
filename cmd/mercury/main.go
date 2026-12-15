@@ -119,9 +119,10 @@ func run(args []string) error {
 	launchSvc := launch.New(db, ids, log)
 	studioSvc.SetAnnotator(launchSvc)
 	registerMaintenance(queue, ids, launchSvc, log)
+	waitNotifier := newFlowNotifier() // the channels are set up below
 	flowSvc := flow.New(db, ids, &flowServices{studio: studioSvc, connectors: connectorSvc, box: box,
 		private: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
-		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log, PublicURL: cfg.PublicURL})
+		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log, PublicURL: cfg.PublicURL, Notifier: waitNotifier})
 	flowTools.flows = flowSvc
 	triggerSvc := trigger.New(db, keys, ids, flowSvc, queue, trigger.Options{Log: log})
 	queue.Register(trigger.JobKind, triggerSvc.HandleJob)
@@ -135,6 +136,7 @@ func run(args []string) error {
 		Client:      egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
 		TelegramURL: cfg.TelegramAPIURL, Log: log,
 	})
+	waitNotifier.svc = notifySvc
 	if cfg.SMTP.Host != "" {
 		log.Info("email notifications on", "smtp_host", cfg.SMTP.Host, "smtp_port", cfg.SMTP.Port, "smtp_tls", cfg.SMTP.TLS)
 	}

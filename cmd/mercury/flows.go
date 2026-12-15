@@ -7,11 +7,14 @@ import (
 	"strings"
 	"time"
 
+	"fmt"
 	"mercury/internal/connector"
 	"mercury/internal/flow"
 	"mercury/internal/identity"
+	"mercury/internal/notify"
 	"mercury/internal/sandbox"
 	"mercury/internal/studio"
+	"sync"
 )
 
 // flowServices gives flow nodes the rest of Mercury.
@@ -216,4 +219,56 @@ func modelError(err error) error {
 		return &coded{"agent_step_limit", err.Error(), err}
 	}
 	return err
+}
+
+// flowNotifier sends «Ждать человека» notifications through the orbit's
+// channels. A public flow may take the recipient from a visitor's input, so
+// sends are capped per orbit: the server must not become a mail relay.
+type flowNotifier struct {
+	svc   *notify.Service
+	mu    sync.Mutex
+	sent  map[string][]time.Time
+	limit int
+	now   func() time.Time
+}
+
+func newFlowNotifier() *flowNotifier {
+	return &flowNotifier{sent: map[string][]time.Time{}, limit: 100, now: time.Now}
+}
+
+// allow counts one send for the orbit within the last hour.
+func (n *flowNotifier) allow(orbitID string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	cut := n.now().Add(-time.Hour)
+	list := n.sent[orbitID]
+	for len(list) > 0 && list[0].Before(cut) {
+		list = list[1:]
+	}
+	if len(list) >= n.limit {
+		n.sent[orbitID] = list
+		return false
+	}
+	n.sent[orbitID] = append(list, n.now())
+	return true
+}
+
+func (n *flowNotifier) Notify(ctx context.Context, x flow.Notification) error {
+	if n.svc == nil {
+		return errors.New("notifications are not set up on this server")
+	}
+	if !n.allow(x.OrbitID) {
+		return fmt.Errorf("more than %d notifications in an hour in this orbit; the rest are not sent", n.limit)
+	}
+	text := strings.TrimSpace(x.Text)
+	footer := "Процесс «" + x.FlowName + "» ждёт ответа"
+	if !x.ExpiresAt.IsZero() {
+		footer += " до " + x.ExpiresAt.UTC().Format("02.01.2006 15:04") + " UTC"
+	}
+	if text != "" {
+		text += "\n\n"
+	}
+	res := n.svc.Send(ctx, notify.Message{OrbitID: x.OrbitID, Email: x.Email, TelegramChat: x.TelegramChat,
+		Subject: x.Title, Text: text + footer + ".", Link: x.Link, Button: "Ответить"})
+	return errors.Join(res.Email, res.Telegram)
 }
