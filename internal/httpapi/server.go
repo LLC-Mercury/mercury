@@ -1,0 +1,284 @@
+// Package httpapi is Mercury's HTTP layer: the JSON API under /api/v1, SSE,
+// health and metrics endpoints, and the embedded console SPA for everything else.
+package httpapi
+
+import (
+	"context"
+	"crypto/subtle"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"mercury/internal/events"
+	"mercury/internal/identity"
+	"mercury/internal/metrics"
+	"mercury/internal/store"
+)
+
+// Deps are the services the HTTP layer needs.
+type Deps struct {
+	Log          *slog.Logger
+	DB           *store.DB
+	Identity     *identity.Service
+	Bus          *events.Bus
+	Metrics      *metrics.Registry
+	SPA          http.Handler
+	Version      string
+	PublicURL    string
+	AllowSignup  bool
+	TrustProxy   bool
+	Secure       bool // Secure flag on cookies (public URL is https)
+	MetricsToken string
+}
+
+// Server holds handler state.
+type Server struct {
+	d          Deps
+	authLimit  *rateLimiter
+	publicHost string
+}
+
+// New builds the root handler.
+func New(d Deps) http.Handler {
+	s := &Server{d: d, authLimit: newRateLimiter(10, time.Minute, 5)}
+	if u, err := url.Parse(d.PublicURL); err == nil {
+		s.publicHost = u.Host
+	}
+
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/v1/meta", s.meta)
+	api.HandleFunc("POST /api/v1/auth/register", s.limited(s.register))
+	api.HandleFunc("POST /api/v1/auth/login", s.limited(s.login))
+	api.HandleFunc("POST /api/v1/auth/refresh", s.limited(s.refresh))
+	api.HandleFunc("POST /api/v1/auth/logout", s.logout)
+	api.HandleFunc("GET /api/v1/me", s.authed(s.me))
+	api.HandleFunc("GET /api/v1/orbits", s.authed(s.listOrbits))
+	api.HandleFunc("POST /api/v1/orbits", s.authed(s.createOrbit))
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}", s.authed(s.getOrbit))
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/members", s.authed(s.listMembers))
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/events", s.authed(s.orbitEvents))
+	api.HandleFunc("PATCH /api/v1/orbits/{orbitID}/members/{accountID}", s.authed(s.changeRole))
+	api.HandleFunc("DELETE /api/v1/orbits/{orbitID}/members/{accountID}", s.authed(s.removeMember))
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/invites", s.authed(s.listInvites))
+	api.HandleFunc("POST /api/v1/orbits/{orbitID}/invites", s.authed(s.createInvite))
+	api.HandleFunc("DELETE /api/v1/orbits/{orbitID}/invites/{inviteID}", s.authed(s.revokeInvite))
+	api.HandleFunc("GET /api/v1/invites/{token}", s.limited(s.previewInvite))
+	api.HandleFunc("POST /api/v1/invites/{token}/accept", s.limited(s.authed(s.acceptInvite)))
+	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
+	})
+
+	root := http.NewServeMux()
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+	root.HandleFunc("GET /readyz", s.ready)
+	root.HandleFunc("GET /metrics", s.metrics)
+	root.Handle("/api/", s.apiGuard(api))
+	root.Handle("/", d.SPA)
+
+	return s.recoverer(s.accessLog(securityHeaders(root)))
+}
+
+func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.d.DB.R.PingContext(ctx); err != nil {
+		http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Write([]byte("ready"))
+}
+
+func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
+	if tok := s.d.MetricsToken; tok != "" {
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(tok)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	s.d.Metrics.Write(w)
+}
+
+func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"name": "Mercury", "version": s.d.Version, "allow_signup": s.d.AllowSignup})
+}
+
+// apiGuard applies API-wide rules: no caching, small JSON bodies, and CSRF checks
+// for state-changing requests: a body must be JSON (HTML forms cannot send that
+// cross-site) and the Origin header, when present, must be ours. Authenticated
+// endpoints also need the Bearer header, which a foreign site cannot attach.
+func (s *Server) apiGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			ct := r.Header.Get("Content-Type")
+			if r.ContentLength != 0 && !strings.HasPrefix(ct, "application/json") {
+				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "use application/json")
+				return
+			}
+			if origin := r.Header.Get("Origin"); origin != "" && !s.sameOrigin(origin, r) {
+				writeError(w, http.StatusForbidden, "bad_origin", "cross-origin request rejected")
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) sameOrigin(origin string, r *http.Request) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return u.Host == r.Host || (s.publicHost != "" && u.Host == s.publicHost)
+}
+
+type ctxKey int
+
+const accountKey ctxKey = 1
+
+// authed requires a valid Bearer access token.
+func (s *Server) authed(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || token == "" {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "missing access token")
+			return
+		}
+		id, err := s.d.Identity.VerifyAccess(token)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired access token")
+			return
+		}
+		h(w, r.WithContext(context.WithValue(r.Context(), accountKey, id)))
+	}
+}
+
+func accountID(r *http.Request) string {
+	id, _ := r.Context().Value(accountKey).(string)
+	return id
+}
+
+// limited applies the per-IP rate limit for authentication endpoints.
+func (s *Server) limited(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.authLimit.allow(s.clientIP(r)) {
+			w.Header().Set("Retry-After", "60")
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, try again later")
+			return
+		}
+		h(w, r)
+	}
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	if s.d.TrustProxy {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			return strings.TrimSpace(parts[len(parts)-1])
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Permissions-Policy", "camera=(), geolocation=(), microphone=(self)")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// Flush keeps SSE streaming working through the wrapper.
+func (w *statusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (s *Server) accessLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w}
+		next.ServeHTTP(sw, r)
+		if sw.status == 0 {
+			sw.status = http.StatusOK
+		}
+		d := time.Since(start)
+		s.d.Metrics.ObserveHTTP(r.Method, sw.status, d)
+		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
+			return
+		}
+		level := slog.LevelDebug
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			level = slog.LevelInfo
+		}
+		if sw.status >= 500 {
+			level = slog.LevelError
+		}
+		s.d.Log.Log(r.Context(), level, "http", "method", r.Method, "path", redactPath(r.URL.Path), "status", sw.status, "ms", d.Milliseconds())
+	})
+}
+
+func (s *Server) recoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				if v == http.ErrAbortHandler {
+					panic(v)
+				}
+				s.d.Log.Error("panic in handler", "panic", v, "path", r.URL.Path)
+				writeError(w, http.StatusInternalServerError, "internal", "internal error")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// redactPath hides secrets carried in URLs (invite tokens) from the access log.
+func redactPath(p string) string {
+	for _, prefix := range []string{"/api/v1/invites/", "/invite/"} {
+		if rest, ok := strings.CutPrefix(p, prefix); ok && rest != "" {
+			suffix := ""
+			if i := strings.IndexByte(rest, '/'); i >= 0 {
+				suffix = rest[i:]
+			}
+			return prefix + "[redacted]" + suffix
+		}
+	}
+	return p
+}

@@ -1,0 +1,120 @@
+import { useEffect, useState } from "react";
+import { api, refresh, setSignedOutHandler, type Account } from "./api";
+import { Droplet } from "./components/Droplet";
+import { useI18n } from "./i18n";
+import { Auth } from "./pages/Auth";
+import { InvitePage } from "./pages/InvitePage";
+import { Orbits } from "./pages/Orbits";
+import { useTheme } from "./theme";
+
+type State = { phase: "loading" } | { phase: "out"; allowSignup: boolean } | { phase: "in"; account: Account };
+
+function inviteToken(): string | null {
+  const m = location.pathname.match(/^\/invite\/([A-Za-z0-9_-]+)$/);
+  return m ? m[1] : null;
+}
+
+export function App() {
+  const [state, setState] = useState<State>({ phase: "loading" });
+  const [invite, setInvite] = useState<string | null>(inviteToken);
+  const [focus, setFocus] = useState<string | undefined>();
+  const [allowSignup, setAllowSignup] = useState(true);
+
+  const leaveInvite = (orbitId?: string) => {
+    history.replaceState(null, "", "/");
+    setFocus(orbitId);
+    setInvite(null);
+  };
+
+  useEffect(() => {
+    let allowSignup = true;
+    setSignedOutHandler(() => setState({ phase: "out", allowSignup }));
+    Promise.all([api.meta().catch(() => null), refresh().catch(() => null)]).then(([meta, account]) => {
+      allowSignup = meta?.allow_signup ?? true;
+      setAllowSignup(allowSignup);
+      setState(account ? { phase: "in", account } : { phase: "out", allowSignup });
+    });
+  }, []);
+
+  if (state.phase === "loading") {
+    return (
+      <div className="splash" aria-busy="true">
+        <Droplet size={96} />
+      </div>
+    );
+  }
+  if (invite) {
+    const account = state.phase === "in" ? state.account : null;
+    return (
+      <>
+        <TopBar account={account ?? undefined} onSignOut={account ? () => api.logout().then(() => setState({ phase: "out", allowSignup })) : undefined} />
+        <InvitePage
+          token={invite}
+          account={account}
+          allowSignup={allowSignup}
+          onSignedIn={(acc) => setState({ phase: "in", account: acc })}
+          onJoined={(o) => leaveInvite(o.id)}
+          onDismiss={() => leaveInvite()}
+        />
+      </>
+    );
+  }
+  if (state.phase === "out") {
+    return (
+      <>
+        <TopBar />
+        <Auth allowSignup={state.allowSignup} onSignedIn={(account) => setState({ phase: "in", account })} />
+      </>
+    );
+  }
+  return (
+    <>
+      <TopBar
+        account={state.account}
+        onSignOut={async () => {
+          await api.logout();
+          setState({ phase: "out", allowSignup: true });
+        }}
+      />
+      <Orbits key={focus ?? "home"} account={state.account} focus={focus} />
+    </>
+  );
+}
+
+function TopBar({ account, onSignOut }: { account?: Account; onSignOut?: () => void }) {
+  const { t, lang, setLang } = useI18n();
+  const { choice, cycle } = useTheme();
+  const themeLabel = { system: t.themeSystem, light: t.themeLight, dark: t.themeDark }[choice];
+  return (
+    <header className="topbar">
+      {account ? <span className="topbar-brand">Mercury</span> : <span />}
+      <nav className="topbar-actions">
+        <button className="btn-icon" onClick={cycle} title={themeLabel} aria-label={themeLabel}>
+          <ThemeIcon choice={choice} />
+        </button>
+        <button className="btn-text" onClick={() => setLang(lang === "ru" ? "en" : "ru")}>
+          {t.language}
+        </button>
+        {account && (
+          <>
+            <span className="topbar-user">{account.name}</span>
+            <button className="btn-text" onClick={onSignOut}>
+              {t.signOut}
+            </button>
+          </>
+        )}
+      </nav>
+    </header>
+  );
+}
+
+function ThemeIcon({ choice }: { choice: string }) {
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+      <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" strokeWidth="1.6" />
+      {choice === "dark" && <path d="M10 3a7 7 0 0 0 0 14z" fill="currentColor" />}
+      {choice === "light" && <circle cx="10" cy="10" r="3" fill="currentColor" />}
+      {choice === "system" && <path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor" opacity="0.5" />}
+    </svg>
+  );
+}

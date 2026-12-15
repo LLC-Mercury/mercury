@@ -1,0 +1,29 @@
+# Build output
+/bin/
+/dist/
+*.exe
+
+# Frontend build embedded into the binary (keep the placeholder)
+/internal/web/dist/*
+!/internal/web/dist/.gitkeep
+
+# Dependencies
+node_modules/
+
+# Local runtime data (database, master key)
+/data/
+*.db
+*.db-wal
+*.db-shm
+master.key
+
+# Env files
+.env
+.env.*
+
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
