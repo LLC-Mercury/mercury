@@ -1433,3 +1433,192 @@
     animation: none;
   }
 }
+
+/* ---------- triggers ---------- */
+
+.flow-pop.flow-triggers {
+  width: min(480px, calc(100% - 28px));
+}
+
+.trigger-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trigger-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.trigger-item.is-off .trigger-name,
+.trigger-item.is-off .trigger-what {
+  color: var(--muted);
+}
+
+.trigger-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.trigger-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.trigger-kind {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.trigger-kind-webhook {
+  border-style: dashed;
+}
+
+.trigger-switch {
+  transform: scale(0.8);
+  transform-origin: right center;
+}
+
+.trigger-what,
+.trigger-meta {
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.trigger-what code,
+.trigger-mono {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.8125rem;
+}
+
+.trigger-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}
+
+.trigger-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--qs-2);
+  vertical-align: 0.1em;
+}
+
+.trigger-succeeded {
+  background: var(--ok);
+}
+
+.trigger-failed,
+.trigger-interrupted {
+  background: var(--danger);
+}
+
+.trigger-running {
+  background: var(--accent);
+}
+
+.trigger-error {
+  font-size: 0.8125rem;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.trigger-item .access-actions {
+  gap: 4px 14px;
+  font-size: 0.875rem;
+}
+
+.trigger-add {
+  align-self: flex-start;
+}
+
+.trigger-reveal {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.trigger-done {
+  align-self: flex-start;
+}
+
+.trigger-example {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.trigger-example pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.trigger-example .btn-text {
+  align-self: flex-end;
+  font-size: 0.8125rem;
+}
+
+.trigger-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.trigger-form .segmented {
+  align-self: stretch;
+}
+
+.trigger-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.trigger-form select {
+  padding: 0 10px;
+}
+
+.trigger-inputs legend {
+  padding: 0;
+  margin-bottom: 4px;
+}
+
+.trigger-inputs {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
