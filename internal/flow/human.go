@@ -203,12 +203,12 @@ type newWait struct {
 func (r *runState) waitFor(n *cnode, sc *scope) string {
 	h := n.spec.(*humanNode)
 	r.steps.Add(1)
-	w := &newWait{id: newID(), nodeID: n.ID, title: strings.TrimSpace(sc.render(h.Title)), message: sc.render(h.Message),
+	w := &newWait{id: newID(), nodeID: n.ID, title: oneLine(sc.render(h.Title)), message: sc.render(h.Message),
 		fields: h.Fields, submitLabel: strings.TrimSpace(h.SubmitLabel), onTimeout: h.onTimeout(), timeout: h.timeout(),
 		emails: notifyEmails(sc.render(h.Notify.Email)), telegram: strings.TrimSpace(sc.render(h.Notify.TelegramChat)),
 		createdAt: r.clock()}
 	if w.title == "" {
-		w.title = n.Title
+		w.title = oneLine(n.Title)
 	}
 	if w.fields == nil {
 		w.fields = []InputField{}
@@ -221,6 +221,10 @@ func (r *runState) waitFor(n *cnode, sc *scope) string {
 	r.send(Event{Type: "node", Node: ev})
 	return w.id
 }
+
+// oneLine collapses runs of spaces and line breaks: a wait's title is an
+// email subject and a list entry.
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // waitInputs are a human step's inputs in the trace: what the person saw.
 func waitInputs(title, message string, fields []InputField) map[string]any {

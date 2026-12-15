@@ -318,7 +318,10 @@ func buildEmail(from, to *mail.Address, m Message, now time.Time) ([]byte, error
 	header := func(k, v string) { h.WriteString(k + ": " + v + "\r\n") }
 	header("From", from.String())
 	header("To", to.String())
-	header("Subject", mime.QEncoding.Encode("utf-8", subject))
+	// Encode splits a long subject into encoded-words of at most 75
+	// characters, whole runes each, but keeps them on one line; a line break
+	// between them keeps the header under RFC 5322's 998 characters a line.
+	header("Subject", strings.ReplaceAll(mime.QEncoding.Encode("utf-8", subject), "?= =?", "?=\r\n =?"))
 	header("Date", now.Format(time.RFC1123Z))
 	header("Message-ID", "<"+hex.EncodeToString(id[:])+"@"+domain+">")
 	header("MIME-Version", "1.0")

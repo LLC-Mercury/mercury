@@ -810,3 +810,34 @@ func TestHumanAnswerWhileRunning(t *testing.T) {
 		t.Fatalf("%+v", last)
 	}
 }
+
+// A title rendered with line breaks becomes one line: notifications refuse a
+// subject of several lines, and the console shows the same title.
+func TestHumanTitleOneLine(t *testing.T) {
+	notes := &fakeNotifier{}
+	s, _, _ := setupWith(t, Options{Notifier: notes, PublicURL: "https://m.test/"})
+	ctx := context.Background()
+	g := reviewGraph("")
+	for i := range g.Nodes {
+		if g.Nodes[i].ID == "review" {
+			g.Nodes[i] = humanStep("review", humanNode{Title: "Review\r\n {{start.topic}}\t!", Fields: reviewFields(),
+				Notify: HumanNotify{Email: "boss@x.test"}})
+		}
+	}
+	id := create(t, s, "flow", g)
+	res, err := s.Run(ctx, "o1", "vw", id, RunInput{Inputs: map[string]any{"topic": "big\ncats"}}, nil, nil)
+	if err != nil || res.Status != "waiting" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if res.Waits[0].Title != "Review big cats !" {
+		t.Fatalf("title %q", res.Waits[0].Title)
+	}
+	s.bg.Wait()
+	if sent := notes.sent(); len(sent) != 1 || sent[0].Title != "Review big cats !" {
+		t.Fatalf("sent %+v", sent)
+	}
+	list, err := s.Waits(ctx, "o1", "vw", id, "")
+	if err != nil || len(list) != 1 || list[0].Title != "Review big cats !" {
+		t.Fatalf("console %+v %v", list, err)
+	}
+}
