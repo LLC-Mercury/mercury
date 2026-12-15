@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mercury-sdk"
+version = "0.1.0"
+description = "Client for the Mercury Service API: published assistants (mk- keys) and flows (mf- keys)."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Typing :: Typed",
+]
+
+[tool.setuptools]
+packages = ["mercury_sdk"]
+
+[tool.setuptools.package-data]
+mercury_sdk = ["py.typed"]
