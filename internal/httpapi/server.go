@@ -21,6 +21,7 @@ import (
 	"mercury/internal/metrics"
 	"mercury/internal/store"
 	"mercury/internal/studio"
+	"mercury/internal/trigger"
 )
 
 // Deps are the services the HTTP layer needs.
@@ -34,6 +35,8 @@ type Deps struct {
 	Connectors *connector.Service
 	// Flows run flows; nil turns the endpoints off.
 	Flows *flow.Service
+	// Triggers start flows on a schedule or by webhook; nil turns them off.
+	Triggers *trigger.Service
 	// Launch keeps app pages, feedback, ready answers and usage reports.
 	Launch *launch.Service
 	// MaxUpload is the largest document upload in bytes.
@@ -97,6 +100,9 @@ func New(d Deps) http.Handler {
 	s.registerLaunch(api)
 	if d.Flows != nil {
 		s.flowRoutes(api)
+	}
+	if d.Triggers != nil {
+		s.triggerRoutes(api)
 	}
 	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
@@ -317,9 +323,9 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 	})
 }
 
-// redactPath hides secrets carried in URLs (invite tokens) from the access log.
+// redactPath hides secrets carried in URLs (invite and webhook tokens) from the access log.
 func redactPath(p string) string {
-	for _, prefix := range []string{"/api/v1/invites/", "/invite/"} {
+	for _, prefix := range []string{"/api/v1/invites/", "/invite/", "/api/v1/hooks/"} {
 		if rest, ok := strings.CutPrefix(p, prefix); ok && rest != "" {
 			suffix := ""
 			if i := strings.IndexByte(rest, '/'); i >= 0 {
