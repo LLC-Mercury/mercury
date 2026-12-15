@@ -109,10 +109,17 @@ func Info(kind Kind) (ProviderInfo, bool) {
 	return ProviderInfo{}, false
 }
 
-// Message is one chat turn. Role is "user" or "assistant".
+// Message is one chat turn. Role is "user", "assistant" or "tool".
 type Message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	// ToolCalls are the tools an assistant turn asked for.
+	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
+	// A tool turn carries one result: the call it answers, the tool's name
+	// (Gemini matches results by name) and whether the tool failed.
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	ToolName   string `json:"tool_name,omitempty"`
+	IsError    bool   `json:"is_error,omitempty"`
 }
 
 // Params are generation settings; nil means "provider default".
@@ -128,6 +135,8 @@ type Request struct {
 	System   string
 	Messages []Message
 	Params   Params
+	// Tools the model may call; the reply then may carry ToolCalls instead of an answer.
+	Tools []Tool
 }
 
 // Usage is what the provider reports; it is the source of truth for billing.
@@ -156,6 +165,8 @@ type Provider interface {
 	Models(ctx context.Context) ([]Model, error)
 	// Stream generates a reply, calling onDelta for each text fragment as it arrives.
 	Stream(ctx context.Context, req Request, onDelta func(string) error) (Usage, error)
+	// Chat is Stream that also reports the tools the model asked for.
+	Chat(ctx context.Context, req Request, onDelta func(string) error) (Reply, error)
 }
 
 // Config is what a stored credential provides.

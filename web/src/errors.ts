@@ -1,7 +1,14 @@
 import { ApiError } from "./api";
 import type { Strings } from "./i18n";
 
-const withDetail = new Set(["provider_error", "provider_unreachable"]);
+const withDetail = new Set([
+  "provider_error",
+  "provider_unreachable",
+  "connector_bad_spec",
+  "connector_server_error",
+  "connector_unreachable",
+  "connector_no_server",
+]);
 
 /** Turns an API error into a sentence that tells the user what to do. */
 export function errorText(t: Strings, err: unknown): string {

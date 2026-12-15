@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"mercury/internal/config"
+	"mercury/internal/connector"
 	"mercury/internal/egress"
 	"mercury/internal/events"
 	"mercury/internal/httpapi"
@@ -101,6 +102,11 @@ func run(args []string) error {
 		},
 	})
 	studioSvc.SetRetriever(libraryRetriever(librarySvc))
+	connectorSvc := connector.New(db, keys, ids,
+		egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
+		connector.Options{Log: log, Public: egress.NewClient(egress.Options{RootCAs: roots})})
+	defer connectorSvc.Close()
+	studioSvc.SetToolbox(toolbox{connectorSvc})
 
 	reg.AddGauge("mercury_generations_active", "Model answers being generated.", func() float64 { return float64(studioSvc.Active.Load()) })
 	reg.AddGauge("mercury_sse_subscribers", "Open SSE subscriptions.", func() float64 { return float64(bus.Subscribers()) })
@@ -124,7 +130,7 @@ func run(args []string) error {
 	var srv *http.Server
 	if cfg.RunsHTTP() {
 		handler := httpapi.New(httpapi.Deps{
-			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(),
+			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(),
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken,
 		})
@@ -206,6 +212,47 @@ func newLogger(cfg *config.Config) *slog.Logger {
 		return slog.New(slog.NewTextHandler(os.Stdout, opts))
 	}
 	return slog.New(slog.NewJSONHandler(os.Stdout, opts))
+}
+
+// toolbox lets assistants use connector tools.
+type toolbox struct{ c *connector.Service }
+
+func (t toolbox) Known(ctx context.Context, orbitID, id string) (bool, error) {
+	if id == connector.Builtin {
+		return true, nil
+	}
+	_, err := t.c.Lookup(ctx, orbitID, id)
+	if errors.Is(err, identity.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (t toolbox) Bind(ctx context.Context, orbitID string, refs []studio.ToolRef) ([]studio.AgentTool, error) {
+	in := make([]connector.Ref, len(refs))
+	for i, r := range refs {
+		in[i] = connector.Ref{Connector: r.Connector, Tools: r.Tools}
+	}
+	bound, err := t.c.Bind(ctx, orbitID, in)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]studio.AgentTool, len(bound))
+	for i, b := range bound {
+		run := b.Run
+		out[i] = studio.AgentTool{Tool: b.Tool, Title: b.Title, Source: b.ConnectorName,
+			Run: func(ctx context.Context, args json.RawMessage) (string, bool, error) {
+				res, err := run(ctx, args)
+				if err != nil {
+					if ctx.Err() != nil {
+						return "", true, ctx.Err()
+					}
+					return connector.Describe(err), true, nil
+				}
+				return res.Text, res.IsError, nil
+			}}
+	}
+	return out, nil
 }
 
 // libraryRetriever lets assistants search libraries.

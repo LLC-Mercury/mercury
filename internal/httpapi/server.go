@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"mercury/internal/connector"
 	"mercury/internal/events"
 	"mercury/internal/identity"
 	"mercury/internal/library"
@@ -27,6 +28,8 @@ type Deps struct {
 	Identity *identity.Service
 	Studio   *studio.Service
 	Library  *library.Service
+	// Connectors give assistants tools; nil turns the endpoints off.
+	Connectors *connector.Service
 	// MaxUpload is the largest document upload in bytes.
 	MaxUpload    int64
 	Bus          *events.Bus
@@ -78,6 +81,7 @@ func New(d Deps) http.Handler {
 	api.HandleFunc("POST /api/v1/invites/{token}/accept", s.limited(s.authed(s.acceptInvite)))
 	s.registerStudio(api)
 	s.registerLibrary(api)
+	s.registerConnectors(api)
 	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
 	})

@@ -6,10 +6,11 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { type ChatBackend, type ChatMessage, type Conversation } from "../api";
+import { type ChatBackend, type ChatMessage, type Conversation, type Step } from "../api";
 import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { Sources } from "../components/Sources";
+import { Steps } from "../components/Steps";
 
 type Props = {
   backend: ChatBackend;
@@ -127,6 +128,7 @@ export function Chat({
             patchLast((x) => ({ ...x, id: msgId }));
           },
           delta: (d) => patchLast((x) => ({ ...x, answer: x.answer + d })),
+          step: (s) => patchLast((x) => addStep(x, s)),
           end: (r) =>
             patchLast((x) => ({
               ...x,
@@ -138,6 +140,7 @@ export function Chat({
               model: r.model ?? x.model,
               fallback: r.fallback,
               citations: r.citations,
+              steps: r.steps ?? x.steps,
             })),
           error: (code, message) =>
             patchLast((x) => ({
@@ -224,6 +227,7 @@ export function Chat({
         {messages.map((msg) => (
           <div key={msg.id} className="chat-turn">
             <p className="chat-query">{msg.query}</p>
+            <Steps steps={msg.steps} live={msg.status === "streaming"} />
             <div className={`chat-answer status-${msg.status}`}>
               {msg.answer}
               {msg.status === "streaming" && (
@@ -312,4 +316,17 @@ export function Chat({
       </form>
     </div>
   );
+}
+
+/**
+ * Folds an agent step into the message. A thought step means the text
+ * streamed so far was the agent thinking aloud, not the answer; a tool step
+ * arrives once as running and again, with the same id, when it finishes.
+ */
+function addStep(msg: ChatMessage, s: Step): ChatMessage {
+  const steps = msg.steps ?? [];
+  if (s.kind === "thought") return { ...msg, answer: "", steps: [...steps, s] };
+  const i = steps.findIndex((x) => x.id === s.id);
+  if (i < 0) return { ...msg, answer: msg.answer.trim() ? msg.answer : "", steps: [...steps, s] };
+  return { ...msg, steps: steps.map((x, k) => (k === i ? s : x)) };
 }

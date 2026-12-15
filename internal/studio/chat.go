@@ -36,7 +36,9 @@ type Message struct {
 	// Cost in US dollars; nil when the model had no price.
 	Cost      *float64   `json:"cost"`
 	Citations []Citation `json:"citations,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
+	// Steps are what an agent did before answering.
+	Steps     []Step    `json:"steps,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // ChatInput is one turn sent by a person.
@@ -44,6 +46,10 @@ type ChatInput struct {
 	ConversationID string
 	Query          string
 	Inputs         map[string]string
+	// OnStep receives an agent's steps as they happen: a thought (the text
+	// streamed since the last step was not the answer), or a tool call,
+	// first as running and again, with the same ID, when it finishes.
+	OnStep func(Step) error
 }
 
 // ChatResult describes the finished turn.
@@ -60,6 +66,7 @@ type ChatResult struct {
 	Fallback bool   `json:"fallback,omitempty"`
 	// Citations are the library passages the answer was given with.
 	Citations []Citation `json:"citations,omitempty"`
+	Steps     []Step     `json:"steps,omitempty"`
 }
 
 // owner says whose conversations these are: a console account, or an end user
@@ -151,7 +158,7 @@ func (s *Service) messages(ctx context.Context, assistantID string, o owner, con
 	if _, err := s.conversation(ctx, assistantID, o, convID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, citations_json, created_at
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, citations_json, steps_json, created_at
 		FROM messages WHERE conversation_id = ? ORDER BY created_at LIMIT 1000`, convID)
 	if err != nil {
 		return nil, err
@@ -162,11 +169,12 @@ func (s *Service) messages(ctx context.Context, assistantID string, o owner, con
 		var m Message
 		var created int64
 		var cost sql.NullInt64
-		var cites string
-		if err := rows.Scan(&m.ID, &m.Query, &m.Answer, &m.Status, &m.Error, &m.Model, &m.TokensIn, &m.TokensOut, &m.LatencyMS, &cost, &cites, &created); err != nil {
+		var cites, steps string
+		if err := rows.Scan(&m.ID, &m.Query, &m.Answer, &m.Status, &m.Error, &m.Model, &m.TokensIn, &m.TokensOut, &m.LatencyMS, &cost, &cites, &steps, &created); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(cites), &m.Citations)
+		_ = json.Unmarshal([]byte(steps), &m.Steps)
 		if cost.Valid {
 			c := dollars(cost.Int64)
 			m.Cost = &c
@@ -341,8 +349,15 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	s.Active.Add(1)
 	defer s.Active.Add(-1)
 	started := s.now()
-	extra, cites := s.knowledge(ctx, rt.orbitID, rt.config.Knowledge, query, hist)
-	res.Citations = cites
+	var kb *knowledgeTool
+	var extra string
+	var cites []Citation
+	if rt.config.Knowledge.AsTool && len(rt.config.Knowledge.Libraries) > 0 {
+		kb = &knowledgeTool{s: s, orbitID: rt.orbitID, k: rt.config.Knowledge}
+		extra = kb.note()
+	} else {
+		extra, cites = s.knowledge(ctx, rt.orbitID, rt.config.Knowledge, query, hist)
+	}
 	system := render(rt.config.Prompt, conv.Inputs) + extra
 	var answer strings.Builder
 	req := llm.Request{
@@ -350,25 +365,58 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 		Messages: append(hist, llm.Message{Role: "user", Content: query}),
 		Params:   rt.config.Params,
 	}
-	stream := func(p llm.Provider, model string) (llm.Usage, error) {
+	var tools []AgentTool
+	var toolErr error
+	if rt.config.agentic() {
+		tools, toolErr = s.agentTools(ctx, rt, kb)
+	}
+	var steps []Step
+	generate := func(p llm.Provider, credID, model string) (llm.Usage, error) {
 		req.Model = model
-		return p.Stream(ctx, req, func(delta string) error {
-			answer.WriteString(delta)
-			return onDelta(delta)
-		})
+		if len(tools) == 0 {
+			var usage llm.Usage
+			usage, err := p.Stream(ctx, req, func(delta string) error {
+				answer.WriteString(delta)
+				return onDelta(delta)
+			})
+			return fillUsage(usage, answer.String(), system, query, hist), err
+		}
+		var kind llm.Kind
+		if c, err := s.credential(ctx, rt.orbitID, credID); err == nil {
+			kind = c.Kind
+		}
+		run, err := s.agent(ctx, rt, p, kind, req, tools, func(d string) error {
+			return onDelta(d)
+		}, in.OnStep)
+		answer.Reset()
+		answer.WriteString(run.answer)
+		steps = append(steps, run.steps...)
+		return run.usage, err
 	}
 	credID, res.Model = rt.config.CredentialID, rt.config.Model
-	usage, genErr := stream(p, res.Model)
-	// The main model failed before saying anything: let the fallback answer.
-	if genErr != nil && answer.Len() == 0 && ctx.Err() == nil && rt.config.hasFallback() {
+	var usage llm.Usage
+	var genErr error
+	if toolErr != nil {
+		genErr = toolErr
+	} else {
+		usage, genErr = generate(p, credID, res.Model)
+	}
+	// The main model failed before saying or doing anything: let the fallback answer.
+	if genErr != nil && toolErr == nil && answer.Len() == 0 && len(steps) == 0 && ctx.Err() == nil && rt.config.hasFallback() {
 		if fp, err := s.provider(ctx, rt.orbitID, rt.config.FallbackCredentialID); err == nil {
 			credID, res.Model, res.Fallback = rt.config.FallbackCredentialID, rt.config.FallbackModel, true
-			usage, genErr = stream(fp, res.Model)
+			var more llm.Usage
+			more, genErr = generate(fp, credID, res.Model)
+			usage = addUsage(usage, more)
 		}
 	}
+	if kb != nil {
+		cites = kb.cites
+	}
+	res.Citations = cites
+	res.Steps = steps
 	res.LatencyMS = s.now().Sub(started).Milliseconds()
 	res.Answer = answer.String()
-	usage = fillUsage(usage, res.Answer, system, query, hist)
 	res.Usage = usage
 
 	res.Status, genErr = "done", classify(genErr)
@@ -393,14 +441,17 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 		res.Cost = &c
 	}
 	at := s.now()
-	citesJSON := []byte("[]")
+	citesJSON, stepsJSON := []byte("[]"), []byte("[]")
 	if len(cites) > 0 {
 		citesJSON, _ = json.Marshal(cites)
 	}
+	if len(steps) > 0 {
+		stepsJSON, _ = json.Marshal(steps)
+	}
 	err = s.db.Tx(saveCtx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(saveCtx, `INSERT INTO messages(id, conversation_id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, citations_json, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, res.MessageID, conv.ID, query, res.Answer, res.Status, errText,
-			res.Model, usage.InputTokens, usage.OutputTokens, res.LatencyMS, costCol, string(citesJSON), at.UnixMilli()); err != nil {
+		if _, err := tx.ExecContext(saveCtx, `INSERT INTO messages(id, conversation_id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, citations_json, steps_json, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, res.MessageID, conv.ID, query, res.Answer, res.Status, errText,
+			res.Model, usage.InputTokens, usage.OutputTokens, res.LatencyMS, costCol, string(citesJSON), string(stepsJSON), at.UnixMilli()); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(saveCtx, `UPDATE conversations SET updated_at = ? WHERE id = ?`, at.UnixMilli(), conv.ID); err != nil {

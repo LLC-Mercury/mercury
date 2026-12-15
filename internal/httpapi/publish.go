@@ -200,15 +200,17 @@ func (s *Server) appChat(w http.ResponseWriter, r *http.Request, v studio.Visito
 	if secret, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && r.PathValue("code") == "" && in.User != "" {
 		v = studio.APIVisitor(secret, in.User)
 	}
-	run := func(onStart func(string, string) error, onDelta func(string) error) (*studio.ChatResult, error) {
-		return s.d.Studio.AppChat(r.Context(), v, in.input(), onStart, onDelta)
+	run := func(onStart func(string, string) error, onDelta func(string) error, onStep func(studio.Step) error) (*studio.ChatResult, error) {
+		turn := in.input()
+		turn.OnStep = onStep
+		return s.d.Studio.AppChat(r.Context(), v, turn, onStart, onDelta)
 	}
 	if in.Stream == nil || *in.Stream {
 		s.streamChat(w, r, run)
 		return
 	}
 	// Blocking mode: one JSON answer once the model has finished.
-	res, err := run(func(string, string) error { return nil }, func(string) error { return nil })
+	res, err := run(func(string, string) error { return nil }, func(string) error { return nil }, nil)
 	if err != nil {
 		s.studioError(w, r, err)
 		return

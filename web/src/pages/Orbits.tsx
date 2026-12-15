@@ -6,6 +6,7 @@ import {
   type Account,
   type Assistant,
   type Invite,
+  type Connector,
   type Library,
   type Member,
   type Orbit,
@@ -13,6 +14,7 @@ import {
 } from "../api";
 import { AssistantStudio } from "./AssistantStudio";
 import { Assistants } from "./Assistants";
+import { Connectors } from "./Connectors";
 import { Libraries } from "./Libraries";
 import { LibraryPage } from "./LibraryPage";
 import { Providers } from "./Providers";
@@ -241,7 +243,7 @@ function CreateOrbit({
   );
 }
 
-type Tab = "assistants" | "libraries" | "providers" | "spend" | "members";
+type Tab = "assistants" | "libraries" | "tools" | "providers" | "spend" | "members";
 
 function OrbitDetail(props: {
   orbit: Orbit;
@@ -272,6 +274,7 @@ function OrbitDetail(props: {
   const [providersLoaded, setProvidersLoaded] = useState(false);
   const [assistants, setAssistants] = useState<Assistant[]>([]);
   const [libraries, setLibraries] = useState<Library[]>([]);
+  const [connectors, setConnectors] = useState<Connector[]>([]);
   const [live, setLive] = useState(false);
   const canSeeInvites = orbit.role === "owner" || orbit.role === "admin";
 
@@ -305,11 +308,18 @@ function OrbitDetail(props: {
       .then(setLibraries)
       .catch(() => setLibraries([]));
 
+  const loadConnectors = () =>
+    api
+      .connectors(orbit.id)
+      .then(setConnectors)
+      .catch(() => setConnectors([]));
+
   useEffect(() => {
     loadMembers();
     loadProviders();
     loadAssistants();
     loadLibraries();
+    loadConnectors();
     const stop = streamOrbit(
       orbit.id,
       (type, data) => {
@@ -324,6 +334,7 @@ function OrbitDetail(props: {
           loadMembers();
         if (type === "reset" || type.startsWith("provider.")) loadProviders();
         if (type === "reset" || type.startsWith("assistant.")) loadAssistants();
+        if (type === "reset" || type.startsWith("connector.")) loadConnectors();
         if (
           type === "reset" ||
           type.startsWith("library.") ||
@@ -344,6 +355,7 @@ function OrbitDetail(props: {
   const tabs: [Tab, string, number][] = [
     ["assistants", t.tabAssistants, assistants.length],
     ["libraries", t.tabLibraries, libraries.length],
+    ["tools", t.tabTools, connectors.filter((c) => c.kind !== "builtin").length],
     ["providers", t.tabProviders, providers.length],
     ["spend", t.tabSpend, 0],
     ["members", t.tabMembers, members.length],
@@ -416,6 +428,9 @@ function OrbitDetail(props: {
             onOpen={(id) => onOpenLibrary(id, providers)}
             onChanged={loadLibraries}
           />
+        )}
+        {tab === "tools" && (
+          <Connectors orbit={orbit} connectors={connectors} onChanged={loadConnectors} />
         )}
         {tab === "providers" && (
           <Providers

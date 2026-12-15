@@ -30,6 +30,8 @@ type Config struct {
 	FallbackModel        string `json:"fallback_model,omitempty"`
 	// Knowledge is the libraries the assistant answers from.
 	Knowledge Knowledge `json:"knowledge"`
+	// Agent is the tools the assistant may use.
+	Agent Agent `json:"agent"`
 }
 
 func (c Config) hasFallback() bool { return c.FallbackCredentialID != "" && c.FallbackModel != "" }
@@ -252,7 +254,10 @@ func (s *Service) validateConfig(ctx context.Context, orbitID string, c *Config)
 	if c.HistoryTokens < 0 || c.HistoryTokens > 200000 {
 		return validation("history_tokens", "invalid", "must be between 0 and 200000")
 	}
-	return s.validateKnowledge(ctx, orbitID, &c.Knowledge)
+	if err := s.validateKnowledge(ctx, orbitID, &c.Knowledge); err != nil {
+		return err
+	}
+	return s.validateAgent(ctx, orbitID, &c.Agent)
 }
 
 // DeleteAssistant removes an assistant with all its conversations.

@@ -15,6 +15,7 @@ import { Access } from "./Access";
 import { Chat } from "./Chat";
 import { Compare } from "./Compare";
 import { KnowledgePicker } from "./KnowledgePicker";
+import { ToolsPicker } from "./ToolsPicker";
 import { ModelPicker } from "./ModelPicker";
 
 type Draft = { name: string; config: AssistantConfig };
@@ -295,6 +296,12 @@ export function AssistantStudio(props: {
                   orbitId={orbit.id}
                   value={c.knowledge}
                   onChange={(knowledge) => setConfig({ knowledge })}
+                />
+
+                <ToolsPicker
+                  orbitId={orbit.id}
+                  value={c.agent}
+                  onChange={(agent) => setConfig({ agent })}
                 />
 
                 <label className="field">

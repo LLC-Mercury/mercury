@@ -69,6 +69,19 @@ export function KnowledgePicker(props: {
           </span>
         </label>
       )}
+      {value.libraries.length > 0 && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={Boolean(value.as_tool)}
+            onChange={(e) => onChange({ ...value, as_tool: e.target.checked })}
+          />
+          <span>
+            {t.tools.asTool}
+            <span className="field-hint check-hint">{t.tools.asToolHint}</span>
+          </span>
+        </label>
+      )}
     </fieldset>
   );
 }

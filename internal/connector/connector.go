@@ -1,0 +1,596 @@
+// Package connector gives agents tools: built-in ones (time, calculator,
+// reading a web page, HTTP requests), any API described by OpenAPI, MCP
+// servers and web search services. Every outbound call goes through the
+// egress client, so tools cannot reach the private network unless allowed.
+package connector
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"mercury/internal/egress"
+	"mercury/internal/identity"
+	"mercury/internal/secrets"
+	"mercury/internal/store"
+)
+
+// Kinds of stored connectors.
+const (
+	KindOpenAPI   = "openapi"
+	KindMCP       = "mcp"
+	KindWebSearch = "web_search"
+	// Builtin is the ID of the always-present set of built-in tools.
+	Builtin = "builtin"
+)
+
+// Roles tells the caller's role in an orbit.
+type Roles interface {
+	Role(ctx context.Context, orbitID, accountID string) (string, error)
+}
+
+var rank = map[string]int{identity.RoleViewer: 1, identity.RoleEditor: 2, identity.RoleAdmin: 3, identity.RoleOwner: 4}
+
+// Tool is one action a connector offers.
+type Tool struct {
+	Name        string          `json:"name"`
+	Title       string          `json:"title,omitempty"`
+	Description string          `json:"description"`
+	Schema      json.RawMessage `json:"schema"`
+	// ReadOnly is set for tools that only read: GET operations, MCP tools
+	// marked readOnlyHint, and most built-ins.
+	ReadOnly bool `json:"read_only,omitempty"`
+	// Off is set for tools people turned off; agents never see them.
+	Off bool `json:"off,omitempty"`
+
+	// How an OpenAPI operation is called.
+	Method string     `json:"method,omitempty"`
+	Server string     `json:"server,omitempty"` // when the operation names its own server
+	Path   string     `json:"path,omitempty"`
+	Params []apiParam `json:"params,omitempty"`
+	Body   string     `json:"body,omitempty"` // request body media type
+}
+
+// Config holds a connector's non-secret settings.
+type Config struct {
+	// URL is the MCP endpoint, or the API base URL that overrides the spec's servers.
+	URL string `json:"url,omitempty"`
+	// SpecURL is where the OpenAPI document was imported from.
+	SpecURL string `json:"spec_url,omitempty"`
+	// Auth is how the secret is sent: none, bearer, header, query or basic.
+	Auth     string `json:"auth"`
+	AuthName string `json:"auth_name,omitempty"` // header or query parameter name
+	Username string `json:"username,omitempty"`  // basic auth
+	// Search is the web search service: tavily or brave.
+	Search string `json:"search,omitempty"`
+}
+
+// Connector is a stored connector as people see it.
+type Connector struct {
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Config      Config    `json:"config"`
+	HasSecret   bool      `json:"has_secret"`
+	SecretHint  string    `json:"secret_hint,omitempty"`
+	Tools       []Tool    `json:"tools"`
+	Error       string    `json:"error,omitempty"`
+	CheckedAt   time.Time `json:"checked_at"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+
+	orbitID string
+	spec    string
+	secret  string
+}
+
+// Input creates or changes a connector.
+type Input struct {
+	Kind        string `json:"kind"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Config      Config `json:"config"`
+	Spec        string `json:"spec"`
+	// Secret: nil keeps the stored one, "" removes it.
+	Secret *string `json:"secret"`
+	// Off lists tool names to turn off.
+	Off []string `json:"off"`
+}
+
+// Failure is a connector that could not be reached or understood; Code is
+// shown to people, Detail is the server's own words.
+type Failure struct {
+	Code   string
+	Detail string
+}
+
+func (f *Failure) Error() string {
+	if f.Detail == "" {
+		return f.Code
+	}
+	return f.Code + ": " + f.Detail
+}
+
+func fail(code, format string, a ...any) *Failure {
+	return &Failure{Code: code, Detail: fmt.Sprintf(format, a...)}
+}
+
+// Options configure the service.
+type Options struct {
+	Log *slog.Logger
+	Now func() time.Time
+	// Public sends requests to addresses the model chooses (read_page,
+	// http_request). It must never reach private networks, whatever the
+	// server allows for connectors people set up; nil means a strict
+	// egress client.
+	Public *http.Client
+}
+
+// Service stores connectors and runs their tools.
+type Service struct {
+	db     *store.DB
+	keys   *secrets.Keyring
+	roles  Roles
+	client *http.Client
+	public *http.Client
+	log    *slog.Logger
+	now    func() time.Time
+	mcp    *mcpPool
+}
+
+// New builds the service. client must be the egress client.
+func New(db *store.DB, keys *secrets.Keyring, roles Roles, client *http.Client, opt Options) *Service {
+	if opt.Log == nil {
+		opt.Log = slog.New(slog.DiscardHandler)
+	}
+	if opt.Now == nil {
+		opt.Now = time.Now
+	}
+	if opt.Public == nil {
+		opt.Public = egress.NewClient(egress.Options{})
+	}
+	return &Service{db: db, keys: keys, roles: roles, client: client, public: opt.Public, log: opt.Log, now: opt.Now, mcp: newMCPPool()}
+}
+
+// Close ends open MCP sessions.
+func (s *Service) Close() { s.mcp.closeAll() }
+
+func (s *Service) require(ctx context.Context, orbitID, actor, min string) error {
+	role, err := s.roles.Role(ctx, orbitID, actor)
+	if err != nil {
+		return err
+	}
+	if rank[role] < rank[min] {
+		return identity.ErrForbidden
+	}
+	return nil
+}
+
+func validation(field, reason, msg string) error {
+	return &identity.ValidationError{Field: field, Reason: reason, Message: msg}
+}
+
+// List returns the built-in tools first, then the orbit's connectors.
+func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Connector, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	out := []Connector{builtinConnector()}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT `+columns+` FROM connectors WHERE orbit_id = ? ORDER BY created_at`, orbitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		c, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *c)
+	}
+	return out, rows.Err()
+}
+
+// Get returns one connector.
+func (s *Service) Get(ctx context.Context, orbitID, actor, id string) (*Connector, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	if id == Builtin {
+		c := builtinConnector()
+		return &c, nil
+	}
+	return s.load(ctx, orbitID, id)
+}
+
+const columns = `id, orbit_id, kind, name, description, config_json, spec, enc_auth, auth_hint, tools_json, off_json, checked_at, error, created_at, updated_at`
+
+type scanner interface{ Scan(...any) error }
+
+func scan(r scanner) (*Connector, error) {
+	var c Connector
+	var cfg, tools, off string
+	var enc []byte
+	var checked, created, updated int64
+	if err := r.Scan(&c.ID, &c.orbitID, &c.Kind, &c.Name, &c.Description, &cfg, &c.spec, &enc, &c.SecretHint,
+		&tools, &off, &checked, &c.Error, &created, &updated); err != nil {
+		return nil, err
+	}
+	json.Unmarshal([]byte(cfg), &c.Config)
+	json.Unmarshal([]byte(tools), &c.Tools)
+	var offList []string
+	json.Unmarshal([]byte(off), &offList)
+	for i := range c.Tools {
+		c.Tools[i].Off = contains(offList, c.Tools[i].Name)
+	}
+	if c.Tools == nil {
+		c.Tools = []Tool{}
+	}
+	c.HasSecret = len(enc) > 0
+	if c.HasSecret {
+		c.secret = string(enc) // still sealed; see open
+	}
+	c.CheckedAt = time.UnixMilli(checked)
+	c.CreatedAt = time.UnixMilli(created)
+	c.UpdatedAt = time.UnixMilli(updated)
+	return &c, nil
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// Lookup returns a connector without checking roles, for code that already did.
+func (s *Service) Lookup(ctx context.Context, orbitID, id string) (*Connector, error) {
+	return s.load(ctx, orbitID, id)
+}
+
+func (s *Service) load(ctx context.Context, orbitID, id string) (*Connector, error) {
+	c, err := scan(s.db.R.QueryRowContext(ctx, `SELECT `+columns+` FROM connectors WHERE id = ? AND orbit_id = ?`, id, orbitID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, identity.ErrNotFound
+	}
+	return c, err
+}
+
+func (s *Service) dek(ctx context.Context, orbitID string) ([]byte, error) {
+	var dek []byte
+	err := s.db.R.QueryRowContext(ctx, `SELECT wrapped_dek FROM secrets_keys WHERE orbit_id = ?`, orbitID).Scan(&dek)
+	if err != nil {
+		return nil, fmt.Errorf("orbit data key: %w", err)
+	}
+	return dek, nil
+}
+
+func secretAD(id string) []byte { return []byte("connector:" + id) }
+
+// open decrypts the connector's secret in place.
+func (s *Service) open(ctx context.Context, c *Connector) error {
+	if !c.HasSecret {
+		c.secret = ""
+		return nil
+	}
+	dek, err := s.dek(ctx, c.orbitID)
+	if err != nil {
+		return err
+	}
+	plain, err := s.keys.Decrypt(dek, []byte(c.secret), secretAD(c.ID))
+	if err != nil {
+		return err
+	}
+	c.secret = string(plain)
+	return nil
+}
+
+func hint(secret string) string {
+	if utf8.RuneCountInString(secret) < 12 {
+		return ""
+	}
+	return secret[len(secret)-4:]
+}
+
+// Create checks a new connector by reaching it and stores it with its tools.
+func (s *Service) Create(ctx context.Context, orbitID, actor string, in Input) (*Connector, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleAdmin); err != nil {
+		return nil, err
+	}
+	c := &Connector{ID: uuid.Must(uuid.NewV7()).String(), orbitID: orbitID, Kind: in.Kind}
+	if err := s.apply(c, in, true); err != nil {
+		return nil, err
+	}
+	if err := s.check(ctx, c); err != nil {
+		return nil, err
+	}
+	now := s.now()
+	c.CreatedAt, c.UpdatedAt, c.CheckedAt = now, now, now
+	enc, err := s.seal(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	cfg, _ := json.Marshal(c.Config)
+	tools, _ := json.Marshal(stripOff(c.Tools))
+	off, _ := json.Marshal(offNames(c.Tools))
+	_, err = s.db.W.ExecContext(ctx, `INSERT INTO connectors(id, orbit_id, kind, name, description, config_json, spec, enc_auth, auth_hint, tools_json, off_json, checked_at, created_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, orbitID, c.Kind, c.Name, c.Description, string(cfg), c.spec, enc, c.SecretHint,
+		string(tools), string(off), now.UnixMilli(), actor, now.UnixMilli(), now.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// Update changes a connector. Changing the address, spec or secret checks it again;
+// turning tools on and off does not.
+func (s *Service) Update(ctx context.Context, orbitID, actor, id string, in Input) (*Connector, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleAdmin); err != nil {
+		return nil, err
+	}
+	c, err := s.load(ctx, orbitID, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.open(ctx, c); err != nil {
+		return nil, err
+	}
+	before := c.Config
+	beforeSpec, beforeSecret := c.spec, c.secret
+	in.Kind = c.Kind
+	if err := s.apply(c, in, false); err != nil {
+		return nil, err
+	}
+	if c.Config != before || c.spec != beforeSpec || c.secret != beforeSecret {
+		if err := s.check(ctx, c); err != nil {
+			return nil, err
+		}
+		c.CheckedAt = s.now()
+		c.Error = ""
+	}
+	c.UpdatedAt = s.now()
+	enc, err := s.seal(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	cfg, _ := json.Marshal(c.Config)
+	tools, _ := json.Marshal(stripOff(c.Tools))
+	off, _ := json.Marshal(offNames(c.Tools))
+	_, err = s.db.W.ExecContext(ctx, `UPDATE connectors SET name = ?, description = ?, config_json = ?, spec = ?, enc_auth = ?, auth_hint = ?,
+		tools_json = ?, off_json = ?, checked_at = ?, error = ?, updated_at = ? WHERE id = ?`, c.Name, c.Description, string(cfg), c.spec, enc, c.SecretHint,
+		string(tools), string(off), c.CheckedAt.UnixMilli(), c.Error, c.UpdatedAt.UnixMilli(), c.ID)
+	if err != nil {
+		return nil, err
+	}
+	s.mcp.drop(c.ID)
+	return c, nil
+}
+
+// Refresh reaches the connector again and updates its tool list.
+func (s *Service) Refresh(ctx context.Context, orbitID, actor, id string) (*Connector, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleAdmin); err != nil {
+		return nil, err
+	}
+	c, err := s.load(ctx, orbitID, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.open(ctx, c); err != nil {
+		return nil, err
+	}
+	off := offNames(c.Tools)
+	s.mcp.drop(c.ID)
+	oldSpec, oldTools := c.spec, c.Tools
+	if c.Kind == KindOpenAPI && c.Config.SpecURL != "" {
+		c.spec = "" // fetch the published document again
+	}
+	checkErr := s.check(ctx, c)
+	c.Error = ""
+	if checkErr != nil {
+		// Keep what worked before; the error tells people what broke.
+		c.Error, c.spec, c.Tools = checkErr.Error(), oldSpec, oldTools
+	}
+	for i := range c.Tools {
+		c.Tools[i].Off = contains(off, c.Tools[i].Name)
+	}
+	c.CheckedAt = s.now()
+	tools, _ := json.Marshal(stripOff(c.Tools))
+	if _, err := s.db.W.ExecContext(ctx, `UPDATE connectors SET tools_json = ?, spec = ?, checked_at = ?, error = ? WHERE id = ?`,
+		string(tools), c.spec, c.CheckedAt.UnixMilli(), c.Error, c.ID); err != nil {
+		return nil, err
+	}
+	if checkErr != nil {
+		return c, checkErr
+	}
+	return c, nil
+}
+
+// Delete removes a connector. Assistants that used it lose its tools.
+func (s *Service) Delete(ctx context.Context, orbitID, actor, id string) error {
+	if err := s.require(ctx, orbitID, actor, identity.RoleAdmin); err != nil {
+		return err
+	}
+	res, err := s.db.W.ExecContext(ctx, `DELETE FROM connectors WHERE id = ? AND orbit_id = ?`, id, orbitID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return identity.ErrNotFound
+	}
+	s.mcp.drop(id)
+	return nil
+}
+
+func stripOff(tools []Tool) []Tool {
+	out := make([]Tool, len(tools))
+	for i, t := range tools {
+		t.Off = false
+		out[i] = t
+	}
+	return out
+}
+
+func offNames(tools []Tool) []string {
+	out := []string{}
+	for _, t := range tools {
+		if t.Off {
+			out = append(out, t.Name)
+		}
+	}
+	return out
+}
+
+func (s *Service) seal(ctx context.Context, c *Connector) ([]byte, error) {
+	if c.secret == "" {
+		c.HasSecret, c.SecretHint = false, ""
+		return nil, nil
+	}
+	dek, err := s.dek(ctx, c.orbitID)
+	if err != nil {
+		return nil, err
+	}
+	enc, err := s.keys.Encrypt(dek, []byte(c.secret), secretAD(c.ID))
+	if err != nil {
+		return nil, err
+	}
+	c.HasSecret, c.SecretHint = true, hint(c.secret)
+	return enc, nil
+}
+
+// apply validates input onto c. The secret, if given, replaces the stored one.
+func (s *Service) apply(c *Connector, in Input, creating bool) error {
+	name := strings.TrimSpace(in.Name)
+	if name == "" || utf8.RuneCountInString(name) > 80 {
+		return validation("name", "required", "name is required, at most 80 characters")
+	}
+	c.Name = name
+	if utf8.RuneCountInString(in.Description) > 500 {
+		return validation("description", "too_long", "description is at most 500 characters")
+	}
+	c.Description = strings.TrimSpace(in.Description)
+	if in.Secret != nil {
+		sec := strings.TrimSpace(*in.Secret)
+		if len(sec) > 8192 {
+			return validation("secret", "too_long", "secret is too long")
+		}
+		c.secret = sec
+	}
+	cfg := in.Config
+	cfg.URL = strings.TrimSpace(cfg.URL)
+	cfg.SpecURL = strings.TrimSpace(cfg.SpecURL)
+	cfg.AuthName = strings.TrimSpace(cfg.AuthName)
+	cfg.Username = strings.TrimSpace(cfg.Username)
+	if cfg.Auth == "" {
+		cfg.Auth = "none"
+		if c.secret != "" {
+			cfg.Auth = "bearer"
+		}
+	}
+	switch cfg.Auth {
+	case "none", "bearer", "basic":
+	case "header", "query":
+		if cfg.AuthName == "" || len(cfg.AuthName) > 100 {
+			return validation("auth_name", "required", "name the header or query parameter that carries the key")
+		}
+	default:
+		return validation("auth", "invalid", "auth is none, bearer, header, query or basic")
+	}
+	if cfg.Auth != "none" && c.secret == "" {
+		return validation("secret", "required", "enter the key or token")
+	}
+	for _, u := range []string{cfg.URL, cfg.SpecURL} {
+		if u == "" {
+			continue
+		}
+		pu, err := url.Parse(u)
+		if err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
+			return validation("url", "invalid", "use an http or https address")
+		}
+	}
+	switch c.Kind {
+	case KindMCP:
+		if cfg.URL == "" {
+			return validation("url", "required", "enter the MCP server address")
+		}
+	case KindOpenAPI:
+		spec := strings.TrimSpace(in.Spec)
+		if spec != "" || creating {
+			if spec == "" && cfg.SpecURL == "" {
+				return validation("spec", "required", "paste the OpenAPI document or give its address")
+			}
+			if len(spec) > maxSpec {
+				return validation("spec", "too_long", "the OpenAPI document is larger than 5 MB")
+			}
+			if spec != "" {
+				c.spec = spec
+			}
+		}
+	case KindWebSearch:
+		if cfg.Search != "tavily" && cfg.Search != "brave" {
+			return validation("search", "invalid", "choose tavily or brave")
+		}
+		if c.secret == "" {
+			return validation("secret", "required", "enter the search service key")
+		}
+		cfg.Auth = "none" // the service knows where its key goes
+	default:
+		return validation("kind", "invalid", "kind is openapi, mcp or web_search")
+	}
+	c.Config = cfg
+	if in.Off != nil {
+		for i := range c.Tools {
+			c.Tools[i].Off = contains(in.Off, c.Tools[i].Name)
+		}
+	}
+	return nil
+}
+
+// check reaches the connector and fills its tool list, keeping Off flags by name.
+func (s *Service) check(ctx context.Context, c *Connector) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	off := offNames(c.Tools)
+	var tools []Tool
+	var err error
+	switch c.Kind {
+	case KindOpenAPI:
+		if c.spec == "" {
+			if c.spec, err = s.fetchSpec(ctx, c.Config.SpecURL); err != nil {
+				return err
+			}
+		}
+		var doc *apiDoc
+		if doc, err = parseOpenAPI([]byte(c.spec)); err != nil {
+			return err
+		}
+		if _, err = doc.baseURL(c.Config); err != nil {
+			return err
+		}
+		tools = doc.tools
+	case KindMCP:
+		tools, err = s.mcpTools(ctx, c)
+	case KindWebSearch:
+		tools, err = s.checkSearch(ctx, c)
+	}
+	if err != nil {
+		return err
+	}
+	for i := range tools {
+		tools[i].Off = contains(off, tools[i].Name)
+	}
+	c.Tools = tools
+	return nil
+}

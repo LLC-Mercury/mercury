@@ -155,21 +155,55 @@ func isOpenAIChatModel(id string) bool {
 }
 
 func (p *openAI) Stream(ctx context.Context, req Request, onDelta func(string) error) (Usage, error) {
-	msgs := make([]map[string]string, 0, len(req.Messages)+1)
-	if req.System != "" {
-		role := "system"
-		if p.official() {
-			role = "developer"
-		}
-		msgs = append(msgs, map[string]string{"role": role, "content": req.System})
+	r, err := p.Chat(ctx, req, onDelta)
+	return r.Usage, err
+}
+
+// openAIMessages renders the conversation in the chat completions format.
+func openAIMessages(system, systemRole string, in []Message) []map[string]any {
+	msgs := make([]map[string]any, 0, len(in)+1)
+	if system != "" {
+		msgs = append(msgs, map[string]any{"role": systemRole, "content": system})
 	}
-	for _, m := range req.Messages {
-		msgs = append(msgs, map[string]string{"role": m.Role, "content": m.Content})
+	for _, m := range in {
+		switch {
+		case m.Role == "tool":
+			msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": m.ToolCallID, "content": m.Content})
+		case m.Role == "assistant" && len(m.ToolCalls) > 0:
+			calls := make([]map[string]any, len(m.ToolCalls))
+			for i, c := range m.ToolCalls {
+				calls[i] = map[string]any{"id": c.ID, "type": "function",
+					"function": map[string]string{"name": c.Name, "arguments": string(c.args())}}
+			}
+			msg := map[string]any{"role": "assistant", "content": nil, "tool_calls": calls}
+			if m.Content != "" {
+				msg["content"] = m.Content
+			}
+			msgs = append(msgs, msg)
+		default:
+			msgs = append(msgs, map[string]any{"role": m.Role, "content": m.Content})
+		}
+	}
+	return msgs
+}
+
+func (p *openAI) Chat(ctx context.Context, req Request, onDelta func(string) error) (Reply, error) {
+	systemRole := "system"
+	if p.official() {
+		systemRole = "developer"
 	}
 	body := map[string]any{
 		"model":    p.model(req.Model),
-		"messages": msgs,
+		"messages": openAIMessages(req.System, systemRole, req.Messages),
 		"stream":   true,
+	}
+	if len(req.Tools) > 0 {
+		tools := make([]map[string]any, len(req.Tools))
+		for i, t := range req.Tools {
+			tools[i] = map[string]any{"type": "function", "function": map[string]any{
+				"name": t.Name, "description": t.Description, "parameters": t.schema()}}
+		}
+		body["tools"] = tools
 	}
 	// Ask for token counts in the stream. GigaChat rejects unknown fields, so it is not asked.
 	if p.kind != GigaChat {
@@ -205,11 +239,12 @@ func (p *openAI) Stream(ctx context.Context, req Request, onDelta func(string) e
 		return err
 	})
 	if err != nil {
-		return Usage{}, err
+		return Reply{}, err
 	}
 	defer resp.Body.Close()
 
 	var usage Usage
+	var calls callBuilder
 	err = readSSE(resp.Body, func(_, data string) (bool, error) {
 		if data == "[DONE]" {
 			return true, nil
@@ -217,7 +252,15 @@ func (p *openAI) Stream(ctx context.Context, req Request, onDelta func(string) e
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content string `json:"content"`
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						Index    *int   `json:"index"`
+						ID       string `json:"id"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
 				} `json:"delta"`
 			} `json:"choices"`
 			Usage *struct {
@@ -243,8 +286,27 @@ func (p *openAI) Stream(ctx context.Context, req Request, onDelta func(string) e
 					return true, err
 				}
 			}
+			for _, tc := range c.Delta.ToolCalls {
+				// The index ties the pieces of one call together; servers
+				// that omit it send each call whole, so a new ID starts a call.
+				i := len(calls.calls) - 1
+				switch {
+				case tc.Index != nil:
+					i = *tc.Index
+				case tc.ID != "" || i < 0:
+					i++
+				}
+				call := calls.at(i)
+				if tc.ID != "" {
+					call.ID = tc.ID
+				}
+				if tc.Function.Name != "" {
+					call.Name = tc.Function.Name
+				}
+				calls.addArgs(i, tc.Function.Arguments)
+			}
 		}
 		return false, nil
 	})
-	return usage, err
+	return Reply{Usage: usage, ToolCalls: calls.done()}, err
 }

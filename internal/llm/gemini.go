@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -41,7 +42,23 @@ func (p *gemini) Models(ctx context.Context) ([]Model, error) {
 }
 
 type geminiPart struct {
-	Text string `json:"text"`
+	Text             string          `json:"text,omitempty"`
+	Thought          bool            `json:"thought,omitempty"`
+	FunctionCall     *geminiCall     `json:"functionCall,omitempty"`
+	FunctionResponse *geminiResponse `json:"functionResponse,omitempty"`
+	ThoughtSignature string          `json:"thoughtSignature,omitempty"`
+}
+
+type geminiCall struct {
+	ID   string          `json:"id,omitempty"`
+	Name string          `json:"name"`
+	Args json.RawMessage `json:"args,omitempty"`
+}
+
+type geminiResponse struct {
+	ID       string         `json:"id,omitempty"`
+	Name     string         `json:"name"`
+	Response map[string]any `json:"response"`
 }
 
 type geminiContent struct {
@@ -50,15 +67,62 @@ type geminiContent struct {
 }
 
 func (p *gemini) Stream(ctx context.Context, req Request, onDelta func(string) error) (Usage, error) {
-	contents := make([]geminiContent, 0, len(req.Messages))
-	for _, m := range req.Messages {
-		role := "user"
-		if m.Role == "assistant" {
-			role = "model"
+	r, err := p.Chat(ctx, req, onDelta)
+	return r.Usage, err
+}
+
+// geminiContents renders the conversation. Function results go back in a
+// user turn, all results of one step together; calls keep their signatures.
+func geminiContents(in []Message) []geminiContent {
+	out := make([]geminiContent, 0, len(in))
+	for _, m := range in {
+		switch {
+		case m.Role == "tool":
+			key := "result"
+			if m.IsError {
+				key = "error"
+			}
+			part := geminiPart{FunctionResponse: &geminiResponse{Name: m.ToolName, Response: map[string]any{key: m.Content}}}
+			if !strings.HasPrefix(m.ToolCallID, "call_") {
+				part.FunctionResponse.ID = m.ToolCallID
+			}
+			if n := len(out); n > 0 && out[n-1].Role == "user" && out[n-1].Parts[0].FunctionResponse != nil {
+				out[n-1].Parts = append(out[n-1].Parts, part)
+				continue
+			}
+			out = append(out, geminiContent{Role: "user", Parts: []geminiPart{part}})
+		case m.Role == "assistant":
+			var parts []geminiPart
+			if m.Content != "" {
+				parts = append(parts, geminiPart{Text: m.Content})
+			}
+			for _, c := range m.ToolCalls {
+				call := &geminiCall{Name: c.Name, Args: c.args()}
+				if !strings.HasPrefix(c.ID, "call_") {
+					call.ID = c.ID
+				}
+				parts = append(parts, geminiPart{FunctionCall: call, ThoughtSignature: c.Signature})
+			}
+			if len(parts) == 0 {
+				parts = []geminiPart{{Text: " "}}
+			}
+			out = append(out, geminiContent{Role: "model", Parts: parts})
+		default:
+			out = append(out, geminiContent{Role: "user", Parts: []geminiPart{{Text: m.Content}}})
 		}
-		contents = append(contents, geminiContent{Role: role, Parts: []geminiPart{{Text: m.Content}}})
 	}
-	body := map[string]any{"contents": contents}
+	return out
+}
+
+func (p *gemini) Chat(ctx context.Context, req Request, onDelta func(string) error) (Reply, error) {
+	body := map[string]any{"contents": geminiContents(req.Messages)}
+	if len(req.Tools) > 0 {
+		decls := make([]map[string]any, len(req.Tools))
+		for i, t := range req.Tools {
+			decls[i] = map[string]any{"name": t.Name, "description": t.Description, "parametersJsonSchema": t.schema()}
+		}
+		body["tools"] = []map[string]any{{"functionDeclarations": decls}}
+	}
 	if req.System != "" {
 		body["systemInstruction"] = geminiContent{Parts: []geminiPart{{Text: req.System}}}
 	}
@@ -78,11 +142,12 @@ func (p *gemini) Stream(ctx context.Context, req Request, onDelta func(string) e
 	endpoint := p.base + "/models/" + url.PathEscape(req.Model) + ":streamGenerateContent?alt=sse"
 	resp, err := postJSON(ctx, p.client, endpoint, body, p.headers())
 	if err != nil {
-		return Usage{}, err
+		return Reply{}, err
 	}
 	defer resp.Body.Close()
 
 	var usage Usage
+	var calls []ToolCall
 	err = readSSE(resp.Body, func(_, data string) (bool, error) {
 		var chunk struct {
 			Candidates []struct {
@@ -109,7 +174,18 @@ func (p *gemini) Stream(ctx context.Context, req Request, onDelta func(string) e
 		}
 		for _, c := range chunk.Candidates {
 			for _, part := range c.Content.Parts {
-				if part.Text != "" {
+				switch {
+				case part.FunctionCall != nil:
+					id := part.FunctionCall.ID
+					if id == "" {
+						id = "call_" + strconv.Itoa(len(calls))
+					}
+					args := part.FunctionCall.Args
+					if len(args) == 0 {
+						args = json.RawMessage("{}")
+					}
+					calls = append(calls, ToolCall{ID: id, Name: part.FunctionCall.Name, Arguments: args, Signature: part.ThoughtSignature})
+				case part.Text != "" && !part.Thought:
 					if err := onDelta(part.Text); err != nil {
 						return true, err
 					}
@@ -118,5 +194,5 @@ func (p *gemini) Stream(ctx context.Context, req Request, onDelta func(string) e
 		}
 		return false, nil
 	})
-	return usage, err
+	return Reply{Usage: usage, ToolCalls: calls}, err
 }

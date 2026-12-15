@@ -17,6 +17,9 @@ type Knowledge struct {
 	MinScore float64 `json:"min_score,omitempty"`
 	// Strict asks the model to answer only from the passages.
 	Strict bool `json:"strict,omitempty"`
+	// AsTool lets an agent search when it decides to, instead of searching
+	// every question before the answer.
+	AsTool bool `json:"as_tool,omitempty"`
 }
 
 // Citation is a passage an answer was given with.

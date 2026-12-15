@@ -36,6 +36,45 @@ func (p *anthropic) Models(ctx context.Context) ([]Model, error) {
 }
 
 func (p *anthropic) Stream(ctx context.Context, req Request, onDelta func(string) error) (Usage, error) {
+	r, err := p.Chat(ctx, req, onDelta)
+	return r.Usage, err
+}
+
+// anthropicMessages renders the conversation as content blocks. Tool results
+// go back in a user turn; consecutive results share one turn, as the API requires.
+func anthropicMessages(in []Message) []map[string]any {
+	out := make([]map[string]any, 0, len(in))
+	for _, m := range in {
+		switch {
+		case m.Role == "tool":
+			block := map[string]any{"type": "tool_result", "tool_use_id": m.ToolCallID, "content": m.Content}
+			if m.IsError {
+				block["is_error"] = true
+			}
+			if n := len(out); n > 0 && out[n-1]["role"] == "user" {
+				if blocks, ok := out[n-1]["content"].([]map[string]any); ok {
+					out[n-1]["content"] = append(blocks, block)
+					continue
+				}
+			}
+			out = append(out, map[string]any{"role": "user", "content": []map[string]any{block}})
+		case m.Role == "assistant" && len(m.ToolCalls) > 0:
+			var blocks []map[string]any
+			if m.Content != "" {
+				blocks = append(blocks, map[string]any{"type": "text", "text": m.Content})
+			}
+			for _, c := range m.ToolCalls {
+				blocks = append(blocks, map[string]any{"type": "tool_use", "id": c.ID, "name": c.Name, "input": c.args()})
+			}
+			out = append(out, map[string]any{"role": "assistant", "content": blocks})
+		default:
+			out = append(out, map[string]any{"role": m.Role, "content": m.Content})
+		}
+	}
+	return out
+}
+
+func (p *anthropic) Chat(ctx context.Context, req Request, onDelta func(string) error) (Reply, error) {
 	maxTokens := req.Params.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = 4096 // required by the API
@@ -43,8 +82,15 @@ func (p *anthropic) Stream(ctx context.Context, req Request, onDelta func(string
 	body := map[string]any{
 		"model":      req.Model,
 		"max_tokens": maxTokens,
-		"messages":   req.Messages,
+		"messages":   anthropicMessages(req.Messages),
 		"stream":     true,
+	}
+	if len(req.Tools) > 0 {
+		tools := make([]map[string]any, len(req.Tools))
+		for i, t := range req.Tools {
+			tools[i] = map[string]any{"name": t.Name, "description": t.Description, "input_schema": t.schema()}
+		}
+		body["tools"] = tools
 	}
 	if req.System != "" {
 		body["system"] = req.System
@@ -57,14 +103,22 @@ func (p *anthropic) Stream(ctx context.Context, req Request, onDelta func(string
 	}
 	resp, err := postJSON(ctx, p.client, p.base+"/messages", body, p.headers())
 	if err != nil {
-		return Usage{}, err
+		return Reply{}, err
 	}
 	defer resp.Body.Close()
 
 	var usage Usage
+	var calls callBuilder
+	blockCall := map[int]int{} // content block index -> call index
 	err = readSSE(resp.Body, func(event, data string) (bool, error) {
 		var ev struct {
-			Type    string `json:"type"`
+			Type         string `json:"type"`
+			Index        int    `json:"index"`
+			ContentBlock struct {
+				Type string `json:"type"`
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"content_block"`
 			Message struct {
 				Usage struct {
 					InputTokens  int `json:"input_tokens"`
@@ -72,8 +126,9 @@ func (p *anthropic) Stream(ctx context.Context, req Request, onDelta func(string
 				} `json:"usage"`
 			} `json:"message"`
 			Delta struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				Type        string `json:"type"`
+				Text        string `json:"text"`
+				PartialJSON string `json:"partial_json"`
 			} `json:"delta"`
 			Usage struct {
 				OutputTokens int `json:"output_tokens"`
@@ -90,10 +145,24 @@ func (p *anthropic) Stream(ctx context.Context, req Request, onDelta func(string
 		case "message_start":
 			usage.InputTokens = ev.Message.Usage.InputTokens
 			usage.OutputTokens = ev.Message.Usage.OutputTokens
+		case "content_block_start":
+			if ev.ContentBlock.Type == "tool_use" {
+				i := len(calls.calls)
+				blockCall[ev.Index] = i
+				c := calls.at(i)
+				c.ID, c.Name = ev.ContentBlock.ID, ev.ContentBlock.Name
+			}
 		case "content_block_delta":
-			if ev.Delta.Type == "text_delta" && ev.Delta.Text != "" {
-				if err := onDelta(ev.Delta.Text); err != nil {
-					return true, err
+			switch ev.Delta.Type {
+			case "text_delta":
+				if ev.Delta.Text != "" {
+					if err := onDelta(ev.Delta.Text); err != nil {
+						return true, err
+					}
+				}
+			case "input_json_delta":
+				if i, ok := blockCall[ev.Index]; ok {
+					calls.addArgs(i, ev.Delta.PartialJSON)
 				}
 			}
 		case "message_delta":
@@ -107,5 +176,5 @@ func (p *anthropic) Stream(ctx context.Context, req Request, onDelta func(string
 		}
 		return false, nil
 	})
-	return usage, err
+	return Reply{Usage: usage, ToolCalls: calls.done()}, err
 }

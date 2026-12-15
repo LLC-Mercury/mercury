@@ -57,6 +57,7 @@ type Service struct {
 	models sync.Map // credential ID -> cachedModels
 
 	retriever Retriever
+	toolbox   Toolbox
 
 	// Active counts generations in progress (exported as a metric).
 	Active atomic.Int64
@@ -110,6 +111,8 @@ func classify(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, ErrStepLimit), errors.Is(err, ErrSpendLimit):
+		return err
 	case errors.As(err, &pe) && pe.Unauthorized():
 		return &ProviderFailure{Code: "provider_key_invalid", Detail: pe.Message}
 	case errors.As(err, &pe) && pe.Status == 402:

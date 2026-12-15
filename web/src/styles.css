@@ -2860,3 +2860,363 @@ input[type="range"] {
     animation: none;
   }
 }
+
+/* Agent steps: a thin track with a bead per step, above the answer. */
+.steps {
+  margin: 6px 0 4px;
+}
+
+.steps-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.8125rem;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.steps-chevron {
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+}
+
+.steps-chevron[data-open] {
+  transform: rotate(45deg);
+}
+
+.step-track {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0 0 0 4px;
+  overflow: hidden;
+}
+
+.step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr);
+  gap: 10px;
+  padding-bottom: 8px;
+}
+
+/* The track: a hairline that joins one bead to the next. */
+.step::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 14px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--line);
+}
+
+.step:last-child::before {
+  display: none;
+}
+
+.step-bead {
+  width: 11px;
+  height: 11px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, var(--qs-hi), var(--qs-1) 45%, var(--qs-2));
+  box-shadow: 0 0 0 1px var(--qs-2);
+}
+
+.step[data-kind="thought"] .step-bead {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--line);
+}
+
+.step[data-status="running"] .step-bead {
+  background: radial-gradient(circle at 35% 30%, var(--qs-hi), var(--accent) 60%);
+  box-shadow: 0 0 0 3px var(--qs-sun);
+  animation: bead-pulse 1.1s ease-in-out infinite;
+}
+
+.step[data-status="error"] .step-bead {
+  background: var(--danger);
+  box-shadow: none;
+}
+
+@keyframes bead-pulse {
+  50% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+
+.step-thought {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.step-body {
+  min-width: 0;
+}
+
+.step-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.875rem;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.step-head:disabled {
+  cursor: default;
+}
+
+.step-title {
+  font-weight: 600;
+}
+
+.step-source,
+.step-meta {
+  font-size: 0.8125rem;
+}
+
+.step-args-line {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.step-detail {
+  overflow: hidden;
+}
+
+.step-label {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.step-detail pre,
+.try-out pre {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  max-height: 260px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Connections. */
+.kind-badge {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1.5px solid var(--ink);
+  font-size: 0.5625rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+}
+
+.kind-badge[data-kind="builtin"] {
+  border-radius: 50%;
+  width: 22px;
+  justify-self: center;
+  border: 0;
+  color: var(--qs-3);
+  background: radial-gradient(circle at 35% 30%, var(--qs-hi), var(--qs-1) 45%, var(--qs-2));
+}
+
+.kind-badge[data-kind="mcp"] {
+  border-color: var(--accent);
+  color: color-mix(in srgb, var(--accent) 70%, var(--ink));
+}
+
+.connector-broken {
+  color: var(--danger);
+}
+
+.connector-detail {
+  overflow: hidden;
+}
+
+.connector-body {
+  padding: 4px 6px 18px 48px;
+}
+
+.tool-list {
+  list-style: none;
+  margin: 8px 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tool-item {
+  padding: 8px 10px;
+  border-radius: 10px;
+}
+
+.tool-item:hover {
+  background: var(--surface);
+}
+
+.tool-item[data-off] .tool-name,
+.tool-item[data-off] .tool-desc {
+  opacity: 0.5;
+}
+
+.tool-head {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto auto;
+  gap: 10px;
+  align-items: center;
+}
+
+.tool-switch input {
+  accent-color: var(--ink);
+}
+
+.tool-name code {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.tool-tags {
+  display: flex;
+  gap: 4px;
+}
+
+.tool-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  font-size: 0.6875rem;
+  color: var(--muted);
+}
+
+.tool-desc {
+  margin: 2px 0 0 30px;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.try-tool {
+  margin: 8px 0 4px 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.try-tool .field {
+  width: 100%;
+}
+
+.try-out {
+  width: 100%;
+}
+
+.try-out[data-error] pre {
+  border-color: var(--danger);
+}
+
+.mono-input {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.8125rem;
+}
+
+.btn-small {
+  padding: 4px 12px;
+  font-size: 0.8125rem;
+}
+
+.connector-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 640px;
+  margin: 12px 0;
+}
+
+.connector-form h3 {
+  margin: 0;
+}
+
+.kind-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.kind-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.kind-option[data-on] {
+  border-color: var(--ink);
+  background: var(--surface);
+}
+
+.kind-option input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.kind-option:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.tools-block .knowledge-item .kind-badge {
+  justify-self: center;
+}
+
+@media (max-width: 640px) {
+  .connector-body {
+    padding-left: 0;
+  }
+
+  .tool-desc,
+  .try-tool {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .step[data-status="running"] .step-bead {
+    animation: none;
+  }
+}

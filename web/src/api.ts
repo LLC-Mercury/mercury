@@ -52,8 +52,69 @@ export type AssistantConfig = {
   fallback_credential_id?: string;
   fallback_model?: string;
   knowledge?: Knowledge;
+  agent?: AgentConfig;
 };
-export type Knowledge = { libraries: string[]; top_k?: number; min_score?: number; strict?: boolean };
+export type Knowledge = { libraries: string[]; top_k?: number; min_score?: number; strict?: boolean; as_tool?: boolean };
+export type ToolRef = { connector: string; tools?: string[] };
+export type AgentConfig = { tools: ToolRef[]; max_steps?: number };
+export type ConnectorKind = "builtin" | "openapi" | "mcp" | "web_search";
+export type AuthKind = "none" | "bearer" | "header" | "query" | "basic";
+export type ConnectorTool = {
+  name: string;
+  title?: string;
+  description: string;
+  schema: Record<string, unknown>;
+  read_only?: boolean;
+  off?: boolean;
+  method?: string;
+  path?: string;
+};
+export type ConnectorConfig = {
+  url?: string;
+  spec_url?: string;
+  auth: AuthKind;
+  auth_name?: string;
+  username?: string;
+  search?: "tavily" | "brave";
+};
+export type Connector = {
+  id: string;
+  kind: ConnectorKind;
+  name: string;
+  description: string;
+  config: ConnectorConfig;
+  has_secret: boolean;
+  secret_hint?: string;
+  tools: ConnectorTool[];
+  error?: string;
+  checked_at: string;
+  created_at: string;
+  updated_at: string;
+};
+export type ConnectorInput = {
+  kind?: ConnectorKind;
+  name: string;
+  description?: string;
+  config: ConnectorConfig;
+  spec?: string;
+  /** Leave out to keep the stored secret; "" removes it. */
+  secret?: string;
+  off?: string[];
+};
+export type ToolOutput = { text: string; is_error?: boolean };
+/** One thing an agent did before its answer. */
+export type Step = {
+  id: string;
+  kind: "thought" | "tool";
+  text?: string;
+  tool?: string;
+  title?: string;
+  source?: string;
+  args?: unknown;
+  output?: string;
+  status?: "running" | "done" | "error";
+  ms?: number;
+};
 export type Citation = {
   n: number;
   document_id: string;
@@ -161,6 +222,7 @@ export type ChatMessage = {
   cost?: number | null;
   fallback?: boolean;
   citations?: Citation[];
+  steps?: Step[];
   created_at: string;
 };
 export type ChatEnd = {
@@ -173,6 +235,7 @@ export type ChatEnd = {
   model?: string;
   fallback?: boolean;
   citations?: Citation[];
+  steps?: Step[];
 };
 export type UsageLine = { messages: number; unpriced: number; tokens_in: number; tokens_out: number; cost: number };
 export type Usage = {
@@ -322,7 +385,16 @@ function upload<T>(path: string, file: File, onProgress: (p: number) => void, si
 const lib = (orbitId: string, id: string) => `/api/v1/orbits/${orbitId}/libraries/${id}`;
 const libDoc = (orbitId: string, id: string, docId: string) => `${lib(orbitId, id)}/documents/${docId}`;
 
+const conn = (orbitId: string, id?: string) => `/api/v1/orbits/${orbitId}/connectors${id ? `/${id}` : ""}`;
+
 export const api = {
+  connectors: (orbitId: string) => call<{ data: Connector[] }>("GET", conn(orbitId)).then((r) => r.data),
+  createConnector: (orbitId: string, b: ConnectorInput) => call<Connector>("POST", conn(orbitId), b),
+  updateConnector: (orbitId: string, id: string, b: ConnectorInput) => call<Connector>("PATCH", conn(orbitId, id), b),
+  refreshConnector: (orbitId: string, id: string) => call<Connector>("POST", `${conn(orbitId, id)}/refresh`, {}),
+  deleteConnector: (orbitId: string, id: string) => call<void>("DELETE", conn(orbitId, id)),
+  tryTool: (orbitId: string, id: string, tool: string, args: unknown) =>
+    call<ToolOutput>("POST", `${conn(orbitId, id)}/tools/${encodeURIComponent(tool)}/try`, { arguments: args }),
   libraries: (orbitId: string) => call<{ data: Library[] }>("GET", `/api/v1/orbits/${orbitId}/libraries`).then((r) => r.data),
   createLibrary: (orbitId: string, b: LibraryInput) => call<Library>("POST", `/api/v1/orbits/${orbitId}/libraries`, b),
   library: (orbitId: string, id: string) => call<Library>("GET", lib(orbitId, id)),
@@ -421,6 +493,8 @@ export type ChatBody = { conversation_id?: string; query: string; inputs?: Recor
 export type ChatHandlers = {
   start: (conversationId: string, messageId: string) => void;
   delta: (text: string) => void;
+  /** An agent step: a thought ends the text streamed so far; a tool step comes again when it finishes. */
+  step?: (s: Step) => void;
   end: (e: ChatEnd) => void;
   error: (code: string, message: string) => void;
 };
@@ -497,6 +571,7 @@ async function streamChat(path: string, authed: boolean, body: ChatBody | Compar
       const d = JSON.parse(data);
       if (type === "start") on.start(d.conversation_id, d.message_id);
       else if (type === "message") on.delta(d.delta);
+      else if (type === "step") on.step?.(d);
       else if (type === "message_end") on.end(d);
       else if (type === "error") on.error(d.code, d.message);
     }

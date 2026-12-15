@@ -53,6 +53,8 @@ func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) 
 		writeError(w, http.StatusConflict, "local_only", "this orbit only allows providers in the local network")
 	case errors.Is(err, studio.ErrSpendLimit):
 		writeError(w, http.StatusPaymentRequired, "spend_limit_reached", "the orbit has reached its monthly spend limit")
+	case errors.Is(err, studio.ErrStepLimit):
+		writeError(w, http.StatusUnprocessableEntity, "agent_step_limit", err.Error())
 	case errors.Is(err, studio.ErrNotPublished):
 		writeError(w, http.StatusConflict, "assistant_not_published", "publish the assistant first")
 	case errors.Is(err, studio.ErrBadAPIKey):
@@ -230,8 +232,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
-	s.streamChat(w, r, func(onStart func(string, string) error, onDelta func(string) error) (*studio.ChatResult, error) {
-		return s.d.Studio.Chat(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"), in.input(), onStart, onDelta)
+	s.streamChat(w, r, func(onStart func(string, string) error, onDelta func(string) error, onStep func(studio.Step) error) (*studio.ChatResult, error) {
+		turn := in.input()
+		turn.OnStep = onStep
+		return s.d.Studio.Chat(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"), turn, onStart, onDelta)
 	})
 }
 
@@ -249,7 +253,7 @@ func (s *Server) compare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
-	s.streamChat(w, r, func(onStart func(string, string) error, onDelta func(string) error) (*studio.ChatResult, error) {
+	s.streamChat(w, r, func(onStart func(string, string) error, onDelta func(string) error, _ func(studio.Step) error) (*studio.ChatResult, error) {
 		return s.d.Studio.Compare(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"),
 			studio.CompareInput{CredentialID: in.CredentialID, Model: in.Model, Query: in.Query, Inputs: in.Inputs, History: in.History},
 			onStart, onDelta)
@@ -291,7 +295,7 @@ func (c chatRequest) input() studio.ChatInput {
 	return studio.ChatInput{ConversationID: c.ConversationID, Query: c.Query, Inputs: c.Inputs}
 }
 
-type chatRunner func(onStart func(conversationID, messageID string) error, onDelta func(string) error) (*studio.ChatResult, error)
+type chatRunner func(onStart func(conversationID, messageID string) error, onDelta func(string) error, onStep func(studio.Step) error) (*studio.ChatResult, error)
 
 // streamChat runs one turn and writes it as Server-Sent Events.
 func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, run chatRunner) {
@@ -341,17 +345,25 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, run chatRunn
 		return send("start", map[string]string{"conversation_id": convID, "message_id": msgID})
 	}
 	onDelta := func(d string) error { return send("message", map[string]string{"delta": d}) }
+	// A step event: a thought ends the text streamed so far (it was not the
+	// answer); a tool step comes as running, then again when it finishes.
+	onStep := func(st studio.Step) error { return send("step", st) }
 
-	res, err := run(onStart, onDelta)
+	res, err := run(onStart, onDelta, onStep)
 	if !started {
 		s.studioError(w, r, err)
 		return
 	}
 	if err != nil {
 		var pf *studio.ProviderFailure
-		if errors.As(err, &pf) {
+		switch {
+		case errors.As(err, &pf):
 			send("error", map[string]string{"code": pf.Code, "message": pf.Detail})
-		} else {
+		case errors.Is(err, studio.ErrStepLimit):
+			send("error", map[string]string{"code": "agent_step_limit", "message": err.Error()})
+		case errors.Is(err, studio.ErrSpendLimit):
+			send("error", map[string]string{"code": "spend_limit_reached", "message": err.Error()})
+		default:
 			s.d.Log.Error("chat failed", "err", err)
 			send("error", map[string]string{"code": "internal", "message": "internal error"})
 		}
