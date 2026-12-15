@@ -23,6 +23,16 @@ import {
   librarySummary,
   useCatalog,
 } from "./Libraries";
+import {
+  HitMatch,
+  ParentPassages,
+  PreviewChildren,
+  QAImport,
+  StructureSettings,
+  sameChunks,
+  useDocStatusLabel,
+  useModeConfirm,
+} from "./LibraryStructure";
 
 const ACCEPT = ".pdf,.docx,.pptx,.xlsx,.html,.htm,.md,.markdown,.txt,.csv";
 type Pane = "documents" | "search" | "settings";
@@ -303,6 +313,7 @@ function Documents(props: {
           />
         </div>
       )}
+      {canEdit && <QAImport orbit={orbit} library={library} onDoc={onDoc} />}
 
       <ul className="doc-rows">
         <AnimatePresence initial={false}>
@@ -391,19 +402,21 @@ const PHASE: Record<string, number> = {
   queued: -1,
   parsing: 0,
   chunking: 1,
+  generating: 1,
   embedding: 2,
 };
 
 /** Shows where a document is in parse → cut → embed, with live progress on the last step. */
 function PhaseTrack({ doc, semantic }: { doc: LibraryDocument; semantic: boolean }) {
   const { t } = useI18n();
+  const statusLabel = useDocStatusLabel();
   const at = PHASE[doc.status] ?? 3;
   const phases = semantic ? t.lib.phases : t.lib.phases.slice(0, 2);
   return (
-    <span className="phase-track" role="img" aria-label={t.lib.status[doc.status]}>
+    <span className="phase-track" role="img" aria-label={statusLabel(doc)}>
       {phases.map((label, i) => {
         const fill =
-          i < at ? 1 : i === at && i === 2 && doc.passages > 0 ? doc.done / doc.passages : 0;
+          i < at ? 1 : i === at && (i === 2 || doc.status === "generating") && doc.passages > 0 ? doc.done / doc.passages : 0;
         return (
           <span
             key={label}
@@ -438,7 +451,8 @@ function DocRow(props: {
   const canEdit = orbit.role !== "viewer";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const indexing = ["queued", "parsing", "chunking", "embedding"].includes(doc.status);
+  const indexing = ["queued", "parsing", "chunking", "generating", "embedding"].includes(doc.status);
+  const statusLabel = useDocStatusLabel();
   const semantic = Boolean(library.embedding_model);
 
   async function act(action: "pause" | "resume" | "reindex" | "enable" | "disable") {
@@ -494,12 +508,12 @@ function DocRow(props: {
               <span className="doc-status">
                 {doc.status === "embedding" && doc.passages > 0
                   ? `${t.lib.status.embedding}, ${t.lib.progress(doc.done, doc.passages)}`
-                  : t.lib.status[doc.status]}
+                  : statusLabel(doc)}
               </span>
             </>
           ) : (
             <span className="doc-status" data-status={doc.status}>
-              {t.lib.status[doc.status]}
+              {statusLabel(doc)}
             </span>
           )}
         </div>
@@ -590,6 +604,18 @@ function Passages(props: { orbit: Orbit; library: Library; doc: LibraryDocument 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc.id, doc.updated_at]);
 
+  if (items[0]?.parent_id) {
+    return (
+      <ParentPassages
+        orbit={orbit}
+        library={library}
+        doc={doc}
+        renderChild={(p, onSaved) => (
+          <PassageItem key={p.id} orbit={orbit} library={library} doc={doc} passage={p} onSaved={onSaved} />
+        )}
+      />
+    );
+  }
   return (
     <>
       {error && <p className="form-error">{error}</p>}
@@ -791,6 +817,7 @@ function SearchSandbox({ orbit, library }: { orbit: Orbit; library: Library }) {
                   <ScoreBar score={h.score} meaning={h.meaning} words={h.words} mode={mode} />
                 </div>
                 <p className="passage-text">{h.content}</p>
+                <HitMatch text={h.match} />
               </m.li>
             ))}
           </ol>
@@ -847,14 +874,16 @@ function Settings(props: {
   const [state, setState] = useState<{ kind: "idle" | "saving" | "saved" } | { kind: "error"; text: string }>({
     kind: "idle",
   });
+  const confirmMode = useModeConfirm();
   const reindex =
     emb.credential_id !== library.credential_id ||
     emb.embedding_model !== library.embedding_model ||
-    JSON.stringify(chunks) !== JSON.stringify(library.chunks);
+    !sameChunks(chunks, library.chunks);
   const semantic = Boolean(emb.embedding_model);
 
   async function save(e: FormEvent) {
     e.preventDefault();
+    if (!confirmMode(chunks, library.chunks, docs.length > 0)) return;
     setState({ kind: "saving" });
     try {
       onSaved(
@@ -910,6 +939,14 @@ function Settings(props: {
 
         <h3>{t.lib.chunking}</h3>
         <p className="field-hint">{t.lib.chunkingHint}</p>
+        <StructureSettings
+          orbitId={orbit.id}
+          providers={providers}
+          value={chunks}
+          saved={library.chunks}
+          hasDocs={docs.length > 0}
+          onChange={setChunks}
+        />
         <div className="field-pair">
           <label className="field">
             <span className="field-label">{t.lib.maxTokens}</span>
@@ -1099,6 +1136,7 @@ function ChunkPreview(props: {
                   </span>
                 </div>
                 <p className="passage-text">{c.content}</p>
+                <PreviewChildren chunks={c.children} />
               </m.li>
             ))}
           </ol>

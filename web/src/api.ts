@@ -126,7 +126,19 @@ export type Citation = {
   score: number;
   content: string;
 };
-export type ChunkSettings = { max_tokens: number; overlap: number; separator: string; remove_links: boolean };
+export type ChunkSettings = {
+  max_tokens: number;
+  overlap: number;
+  separator: string;
+  remove_links: boolean;
+  /** How the base is built; parent and qa are set in their modes (see LibraryStructure). */
+  mode?: StructureMode;
+  parent?: ParentSettings;
+  qa?: QASettings;
+};
+export type StructureMode = "plain" | "parent_child" | "qa";
+export type ParentSettings = { by: "paragraph" | "whole"; max_tokens: number; separator: string };
+export type QASettings = { credential_id: string; model: string; language: "auto" | "ru" | "en"; per_chunk: number };
 export type SearchMode = "hybrid" | "vector" | "keyword";
 export type SearchSettings = { mode: SearchMode; weight: number; top_k: number; min_score: number };
 export type Library = {
@@ -153,7 +165,7 @@ export type LibraryInput = {
   chunks?: ChunkSettings;
   search?: SearchSettings;
 };
-export type DocStatus = "queued" | "parsing" | "chunking" | "embedding" | "ready" | "paused" | "error";
+export type DocStatus = "queued" | "parsing" | "chunking" | "generating" | "embedding" | "ready" | "paused" | "error";
 export type LibraryDocument = {
   id: string;
   library_id: string;
@@ -180,8 +192,9 @@ export type Passage = {
   enabled: boolean;
   edited: boolean;
   hits: number;
+  parent_id?: number;
 };
-export type Chunk = { page: number; content: string; tokens: number };
+export type Chunk = { page: number; content: string; tokens: number; children?: Chunk[] };
 export type SearchHit = {
   passage_id: number;
   document_id: string;
@@ -193,6 +206,9 @@ export type SearchHit = {
   score: number;
   meaning: number;
   words: number;
+  /** Set when content is a parent's text: the child passage that matched. */
+  match?: string;
+  parent_id?: number;
 };
 export type SearchResult = { hits: SearchHit[]; took_ms: number; tokens: number; partial?: boolean };
 export type Assistant = {

@@ -1,0 +1,87 @@
+/* Library structure: modes, parents with children, Q&A import. */
+
+.lib-structure {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lib-structure-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+
+.lib-structure-group > .field-hint,
+.lib-structure-group > .nudge-text {
+  margin: 0;
+}
+
+.preview-children {
+  margin-top: 8px;
+  font-size: 0.875rem;
+}
+
+.preview-children summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.preview-children ol,
+.parent-children {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0 0 0 14px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.preview-children li .passage-text {
+  margin-top: 2px;
+  font-size: 0.875rem;
+  max-height: 8em;
+}
+
+.parent-passage > .parent-toggle {
+  margin-top: 6px;
+  padding: 2px 0;
+  font-size: 0.8125rem;
+}
+
+.parent-children .passage {
+  background: var(--bg);
+}
+
+.hit-match {
+  margin: 6px 0 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.hit-match-label {
+  color: var(--muted);
+}
+
+.qa-import {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 6px 0 2px;
+  font-size: 0.875rem;
+}
+
+.qa-import .btn-text {
+  padding: 2px 0;
+}
