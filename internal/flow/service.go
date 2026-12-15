@@ -86,7 +86,7 @@ type Service struct {
 
 	sem    chan struct{}
 	mu     sync.Mutex
-	active map[string]activeRun
+	active map[string]*activeRun
 
 	notifier  Notifier
 	publicURL string
@@ -103,7 +103,28 @@ type activeRun struct {
 	orbitID string
 	flowID  string
 	endUser string
-	cancel  context.CancelFunc
+	// cancel stops the run with errStopRequested as the cause.
+	cancel func()
+}
+
+// errStopRequested is the cause of a run's context when someone stopped it.
+var errStopRequested = errors.New("the run was stopped")
+
+// register makes a run stoppable. A run that waits for a person and is
+// resumed again may be registered anew before the last part deregisters, so
+// deregister removes only its own entry.
+func (s *Service) register(runID string, a *activeRun) {
+	s.mu.Lock()
+	s.active[runID] = a
+	s.mu.Unlock()
+}
+
+func (s *Service) deregister(runID string, a *activeRun) {
+	s.mu.Lock()
+	if s.active[runID] == a {
+		delete(s.active, runID)
+	}
+	s.mu.Unlock()
 }
 
 // Options tune the service.
@@ -140,7 +161,7 @@ func New(db *store.DB, roles Roles, svc Services, o Options) *Service {
 		o.WaitTick = 5 * time.Second
 	}
 	s := &Service{db: db, roles: roles, svc: svc, log: o.Log, now: o.Now,
-		sem: make(chan struct{}, o.MaxRuns), active: map[string]activeRun{},
+		sem: make(chan struct{}, o.MaxRuns), active: map[string]*activeRun{},
 		notifier: o.Notifier, publicURL: strings.TrimRight(o.PublicURL, "/"), waitTick: o.WaitTick}
 	// A run cut off while it went on after an answer may have other waits
 	// open: they close with it.
@@ -773,16 +794,11 @@ func (s *Service) execute(ctx context.Context, m *runMeta, rs *runState, root *s
 	}
 	runCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	stopCtx, stop := context.WithCancel(runCtx)
-	defer stop()
-	s.mu.Lock()
-	s.active[m.runID] = activeRun{orbitID: m.orbitID, flowID: m.flowID, endUser: m.endUser, cancel: stop}
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.active, m.runID)
-		s.mu.Unlock()
-	}()
+	stopCtx, stop := context.WithCancelCause(runCtx)
+	defer stop(nil)
+	entry := &activeRun{orbitID: m.orbitID, flowID: m.flowID, endUser: m.endUser, cancel: func() { stop(errStopRequested) }}
+	s.register(m.runID, entry)
+	defer s.deregister(m.runID, entry)
 
 	rec := &recorder{s: s, runID: m.runID}
 	rs.emit = func(e Event) {
@@ -835,8 +851,21 @@ func (s *Service) execute(ctx context.Context, m *runMeta, rs *runState, root *s
 	res.ElapsedMS = m.activeMS + s.now().Sub(partStart).Milliseconds()
 	switch {
 	case runErr == nil && len(sch.waits) > 0:
-		waits, err := s.pause(m, rs, sch, root, res)
+		waits, notes, err := s.pause(m, rs, sch, root, res)
 		if err == nil {
+			// A Stop that came after the steps ended found the run still
+			// active and only cancelled its context: it wins over the pause.
+			// Once deregistered, a later Stop finds the run waiting.
+			s.deregister(m.runID, entry)
+			if errors.Is(context.Cause(stopCtx), errStopRequested) {
+				if _, _, err := s.endWaiting(context.WithoutCancel(ctx), m.runID, func(_, _, _ string) bool { return true }); err == nil {
+					res.Status = "stopped"
+					return res
+				} else if !errors.Is(err, identity.ErrNotFound) {
+					s.log.Error("flows: stopping a paused run", "run", m.runID, "err", err)
+				}
+			}
+			s.sendNotes(notes)
 			res.Status, res.Waits = "waiting", waits
 			return res
 		}
