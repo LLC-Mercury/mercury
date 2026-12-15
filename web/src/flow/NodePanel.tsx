@@ -185,8 +185,12 @@ function Settings({ node, ctx, kind }: { node: FlowNode; ctx: Ctx; kind: FlowKin
         <>
           <KnowledgePicker
             orbitId={orbitId}
-            value={{ libraries: arr<string>(d.libraries), top_k: num(d.top_k, 4), min_score: num(d.min_score) } as Knowledge}
-            onChange={(k) => set({ libraries: k.libraries, top_k: k.top_k, min_score: k.min_score })}
+            value={{ libraries: arr<string>(d.libraries), top_k: num(d.top_k, 4), min_score: num(d.min_score), filter: d.filter } as Knowledge}
+            onChange={(k) => set({ libraries: k.libraries, top_k: k.top_k, min_score: k.min_score, filter: k.filter })}
+            filterHint={ft.kbFilterHint}
+            filterValueInput={(v, onValue, label) => (
+              <RefField value={v} single onChange={onValue} placeholder={label} />
+            )}
           />
           <RefField label={ft.query} value={str(d.query)} rows={2} onChange={(query) => set({ query })} invalid={bad("query")} />
           <div className="field-pair">

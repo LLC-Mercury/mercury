@@ -7,6 +7,7 @@ import {
   type Chunk,
   type Library,
   type LibraryDocument,
+  type MetadataFilter,
   type Orbit,
   type Passage,
   type Provider,
@@ -23,6 +24,8 @@ import {
   librarySummary,
   useCatalog,
 } from "./Libraries";
+import { RerankBadge, RerankNote, RerankSettingsEditor, RerankToggle, reranks } from "./LibrarySearchSettings";
+import { DocMetadata, MetadataFilterEditor, useMetadataKeys } from "./MetadataFilter";
 
 const ACCEPT = ".pdf,.docx,.pptx,.xlsx,.html,.htm,.md,.markdown,.txt,.csv";
 type Pane = "documents" | "search" | "settings";
@@ -540,6 +543,7 @@ function DocRow(props: {
           </button>
         )}
       </div>
+      <DocMetadata orbitId={orbit.id} libraryId={library.id} doc={doc} canEdit={canEdit} onDoc={onDoc} />
       <AnimatePresence initial={false}>
         {open && (
           <m.div
@@ -717,6 +721,9 @@ function SearchSandbox({ orbit, library }: { orbit: Orbit; library: Library }) {
   const [res, setRes] = useState<SearchResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<MetadataFilter | undefined>();
+  const [rerank, setRerank] = useState(true);
+  const metaKeys = useMetadataKeys(orbit.id, [library.id]);
 
   async function run(e: FormEvent) {
     e.preventDefault();
@@ -724,7 +731,7 @@ function SearchSandbox({ orbit, library }: { orbit: Orbit; library: Library }) {
     setBusy(true);
     setError(null);
     try {
-      setRes(await api.search(orbit.id, library.id, { query, mode }));
+      setRes(await api.search(orbit.id, library.id, { query, mode, filter, rerank: reranks(library) ? rerank : undefined }));
     } catch (err) {
       setError(errorText(t, err));
     } finally {
@@ -762,6 +769,8 @@ function SearchSandbox({ orbit, library }: { orbit: Orbit; library: Library }) {
           ))}
         </div>
       )}
+      <RerankToggle library={library} value={rerank} onChange={setRerank} />
+      <MetadataFilterEditor value={filter} onChange={setFilter} keys={metaKeys} />
       {error && (
         <p className="form-error" role="alert">
           {error}
@@ -771,8 +780,9 @@ function SearchSandbox({ orbit, library }: { orbit: Orbit; library: Library }) {
         <div className="sandbox-results" aria-live="polite">
           <p className="muted">
             {t.lib.passages(res.hits.length)}, {t.lib.searchTook(res.took_ms)}
-            {res.partial && `. ${t.lib.partial}`}
+            {res.partial && !res.rerank_error && `. ${t.lib.partial}`}
           </p>
+          <RerankNote result={res} />
           {res.hits.length === 0 && <p>{t.lib.searchEmpty}</p>}
           <ol className="hit-list">
             {res.hits.map((h, i) => (
@@ -790,6 +800,7 @@ function SearchSandbox({ orbit, library }: { orbit: Orbit; library: Library }) {
                   </span>
                   <ScoreBar score={h.score} meaning={h.meaning} words={h.words} mode={mode} />
                 </div>
+                <RerankBadge hit={h} place={i + 1} />
                 <p className="passage-text">{h.content}</p>
               </m.li>
             ))}
@@ -994,6 +1005,12 @@ function Settings(props: {
           hint={t.lib.minScoreHint}
           value={search.min_score}
           onChange={(v) => setSearch({ ...search, min_score: v })}
+        />
+        <RerankSettingsEditor
+          orbitId={orbit.id}
+          providers={providers}
+          value={search.rerank}
+          onChange={(rerank) => setSearch({ ...search, rerank })}
         />
 
         {reindex && docs.length > 0 && <p className="nudge-text">{t.lib.reindexWarn}</p>}

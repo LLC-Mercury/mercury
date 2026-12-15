@@ -21,6 +21,9 @@ export type ProviderInfo = {
   options?: ProviderOption[];
   capabilities: string[];
   embedding_models?: string[];
+  /** The provider has a /rerank endpoint; rerank_models suggests models for it. */
+  rerank?: boolean;
+  rerank_models?: string[];
 };
 export type Provider = {
   id: string;
@@ -54,7 +57,27 @@ export type AssistantConfig = {
   knowledge?: Knowledge;
   agent?: AgentConfig;
 };
-export type Knowledge = { libraries: string[]; top_k?: number; min_score?: number; strict?: boolean; as_tool?: boolean };
+export type Knowledge = {
+  libraries: string[];
+  top_k?: number;
+  min_score?: number;
+  strict?: boolean;
+  as_tool?: boolean;
+  filter?: MetadataFilter;
+};
+export type FilterOp = "eq" | "ne" | "in" | "not_in" | "contains" | "gt" | "gte" | "lt" | "lte" | "exists" | "not_exists";
+export type MetaValue = string | number | boolean;
+export type FilterCond = { key: string; op: FilterOp; value?: MetaValue | MetaValue[] };
+/** Keeps documents whose metadata passes all conditions, or any of them. */
+export type MetadataFilter = { all?: FilterCond[]; any?: FilterCond[] };
+export type MetadataKey = {
+  key: string;
+  type: "string" | "number" | "boolean" | "mixed";
+  count: number;
+  examples: MetaValue[];
+  builtin?: boolean;
+  reserved?: boolean;
+};
 export type ToolRef = { connector: string; tools?: string[] };
 export type AgentConfig = { tools: ToolRef[]; max_steps?: number };
 export type ConnectorKind = "builtin" | "openapi" | "mcp" | "web_search" | "flow";
@@ -128,7 +151,9 @@ export type Citation = {
 };
 export type ChunkSettings = { max_tokens: number; overlap: number; separator: string; remove_links: boolean };
 export type SearchMode = "hybrid" | "vector" | "keyword";
-export type SearchSettings = { mode: SearchMode; weight: number; top_k: number; min_score: number };
+export type RerankMode = "off" | "model" | "llm";
+export type RerankSettings = { mode: RerankMode; credential_id?: string; model?: string; candidates?: number; min_score?: number };
+export type SearchSettings = { mode: SearchMode; weight: number; top_k: number; min_score: number; rerank?: RerankSettings };
 export type Library = {
   id: string;
   name: string;
@@ -168,6 +193,7 @@ export type LibraryDocument = {
   passages: number;
   tokens: number;
   done: number;
+  metadata?: Record<string, MetaValue>;
   created_at: string;
   updated_at: string;
 };
@@ -193,8 +219,21 @@ export type SearchHit = {
   score: number;
   meaning: number;
   words: number;
+  /** Set after reranking: score is then the rerank score. */
+  rerank?: number;
+  first_score?: number;
+  first_rank?: number;
 };
-export type SearchResult = { hits: SearchHit[]; took_ms: number; tokens: number; partial?: boolean };
+export type SearchResult = { hits: SearchHit[]; took_ms: number; tokens: number; partial?: boolean; rerank_error?: string };
+export type SearchQuery = {
+  query: string;
+  mode?: SearchMode;
+  top_k?: number;
+  min_score?: number;
+  weight?: number;
+  filter?: MetadataFilter;
+  rerank?: boolean;
+};
 export type Assistant = {
   id: string;
   orbit_id: string;
@@ -561,8 +600,11 @@ export const api = {
     call<{ data: Passage[]; total: number }>("GET", `${libDoc(orbitId, id, docId)}/passages?offset=${offset}&limit=${limit}`),
   updatePassage: (orbitId: string, id: string, docId: string, pid: number, b: { content?: string; enabled?: boolean }) =>
     call<Passage>("PATCH", `${libDoc(orbitId, id, docId)}/passages/${pid}`, b),
-  search: (orbitId: string, id: string, q: { query: string; mode?: SearchMode; top_k?: number; min_score?: number; weight?: number }) =>
-    call<SearchResult>("POST", `${lib(orbitId, id)}/search`, q),
+  search: (orbitId: string, id: string, q: SearchQuery) => call<SearchResult>("POST", `${lib(orbitId, id)}/search`, q),
+  updateDocument: (orbitId: string, id: string, docId: string, b: { metadata: Record<string, MetaValue> }) =>
+    call<LibraryDocument>("PATCH", libDoc(orbitId, id, docId), b),
+  metadataKeys: (orbitId: string, id: string) =>
+    call<{ data: MetadataKey[] }>("GET", `${lib(orbitId, id)}/metadata-keys`).then((r) => r.data),
   meta: () => call<{ name: string; version: string; allow_signup: boolean; max_upload_mb?: number }>("GET", "/api/v1/meta"),
   register: (b: { email: string; password: string; name: string; locale: string }) => startSession("/api/v1/auth/register", b),
   login: (b: { email: string; password: string }) => startSession("/api/v1/auth/login", b),

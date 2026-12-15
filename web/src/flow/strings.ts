@@ -231,6 +231,7 @@ const ru = {
     too_many: "слишком много элементов",
     human_in_loop: "шаг «Ждать человека» не может стоять внутри цикла",
     human_in_chat: "шаг «Ждать человека» бывает только в обычном процессе, не в чате",
+    bad_filter: "ошибка в фильтре по метаданным",
   } as Record<string, string>,
   field: {
     credential_id: "провайдер",
@@ -362,6 +363,9 @@ const ru = {
   waitNoFields: "Полей нет: просто подтвердите.",
   humanDefaultTitle: "Проверьте и подтвердите",
   humanDefaultComment: "Комментарий",
+  // Knowledge step: metadata filter.
+  kbFilterHint:
+    "В значение можно вставить ссылку, например {{start.dept}}. Если ссылка окажется пустой, условие не применяется. Для «одно из» — значения через запятую или ссылка на список.",
 };
 
 type FlowText = typeof ru;
@@ -597,6 +601,7 @@ const en: FlowText = {
     too_many: "too many entries",
     human_in_loop: "a Wait for a person step cannot sit inside a loop",
     human_in_chat: "Wait for a person steps belong in flows, not in chat flows",
+    bad_filter: "the metadata filter has a mistake",
   },
   field: {
     credential_id: "provider",
@@ -727,6 +732,9 @@ const en: FlowText = {
   waitNoFields: "No fields: just confirm.",
   humanDefaultTitle: "Please review and confirm",
   humanDefaultComment: "Comment",
+  // Knowledge step: metadata filter.
+  kbFilterHint:
+    "A value may hold a reference, like {{start.dept}}. If the reference comes out empty, the condition is skipped. For “one of”, give comma-separated values or a reference to a list.",
 };
 
 function plural(n: number, one: string, few: string, many: string): string {
