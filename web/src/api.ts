@@ -830,3 +830,25 @@ export function streamOrbit(
     ctrl.abort();
   };
 }
+
+// ---- notification channels ----
+
+export type Channels = {
+  email: { configured: boolean; from?: string };
+  telegram: { configured: boolean; bot?: string };
+};
+export type TelegramChat = { id: string; title: string; type: string; username?: string };
+export type ChannelResult = { ok: boolean; code?: string; message?: string };
+
+const chan = (orbitId: string) => `/api/v1/orbits/${orbitId}/channels`;
+
+export const notifyApi = {
+  channels: (orbitId: string) => call<Channels>("GET", chan(orbitId)),
+  connectTelegram: (orbitId: string, token: string) =>
+    call<{ configured: boolean; bot: string }>("PUT", `${chan(orbitId)}/telegram`, { token }),
+  disconnectTelegram: (orbitId: string) => call<void>("DELETE", `${chan(orbitId)}/telegram`),
+  telegramChats: (orbitId: string) =>
+    call<{ data: TelegramChat[] }>("GET", `${chan(orbitId)}/telegram/chats`).then((r) => r.data),
+  test: (orbitId: string, b: { email?: string; telegram_chat?: string }) =>
+    call<{ email?: ChannelResult; telegram?: ChannelResult }>("POST", `${chan(orbitId)}/test`, b),
+};

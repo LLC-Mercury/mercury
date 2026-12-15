@@ -22,6 +22,7 @@ import { LibraryPage } from "./LibraryPage";
 import { Providers } from "./Providers";
 import { Spend } from "./Spend";
 import { Members } from "./Members";
+import { Notifications } from "./Notifications";
 import { OrbitGlyph } from "../components/OrbitGlyph";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
@@ -273,7 +274,7 @@ function CreateOrbit({
   );
 }
 
-type Tab = "assistants" | "flows" | "libraries" | "tools" | "providers" | "spend" | "insights" | "members";
+type Tab = "assistants" | "flows" | "libraries" | "tools" | "notify" | "providers" | "spend" | "insights" | "members";
 
 function OrbitDetail(props: {
   orbit: Orbit;
@@ -399,6 +400,7 @@ function OrbitDetail(props: {
     ["flows", t.tabFlows, flows.length],
     ["libraries", t.tabLibraries, libraries.length],
     ["tools", t.tabTools, connectors.filter((c) => c.kind !== "builtin").length],
+    ...(canSeeInvites ? [["notify", t.tabNotify, 0] as [Tab, string, number]] : []),
     ["providers", t.tabProviders, providers.length],
     ["spend", t.tabSpend, 0],
     ["insights", lt.tab, 0],
@@ -479,6 +481,7 @@ function OrbitDetail(props: {
         {tab === "tools" && (
           <Connectors orbit={orbit} connectors={connectors} onChanged={loadConnectors} />
         )}
+        {tab === "notify" && canSeeInvites && <Notifications orbit={orbit} />}
         {tab === "providers" && (
           <Providers
             orbit={orbit}
