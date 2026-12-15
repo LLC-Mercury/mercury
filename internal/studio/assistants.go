@@ -1,0 +1,216 @@
+package studio
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"time"
+
+	"mercury/internal/identity"
+	"mercury/internal/llm"
+)
+
+// Config is everything that shapes an assistant's answers.
+type Config struct {
+	// Prompt is the system instruction. {{name}} placeholders become fields
+	// the person fills in before the first message.
+	Prompt string `json:"prompt"`
+	// Greeting is shown before the first message; it is not sent to the model.
+	Greeting     string     `json:"greeting"`
+	CredentialID string     `json:"credential_id"`
+	Model        string     `json:"model"`
+	Params       llm.Params `json:"params"`
+	// HistoryTokens is how much of the earlier conversation the model sees.
+	HistoryTokens int `json:"history_tokens"`
+}
+
+// Assistant is a configured chat assistant.
+type Assistant struct {
+	ID        string    `json:"id"`
+	OrbitID   string    `json:"orbit_id"`
+	Name      string    `json:"name"`
+	Config    Config    `json:"config"`
+	Variables []string  `json:"variables"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+const defaultHistoryTokens = 4000
+
+var variableRe = regexp.MustCompile(`\{\{\s*([\pL_][\pL\pN_]{0,39})\s*\}\}`)
+
+// Variables returns the distinct {{placeholders}} in a prompt, in order.
+func Variables(prompt string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, m := range variableRe.FindAllStringSubmatch(prompt, 20) {
+		if !seen[m[1]] {
+			seen[m[1]] = true
+			out = append(out, m[1])
+		}
+	}
+	return out
+}
+
+func render(prompt string, inputs map[string]string) string {
+	return variableRe.ReplaceAllStringFunc(prompt, func(m string) string {
+		return inputs[variableRe.FindStringSubmatch(m)[1]]
+	})
+}
+
+// ListAssistants returns the orbit's assistants, most recently changed first.
+func (s *Service) ListAssistants(ctx context.Context, orbitID, actor string) ([]Assistant, error) {
+	if _, err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, orbit_id, name, config_json, created_at, updated_at
+		FROM assistants WHERE orbit_id = ? ORDER BY updated_at DESC LIMIT 500`, orbitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Assistant{}
+	for rows.Next() {
+		a, err := scanAssistant(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *a)
+	}
+	return out, rows.Err()
+}
+
+type scanner interface{ Scan(...any) error }
+
+func scanAssistant(r scanner) (*Assistant, error) {
+	var a Assistant
+	var cfg string
+	var created, updated int64
+	if err := r.Scan(&a.ID, &a.OrbitID, &a.Name, &cfg, &created, &updated); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(cfg), &a.Config); err != nil {
+		return nil, err
+	}
+	a.Variables = Variables(a.Config.Prompt)
+	a.CreatedAt, a.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
+	return &a, nil
+}
+
+// GetAssistant returns one assistant.
+func (s *Service) GetAssistant(ctx context.Context, orbitID, actor, id string) (*Assistant, error) {
+	if _, err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	return s.assistant(ctx, orbitID, id)
+}
+
+func (s *Service) assistant(ctx context.Context, orbitID, id string) (*Assistant, error) {
+	row := s.db.R.QueryRowContext(ctx, `SELECT id, orbit_id, name, config_json, created_at, updated_at
+		FROM assistants WHERE id = ? AND orbit_id = ?`, id, orbitID)
+	a, err := scanAssistant(row)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	return a, nil
+}
+
+// CreateAssistant makes a new assistant. If the orbit has a connected provider,
+// the assistant starts on it, so it can answer straight away once a model is picked.
+func (s *Service) CreateAssistant(ctx context.Context, orbitID, actor, name string) (*Assistant, error) {
+	if _, err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return nil, err
+	}
+	name, err := cleanText("name", name, 1, 80)
+	if err != nil {
+		return nil, err
+	}
+	cfg := Config{HistoryTokens: defaultHistoryTokens}
+	err = s.db.R.QueryRowContext(ctx, `SELECT id FROM provider_credentials WHERE orbit_id = ? ORDER BY created_at LIMIT 1`, orbitID).Scan(&cfg.CredentialID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	now := s.now()
+	a := &Assistant{ID: newID(), OrbitID: orbitID, Name: name, Config: cfg, Variables: []string{}, CreatedAt: now, UpdatedAt: now}
+	body, _ := json.Marshal(cfg)
+	_, err = s.db.W.ExecContext(ctx, `INSERT INTO assistants(id, orbit_id, name, config_json, created_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, a.ID, orbitID, a.Name, string(body), actor, now.UnixMilli(), now.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// UpdateAssistant replaces an assistant's name and configuration.
+func (s *Service) UpdateAssistant(ctx context.Context, orbitID, actor, id, name string, cfg Config) (*Assistant, error) {
+	if _, err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return nil, err
+	}
+	name, err := cleanText("name", name, 1, 80)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.validateConfig(ctx, orbitID, &cfg); err != nil {
+		return nil, err
+	}
+	body, _ := json.Marshal(cfg)
+	now := s.now()
+	res, err := s.db.W.ExecContext(ctx, `UPDATE assistants SET name = ?, config_json = ?, updated_at = ? WHERE id = ? AND orbit_id = ?`,
+		name, string(body), now.UnixMilli(), id, orbitID)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, identity.ErrNotFound
+	}
+	return s.assistant(ctx, orbitID, id)
+}
+
+func (s *Service) validateConfig(ctx context.Context, orbitID string, c *Config) error {
+	var err error
+	if c.Prompt, err = cleanText("prompt", c.Prompt, 0, 20000); err != nil {
+		return err
+	}
+	if c.Greeting, err = cleanText("greeting", c.Greeting, 0, 2000); err != nil {
+		return err
+	}
+	if c.Model, err = cleanText("model", c.Model, 0, 200); err != nil {
+		return err
+	}
+	if c.CredentialID != "" {
+		if _, err := s.credential(ctx, orbitID, c.CredentialID); err != nil {
+			return validation("credential_id", "invalid", "unknown provider")
+		}
+	}
+	p := c.Params
+	if p.Temperature != nil && (*p.Temperature < 0 || *p.Temperature > 2) {
+		return validation("temperature", "invalid", "must be between 0 and 2")
+	}
+	if p.TopP != nil && (*p.TopP < 0 || *p.TopP > 1) {
+		return validation("top_p", "invalid", "must be between 0 and 1")
+	}
+	if p.MaxTokens < 0 || p.MaxTokens > 200000 {
+		return validation("max_tokens", "invalid", "must be between 0 and 200000")
+	}
+	if c.HistoryTokens < 0 || c.HistoryTokens > 200000 {
+		return validation("history_tokens", "invalid", "must be between 0 and 200000")
+	}
+	return nil
+}
+
+// DeleteAssistant removes an assistant with all its conversations.
+func (s *Service) DeleteAssistant(ctx context.Context, orbitID, actor, id string) error {
+	if _, err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return err
+	}
+	res, err := s.db.W.ExecContext(ctx, `DELETE FROM assistants WHERE id = ? AND orbit_id = ?`, id, orbitID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return identity.ErrNotFound
+	}
+	return nil
+}

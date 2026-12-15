@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"mercury/internal/config"
+	"mercury/internal/egress"
 	"mercury/internal/events"
 	"mercury/internal/httpapi"
 	"mercury/internal/identity"
@@ -25,6 +26,7 @@ import (
 	"mercury/internal/metrics"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
+	"mercury/internal/studio"
 	"mercury/internal/web"
 )
 
@@ -74,11 +76,13 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	studioSvc := studio.New(db, keys, ids, egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress}), nil)
 	bus := events.NewBus(1024)
 	reg := metrics.New()
 	queue := jobs.NewQueue(db, log)
 	registerMaintenance(queue, ids, log)
 
+	reg.AddGauge("mercury_generations_active", "Model answers being generated.", func() float64 { return float64(studioSvc.Active.Load()) })
 	reg.AddGauge("mercury_sse_subscribers", "Open SSE subscriptions.", func() float64 { return float64(bus.Subscribers()) })
 	reg.AddGauge("mercury_jobs_done_total", "Jobs completed.", func() float64 { return float64(queue.Stats.Done.Load()) })
 	reg.AddGauge("mercury_jobs_failed_total", "Jobs failed permanently.", func() float64 { return float64(queue.Stats.Failed.Load()) })
@@ -100,7 +104,7 @@ func run(args []string) error {
 	var srv *http.Server
 	if cfg.RunsHTTP() {
 		handler := httpapi.New(httpapi.Deps{
-			Log: log, DB: db, Identity: ids, Bus: bus, Metrics: reg, SPA: web.Handler(),
+			Log: log, DB: db, Identity: ids, Studio: studioSvc, Bus: bus, Metrics: reg, SPA: web.Handler(),
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken,
 		})

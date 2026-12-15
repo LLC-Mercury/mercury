@@ -1,6 +1,8 @@
 import { ApiError } from "./api";
 import type { Strings } from "./i18n";
 
+const withDetail = new Set(["provider_error", "provider_unreachable"]);
+
 /** Turns an API error into a sentence that tells the user what to do. */
 export function errorText(t: Strings, err: unknown): string {
   if (!(err instanceof ApiError)) return t.errors.network;
@@ -9,5 +11,11 @@ export function errorText(t: Strings, err: unknown): string {
     const reason = (t.reasons as Record<string, string>)[err.reason ?? ""] ?? err.message;
     return `${t.errors.validation} «${field}»: ${reason}.`;
   }
-  return (t.errors as Record<string, string>)[err.code] ?? t.errors.unknown;
+  return codeText(t, err.code, err.message);
+}
+
+/** Text for an error code, with the provider's own words where they help. */
+export function codeText(t: Strings, code: string, detail?: string): string {
+  const base = (t.errors as Record<string, string>)[code] ?? t.errors.unknown;
+  return withDetail.has(code) && detail ? `${base} ${detail}` : base;
 }

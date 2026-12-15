@@ -15,11 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"mercury/internal/egress"
 	"mercury/internal/events"
 	"mercury/internal/identity"
 	"mercury/internal/metrics"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
+	"mercury/internal/studio"
 )
 
 type env struct {
@@ -48,7 +50,8 @@ func newEnv(t *testing.T) *env {
 	}
 	bus := events.NewBus(64)
 	h := New(Deps{
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Identity: ids, Bus: bus, Metrics: metrics.New(),
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Identity: ids, Bus: bus,
+		Studio: studio.New(db, kr, ids, egress.NewClient(egress.Options{AllowPrivate: true}), nil), Metrics: metrics.New(),
 		SPA: http.NotFoundHandler(), Version: "test", PublicURL: "http://localhost", AllowSignup: true,
 	})
 	srv := httptest.NewServer(h)

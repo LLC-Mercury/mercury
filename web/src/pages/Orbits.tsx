@@ -1,6 +1,9 @@
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api, streamOrbit, type Account, type Invite, type Member, type Orbit } from "../api";
+import { api, streamOrbit, type Account, type Assistant, type Invite, type Member, type Orbit, type Provider } from "../api";
+import { AssistantStudio } from "./AssistantStudio";
+import { Assistants } from "./Assistants";
+import { Providers } from "./Providers";
 import { Members } from "./Members";
 import { OrbitGlyph } from "../components/OrbitGlyph";
 import { errorText } from "../errors";
@@ -12,6 +15,7 @@ export function Orbits({ account, focus }: { account: Account; focus?: string })
   const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [studio, setStudio] = useState<{ assistantId: string; providers: Provider[] } | null>(null);
 
   const reload = () =>
     api
@@ -30,6 +34,12 @@ export function Orbits({ account, focus }: { account: Account; focus?: string })
 
   const current = orbits?.find((o) => o.id === selected) ?? null;
   const dateFmt = new Intl.DateTimeFormat(lang, { day: "numeric", month: "long", year: "numeric" });
+
+  if (studio && current) {
+    return (
+      <AssistantStudio orbit={current} assistantId={studio.assistantId} providers={studio.providers} onClose={() => setStudio(null)} />
+    );
+  }
 
   return (
     <main className="orbits">
@@ -101,6 +111,7 @@ export function Orbits({ account, focus }: { account: Account; focus?: string })
                   reload();
                 }}
                 onRoleChanged={reload}
+                onOpenAssistant={(assistantId, providers) => setStudio({ assistantId, providers })}
               />
             </m.div>
           )}
@@ -152,35 +163,59 @@ function CreateOrbit({ onCreated, onCancel }: { onCreated: (o: Orbit) => void; o
   );
 }
 
-function OrbitDetail(props: { orbit: Orbit; account: Account; created: string; onLeft: () => void; onRoleChanged: () => void }) {
-  const { orbit, account, created, onLeft, onRoleChanged } = props;
+type Tab = "assistants" | "providers" | "members";
+
+function OrbitDetail(props: {
+  orbit: Orbit;
+  account: Account;
+  created: string;
+  onLeft: () => void;
+  onRoleChanged: () => void;
+  onOpenAssistant: (id: string, providers: Provider[]) => void;
+}) {
+  const { orbit, account, created, onLeft, onRoleChanged, onOpenAssistant } = props;
   const { t } = useI18n();
+  const [tab, setTab] = useState<Tab>("assistants");
   const [members, setMembers] = useState<Member[]>([]);
   const [invites, setInvites] = useState<Invite[]>([]);
+  const [providers, setProviders] = useState<Provider[]>([]);
+  const [assistants, setAssistants] = useState<Assistant[]>([]);
   const [live, setLive] = useState(false);
   const canSeeInvites = orbit.role === "owner" || orbit.role === "admin";
 
-  const load = () => {
+  const loadMembers = () => {
     api.members(orbit.id).then(setMembers).catch(() => setMembers([]));
     if (canSeeInvites) api.invites(orbit.id).then(setInvites).catch(() => setInvites([]));
     else setInvites([]);
   };
+  const loadProviders = () => api.providers(orbit.id).then(setProviders).catch(() => setProviders([]));
+  const loadAssistants = () => api.assistants(orbit.id).then(setAssistants).catch(() => setAssistants([]));
 
   useEffect(() => {
-    load();
+    loadMembers();
+    loadProviders();
+    loadAssistants();
     const stop = streamOrbit(
       orbit.id,
       (type, data) => {
         const about = (data as { account_id?: string } | null)?.account_id;
         if (about === account.id && type === "member.removed") return onLeft();
         if (about === account.id && type === "member.updated") onRoleChanged();
-        if (type === "reset" || type.startsWith("member.") || type.startsWith("invite.")) load();
+        if (type === "reset" || type.startsWith("member.") || type.startsWith("invite.")) loadMembers();
+        if (type === "reset" || type.startsWith("provider.")) loadProviders();
+        if (type === "reset" || type.startsWith("assistant.")) loadAssistants();
       },
       setLive,
     );
     return stop;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orbit.id, orbit.role]);
+
+  const tabs: [Tab, string, number][] = [
+    ["assistants", t.tabAssistants, assistants.length],
+    ["providers", t.tabProviders, providers.length],
+    ["members", t.tabMembers, members.length],
+  ];
 
   return (
     <>
@@ -198,9 +233,31 @@ function OrbitDetail(props: { orbit: Orbit; account: Account; created: string; o
         </span>
       </div>
 
-      <Members orbit={orbit} account={account} members={members} invites={invites} onChanged={load} onLeft={onLeft} />
+      <div className="tabs" role="tablist">
+        {tabs.map(([id, label, n]) => (
+          <button key={id} role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls={`panel-${id}`} onClick={() => setTab(id)}>
+            {label}
+            {n > 0 && <span className="tab-count">{n}</span>}
+            {tab === id && <m.span className="tab-rule" layoutId="tab-rule" transition={{ type: "spring", stiffness: 500, damping: 40 }} />}
+          </button>
+        ))}
+      </div>
 
-      <p className="next-up">{t.nextUp}</p>
+      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="tab-panel">
+        {tab === "assistants" && (
+          <Assistants
+            orbit={orbit}
+            assistants={assistants}
+            providers={providers}
+            onOpen={(id) => onOpenAssistant(id, providers)}
+            onGoProviders={() => setTab("providers")}
+          />
+        )}
+        {tab === "providers" && <Providers orbit={orbit} providers={providers} onChanged={loadProviders} />}
+        {tab === "members" && (
+          <Members orbit={orbit} account={account} members={members} invites={invites} onChanged={loadMembers} onLeft={onLeft} />
+        )}
+      </div>
     </>
   );
 }

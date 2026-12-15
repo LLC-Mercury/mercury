@@ -40,7 +40,6 @@ export function Members(props: {
 
   return (
     <>
-      <h3>{t.members}</h3>
       {error && (
         <p className="form-error" role="alert">
           {error}

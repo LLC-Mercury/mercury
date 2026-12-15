@@ -9,6 +9,56 @@ export type Role = "owner" | "admin" | "editor" | "viewer";
 export type Invite = { id: string; orbit_id: string; email: string; role: Role; invited_by: string; expires_at: string; created_at: string };
 export type InvitePreview = { orbit_name: string; inviter_name: string; email: string; role: Role; expires_at: string };
 
+export type ProviderKind = "gemini" | "anymodel" | "apilsin" | "openai" | "anthropic" | "openai_compatible";
+export type ProviderInfo = {
+  kind: ProviderKind;
+  name: string;
+  default_base_url?: string;
+  needs_base_url: boolean;
+  key_optional: boolean;
+  keys_url?: string;
+};
+export type Provider = { id: string; kind: ProviderKind; name: string; base_url?: string; key_hint?: string; created_at: string };
+export type Model = { id: string; name?: string };
+export type ModelParams = { temperature?: number; top_p?: number; max_tokens?: number };
+export type AssistantConfig = {
+  prompt: string;
+  greeting: string;
+  credential_id: string;
+  model: string;
+  params: ModelParams;
+  history_tokens: number;
+};
+export type Assistant = {
+  id: string;
+  orbit_id: string;
+  name: string;
+  config: AssistantConfig;
+  variables: string[];
+  created_at: string;
+  updated_at: string;
+};
+export type Conversation = { id: string; title: string; inputs: Record<string, string>; created_at: string; updated_at: string };
+export type ChatMessage = {
+  id: string;
+  query: string;
+  answer: string;
+  status: "done" | "stopped" | "error" | "streaming";
+  error?: string;
+  model: string;
+  tokens_in: number;
+  tokens_out: number;
+  latency_ms: number;
+  created_at: string;
+};
+export type ChatEnd = {
+  conversation_id: string;
+  message_id: string;
+  status: "done" | "stopped" | "error";
+  usage: { input_tokens: number; output_tokens: number };
+  latency_ms: number;
+};
+
 type Session = { access_token: string; access_expires_at: string; account: Account };
 
 export class ApiError extends Error {
@@ -123,7 +173,91 @@ export const api = {
   revokeInvite: (orbitId: string, inviteId: string) => call<void>("DELETE", `/api/v1/orbits/${orbitId}/invites/${inviteId}`),
   previewInvite: (token: string) => call<InvitePreview>("GET", `/api/v1/invites/${encodeURIComponent(token)}`),
   acceptInvite: (token: string) => call<Orbit>("POST", `/api/v1/invites/${encodeURIComponent(token)}/accept`),
+
+  providerCatalog: () => call<{ data: ProviderInfo[] }>("GET", "/api/v1/providers/catalog").then((r) => r.data),
+  providers: (orbitId: string) => call<{ data: Provider[] }>("GET", `/api/v1/orbits/${orbitId}/providers`).then((r) => r.data),
+  addProvider: (orbitId: string, b: { kind: ProviderKind; name: string; base_url: string; api_key: string }) =>
+    call<{ provider: Provider; models: Model[] }>("POST", `/api/v1/orbits/${orbitId}/providers`, b),
+  deleteProvider: (orbitId: string, id: string) => call<void>("DELETE", `/api/v1/orbits/${orbitId}/providers/${id}`),
+  models: (orbitId: string, id: string) =>
+    call<{ data: Model[] }>("GET", `/api/v1/orbits/${orbitId}/providers/${id}/models`).then((r) => r.data),
+
+  assistants: (orbitId: string) => call<{ data: Assistant[] }>("GET", `/api/v1/orbits/${orbitId}/assistants`).then((r) => r.data),
+  createAssistant: (orbitId: string, name: string) => call<Assistant>("POST", `/api/v1/orbits/${orbitId}/assistants`, { name }),
+  assistant: (orbitId: string, id: string) => call<Assistant>("GET", `/api/v1/orbits/${orbitId}/assistants/${id}`),
+  updateAssistant: (orbitId: string, id: string, name: string, config: AssistantConfig) =>
+    call<Assistant>("PUT", `/api/v1/orbits/${orbitId}/assistants/${id}`, { name, config }),
+  deleteAssistant: (orbitId: string, id: string) => call<void>("DELETE", `/api/v1/orbits/${orbitId}/assistants/${id}`),
+  conversations: (orbitId: string, id: string) =>
+    call<{ data: Conversation[] }>("GET", `/api/v1/orbits/${orbitId}/assistants/${id}/conversations`).then((r) => r.data),
+  messages: (orbitId: string, id: string, convId: string) =>
+    call<{ data: ChatMessage[] }>("GET", `/api/v1/orbits/${orbitId}/assistants/${id}/conversations/${convId}/messages`).then(
+      (r) => r.data,
+    ),
+  deleteConversation: (orbitId: string, id: string, convId: string) =>
+    call<void>("DELETE", `/api/v1/orbits/${orbitId}/assistants/${id}/conversations/${convId}`),
 };
+
+/**
+ * chat sends one message and streams the answer. Aborting the signal stops
+ * generation on the server; the partial answer is kept there.
+ */
+export async function chat(
+  orbitId: string,
+  assistantId: string,
+  body: { conversation_id?: string; query: string; inputs?: Record<string, string> },
+  on: {
+    start: (conversationId: string, messageId: string) => void;
+    delta: (text: string) => void;
+    end: (e: ChatEnd) => void;
+    error: (code: string, message: string) => void;
+  },
+  signal: AbortSignal,
+): Promise<void> {
+  const send = () =>
+    fetch(`/api/v1/orbits/${orbitId}/assistants/${assistantId}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify(body),
+      signal,
+    });
+  let res = await send();
+  if (res.status === 401) {
+    if (!(await refresh())) {
+      onSignedOut();
+      throw new ApiError(401, "session_expired", "Session expired");
+    }
+    res = await send();
+  }
+  if (!res.ok || !res.body || !res.headers.get("Content-Type")?.startsWith("text/event-stream")) {
+    await parse(res);
+    throw new ApiError(res.status, "unknown", res.statusText);
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf += value;
+    let i: number;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const chunk = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      let type = "";
+      let data = "";
+      for (const line of chunk.split("\n")) {
+        if (line.startsWith("event: ")) type = line.slice(7);
+        else if (line.startsWith("data: ")) data += line.slice(6);
+      }
+      if (!data) continue;
+      const d = JSON.parse(data);
+      if (type === "start") on.start(d.conversation_id, d.message_id);
+      else if (type === "message") on.delta(d.delta);
+      else if (type === "message_end") on.end(d);
+      else if (type === "error") on.error(d.code, d.message);
+    }
+  }
+}
 
 // streamOrbit opens the orbit's SSE stream with fetch (EventSource cannot send the
 // Authorization header) and reconnects with Last-Event-ID until stopped.

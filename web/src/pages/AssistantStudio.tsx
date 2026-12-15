@@ -1,0 +1,314 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, ApiError, type Assistant, type AssistantConfig, type Model, type Orbit, type Provider } from "../api";
+import { errorText } from "../errors";
+import { useI18n } from "../i18n";
+import { Chat } from "./Chat";
+
+type Draft = { name: string; config: AssistantConfig };
+type SaveState = { kind: "idle" } | { kind: "saving" } | { kind: "saved" } | { kind: "error"; text: string; field?: string };
+
+const variableRe = /\{\{\s*([\p{L}_][\p{L}\p{N}_]{0,39})\s*\}\}/gu;
+
+function variablesOf(prompt: string): string[] {
+  return [...new Set([...prompt.matchAll(variableRe)].map((m) => m[1]))];
+}
+
+/** Full-screen editor for one assistant: settings on the left, a live chat on the right. */
+export function AssistantStudio(props: { orbit: Orbit; assistantId: string; providers: Provider[]; onClose: () => void }) {
+  const { orbit, assistantId, providers, onClose } = props;
+  const { t } = useI18n();
+  const [assistant, setAssistant] = useState<Assistant | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [save, setSave] = useState<SaveState>({ kind: "idle" });
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const canEdit = orbit.role !== "viewer";
+
+  const dirty = useRef(false);
+  const timer = useRef<number | undefined>(undefined);
+  const inflight = useRef<Promise<void> | null>(null);
+  const draftRef = useRef<Draft | null>(null);
+  draftRef.current = draft;
+
+  useEffect(() => {
+    api.assistant(orbit.id, assistantId).then(
+      (a) => {
+        setAssistant(a);
+        setDraft({ name: a.name, config: { ...a.config, params: a.config.params ?? {} } });
+      },
+      (e) => setLoadError(errorText(t, e)),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orbit.id, assistantId]);
+
+  const flush = useCallback(async () => {
+    window.clearTimeout(timer.current);
+    if (inflight.current) await inflight.current;
+    if (!dirty.current || !draftRef.current) return;
+    dirty.current = false;
+    const d = draftRef.current;
+    setSave({ kind: "saving" });
+    inflight.current = api
+      .updateAssistant(orbit.id, assistantId, d.name, d.config)
+      .then(
+        (a) => {
+          setAssistant(a);
+          setSave(dirty.current ? { kind: "saving" } : { kind: "saved" });
+        },
+        (e) => setSave({ kind: "error", text: errorText(t, e), field: e instanceof ApiError ? e.field : undefined }),
+      )
+      .finally(() => {
+        inflight.current = null;
+      });
+    await inflight.current;
+  }, [orbit.id, assistantId, t]);
+
+  // Save shortly after the last change, and before leaving.
+  useEffect(() => () => void flush(), [flush]);
+
+  const update = (fn: (d: Draft) => Draft) => {
+    setDraft((d) => (d ? fn(d) : d));
+    dirty.current = true;
+    setSave({ kind: "saving" });
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => void flush(), 600);
+  };
+  const setConfig = (patch: Partial<AssistantConfig>) => update((d) => ({ ...d, config: { ...d.config, ...patch } }));
+
+  if (loadError) {
+    return (
+      <main className="studio">
+        <p className="form-error studio-load-error">{loadError}</p>
+        <button className="btn btn-quiet" onClick={onClose}>
+          {t.back}
+        </button>
+      </main>
+    );
+  }
+  if (!assistant || !draft) return <main className="studio" aria-busy="true" />;
+
+  const c = draft.config;
+  const bad = (field: string) => (save.kind === "error" && save.field === field) || undefined;
+
+  return (
+    <main className="studio">
+      <header className="studio-head">
+        <button className="btn-text studio-back" onClick={() => flush().then(onClose)}>
+          ← {t.back}
+        </button>
+        <input
+          className="studio-name"
+          aria-label={t.assistantName}
+          value={draft.name}
+          maxLength={80}
+          readOnly={!canEdit}
+          aria-invalid={bad("name")}
+          onChange={(e) => update((d) => ({ ...d, name: e.target.value }))}
+        />
+        <span className={`save-state save-${save.kind}`} role="status">
+          {save.kind === "saving" ? t.saving : save.kind === "saved" ? t.saved : ""}
+        </span>
+      </header>
+
+      <div className="studio-body">
+        <section className="studio-config" aria-label={t.instructions}>
+          {!canEdit && <p className="muted">{t.readOnly}</p>}
+          {save.kind === "error" && (
+            <p className="form-error" role="alert">
+              {save.text}
+            </p>
+          )}
+          <fieldset disabled={!canEdit} className="config-fields">
+            <ModelPicker
+              orbitId={orbit.id}
+              providers={providers}
+              credentialId={c.credential_id}
+              model={c.model}
+              onChange={(credential_id, model) => setConfig({ credential_id, model })}
+            />
+
+            <label className="field">
+              <span className="field-label">{t.instructions}</span>
+              <textarea
+                className="prompt-input"
+                value={c.prompt}
+                rows={10}
+                maxLength={20000}
+                aria-invalid={bad("prompt")}
+                onChange={(e) => setConfig({ prompt: e.target.value })}
+                placeholder={t.instructionsExample}
+              />
+              <span className="field-hint">{t.instructionsHint}</span>
+            </label>
+            {variablesOf(c.prompt).length > 0 && (
+              <p className="variable-chips">
+                <span className="field-label">{t.variables}:</span>
+                {variablesOf(c.prompt).map((v) => (
+                  <code key={v}>{v}</code>
+                ))}
+              </p>
+            )}
+
+            <label className="field">
+              <span className="field-label">{t.greeting}</span>
+              <textarea
+                value={c.greeting}
+                rows={2}
+                maxLength={2000}
+                aria-invalid={bad("greeting")}
+                onChange={(e) => setConfig({ greeting: e.target.value })}
+              />
+              <span className="field-hint">{t.greetingHint}</span>
+            </label>
+
+            <div className="field">
+              <span className="field-label" id="temp-label">
+                {t.creativity}: <strong>{c.params.temperature ?? t.providerDefault}</strong>
+              </span>
+              <div className="range-row">
+                <input
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.1}
+                  aria-labelledby="temp-label"
+                  value={c.params.temperature ?? 1}
+                  onChange={(e) => setConfig({ params: { ...c.params, temperature: Number(e.target.value) } })}
+                />
+                {c.params.temperature !== undefined && (
+                  <button
+                    type="button"
+                    className="btn-text"
+                    onClick={() => setConfig({ params: { ...c.params, temperature: undefined } })}
+                  >
+                    {t.providerDefault}
+                  </button>
+                )}
+              </div>
+              <span className="field-hint">{t.creativityHint}</span>
+            </div>
+
+            <div className="field-pair">
+              <label className="field">
+                <span className="field-label">{t.maxAnswer}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={200000}
+                  step={256}
+                  value={c.params.max_tokens ?? 0}
+                  aria-invalid={bad("max_tokens")}
+                  onChange={(e) => setConfig({ params: { ...c.params, max_tokens: Math.max(0, Number(e.target.value) || 0) } })}
+                />
+                <span className="field-hint">{t.maxAnswerHint}</span>
+              </label>
+              <div className="field">
+                <span className="field-label" id="mem-label">
+                  {t.memory}: <strong>{c.history_tokens}</strong>
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={32000}
+                  step={1000}
+                  aria-labelledby="mem-label"
+                  value={c.history_tokens}
+                  onChange={(e) => setConfig({ history_tokens: Number(e.target.value) })}
+                />
+                <span className="field-hint">{t.memoryHint}</span>
+              </div>
+            </div>
+          </fieldset>
+
+          {canEdit && (
+            <button
+              className="btn-text danger-text"
+              onClick={async () => {
+                if (!window.confirm(t.confirmDelete)) return;
+                window.clearTimeout(timer.current);
+                dirty.current = false;
+                try {
+                  await api.deleteAssistant(orbit.id, assistantId);
+                  onClose();
+                } catch (e) {
+                  setSave({ kind: "error", text: errorText(t, e) });
+                }
+              }}
+            >
+              {t.deleteAssistant}
+            </button>
+          )}
+        </section>
+
+        <section className="studio-chat" aria-label={t.preview}>
+          <Chat
+            orbitId={orbit.id}
+            assistant={assistant}
+            greeting={c.greeting}
+            variables={variablesOf(c.prompt)}
+            ready={Boolean(c.credential_id && c.model)}
+            beforeSend={flush}
+          />
+        </section>
+      </div>
+    </main>
+  );
+}
+
+function ModelPicker(props: {
+  orbitId: string;
+  providers: Provider[];
+  credentialId: string;
+  model: string;
+  onChange: (credentialId: string, model: string) => void;
+}) {
+  const { orbitId, providers, credentialId, model, onChange } = props;
+  const { t } = useI18n();
+  const [models, setModels] = useState<Model[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setModels(null);
+    setError(null);
+    if (!credentialId) return;
+    let live = true;
+    api.models(orbitId, credentialId).then(
+      (list) => live && setModels(list),
+      (e) => live && setError(errorText(t, e)),
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orbitId, credentialId]);
+
+  const options = models ? [...models] : [];
+  if (model && !options.some((m) => m.id === model)) options.unshift({ id: model });
+
+  return (
+    <div className="field-pair">
+      <label className="field">
+        <span className="field-label">{t.provider}</span>
+        <select value={credentialId} onChange={(e) => onChange(e.target.value, "")}>
+          <option value="">{t.chooseProvider}</option>
+          {providers.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        <span className="field-label">{t.model}</span>
+        <select value={model} disabled={!credentialId || (!models && !error)} onChange={(e) => onChange(credentialId, e.target.value)}>
+          <option value="">{credentialId && !models && !error ? t.loadingModels : t.chooseModel}</option>
+          {options.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id}
+            </option>
+          ))}
+        </select>
+        {error && <span className="field-hint form-error">{error}</span>}
+      </label>
+    </div>
+  );
+}

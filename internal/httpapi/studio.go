@@ -1,0 +1,288 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"mercury/internal/llm"
+	"mercury/internal/studio"
+)
+
+func (s *Server) registerStudio(api *http.ServeMux) {
+	api.HandleFunc("GET /api/v1/providers/catalog", s.authed(s.providerCatalog))
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/providers", s.authed(s.listProviders))
+	api.HandleFunc("POST /api/v1/orbits/{orbitID}/providers", s.authed(s.addProvider))
+	api.HandleFunc("DELETE /api/v1/orbits/{orbitID}/providers/{credID}", s.authed(s.deleteProvider))
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/providers/{credID}/models", s.authed(s.providerModels))
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/assistants", s.authed(s.listAssistants))
+	api.HandleFunc("POST /api/v1/orbits/{orbitID}/assistants", s.authed(s.createAssistant))
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/assistants/{assistantID}", s.authed(s.getAssistant))
+	api.HandleFunc("PUT /api/v1/orbits/{orbitID}/assistants/{assistantID}", s.authed(s.updateAssistant))
+	api.HandleFunc("DELETE /api/v1/orbits/{orbitID}/assistants/{assistantID}", s.authed(s.deleteAssistant))
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/assistants/{assistantID}/conversations", s.authed(s.listConversations))
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/assistants/{assistantID}/conversations/{convID}/messages", s.authed(s.listMessages))
+	api.HandleFunc("DELETE /api/v1/orbits/{orbitID}/assistants/{assistantID}/conversations/{convID}", s.authed(s.deleteConversation))
+	api.HandleFunc("POST /api/v1/orbits/{orbitID}/assistants/{assistantID}/chat", s.authed(s.chat))
+}
+
+// studioError adds the studio's own errors on top of the identity mapping.
+func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) {
+	var pf *studio.ProviderFailure
+	switch {
+	case errors.As(err, &pf):
+		status := http.StatusBadGateway
+		switch pf.Code {
+		case "provider_key_invalid", "egress_blocked", "provider_no_funds":
+			status = http.StatusUnprocessableEntity
+		case "provider_rate_limited":
+			status = http.StatusTooManyRequests
+		}
+		writeError(w, status, pf.Code, pf.Detail)
+	case errors.Is(err, studio.ErrNotConfigured):
+		writeError(w, http.StatusConflict, "assistant_not_configured", "choose a provider and a model for this assistant first")
+	default:
+		s.identityError(w, r, err)
+	}
+}
+
+func (s *Server) publishOrbit(orbitID, typ string, data any) {
+	b, _ := json.Marshal(data)
+	s.d.Bus.Publish("orbit:"+orbitID, typ, b)
+}
+
+func (s *Server) providerCatalog(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"data": llm.Catalog})
+}
+
+func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
+	list, err := s.d.Studio.ListCredentials(r.Context(), r.PathValue("orbitID"), accountID(r))
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+}
+
+func (s *Server) addProvider(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Kind    llm.Kind `json:"kind"`
+		Name    string   `json:"name"`
+		BaseURL string   `json:"base_url"`
+		APIKey  string   `json:"api_key"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	orbitID := r.PathValue("orbitID")
+	c, models, err := s.d.Studio.AddCredential(r.Context(), orbitID, accountID(r),
+		studio.CredentialInput{Kind: in.Kind, Name: in.Name, BaseURL: in.BaseURL, APIKey: in.APIKey})
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	s.publishOrbit(orbitID, "provider.added", map[string]string{"id": c.ID})
+	writeJSON(w, http.StatusCreated, map[string]any{"provider": c, "models": models})
+}
+
+func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
+	orbitID, credID := r.PathValue("orbitID"), r.PathValue("credID")
+	if err := s.d.Studio.DeleteCredential(r.Context(), orbitID, accountID(r), credID); err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	s.publishOrbit(orbitID, "provider.removed", map[string]string{"id": credID})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) providerModels(w http.ResponseWriter, r *http.Request) {
+	models, err := s.d.Studio.Models(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("credID"), r.URL.Query().Get("fresh") == "1")
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": models})
+}
+
+func (s *Server) listAssistants(w http.ResponseWriter, r *http.Request) {
+	list, err := s.d.Studio.ListAssistants(r.Context(), r.PathValue("orbitID"), accountID(r))
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+}
+
+func (s *Server) createAssistant(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	orbitID := r.PathValue("orbitID")
+	a, err := s.d.Studio.CreateAssistant(r.Context(), orbitID, accountID(r), in.Name)
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	s.publishOrbit(orbitID, "assistant.created", map[string]string{"id": a.ID})
+	writeJSON(w, http.StatusCreated, a)
+}
+
+func (s *Server) getAssistant(w http.ResponseWriter, r *http.Request) {
+	a, err := s.d.Studio.GetAssistant(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"))
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a)
+}
+
+func (s *Server) updateAssistant(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name   string        `json:"name"`
+		Config studio.Config `json:"config"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	orbitID := r.PathValue("orbitID")
+	a, err := s.d.Studio.UpdateAssistant(r.Context(), orbitID, accountID(r), r.PathValue("assistantID"), in.Name, in.Config)
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	s.publishOrbit(orbitID, "assistant.updated", map[string]string{"id": a.ID})
+	writeJSON(w, http.StatusOK, a)
+}
+
+func (s *Server) deleteAssistant(w http.ResponseWriter, r *http.Request) {
+	orbitID, id := r.PathValue("orbitID"), r.PathValue("assistantID")
+	if err := s.d.Studio.DeleteAssistant(r.Context(), orbitID, accountID(r), id); err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	s.publishOrbit(orbitID, "assistant.deleted", map[string]string{"id": id})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
+	list, err := s.d.Studio.ListConversations(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"))
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+}
+
+func (s *Server) listMessages(w http.ResponseWriter, r *http.Request) {
+	list, err := s.d.Studio.Messages(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"), r.PathValue("convID"))
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+}
+
+func (s *Server) deleteConversation(w http.ResponseWriter, r *http.Request) {
+	err := s.d.Studio.DeleteConversation(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"), r.PathValue("convID"))
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// chat streams one assistant turn as Server-Sent Events:
+//
+//	event: start        {"conversation_id", "message_id"}
+//	event: message      {"delta": "..."}            (repeated)
+//	event: message_end  {"conversation_id", "message_id", "status", "usage", "latency_ms"}
+//	event: error        {"code", "message"}
+//
+// Comment lines (": ping") keep the connection open while the model thinks.
+// Closing the connection stops generation; the partial answer is kept.
+// Problems found before generation starts are ordinary JSON errors.
+func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ConversationID string            `json:"conversation_id"`
+		Query          string            `json:"query"`
+		Inputs         map[string]string `json:"inputs"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "internal", "streaming unsupported")
+		return
+	}
+
+	var mu sync.Mutex
+	started := false
+	send := func(event string, data any) error {
+		b, _ := json.Marshal(data)
+		mu.Lock()
+		defer mu.Unlock()
+		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+	stopPing := make(chan struct{})
+	defer close(stopPing)
+
+	onStart := func(convID, msgID string) error {
+		h := w.Header()
+		h.Set("Content-Type", "text/event-stream")
+		h.Set("Cache-Control", "no-store")
+		h.Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+		started = true
+		go func() {
+			t := time.NewTicker(15 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-stopPing:
+					return
+				case <-t.C:
+					mu.Lock()
+					fmt.Fprint(w, ": ping\n\n")
+					flusher.Flush()
+					mu.Unlock()
+				}
+			}
+		}()
+		return send("start", map[string]string{"conversation_id": convID, "message_id": msgID})
+	}
+	onDelta := func(d string) error { return send("message", map[string]string{"delta": d}) }
+
+	res, err := s.d.Studio.Chat(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"),
+		studio.ChatInput{ConversationID: in.ConversationID, Query: in.Query, Inputs: in.Inputs}, onStart, onDelta)
+	if !started {
+		s.studioError(w, r, err)
+		return
+	}
+	if err != nil {
+		var pf *studio.ProviderFailure
+		if errors.As(err, &pf) {
+			send("error", map[string]string{"code": pf.Code, "message": pf.Detail})
+		} else {
+			s.d.Log.Error("chat failed", "err", err)
+			send("error", map[string]string{"code": "internal", "message": "internal error"})
+		}
+	}
+	if res != nil && r.Context().Err() == nil {
+		send("message_end", res)
+	}
+}

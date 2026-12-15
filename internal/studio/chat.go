@@ -1,0 +1,292 @@
+package studio
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"mercury/internal/identity"
+	"mercury/internal/llm"
+)
+
+// Conversation is one chat thread with an assistant.
+type Conversation struct {
+	ID        string            `json:"id"`
+	Title     string            `json:"title"`
+	Inputs    map[string]string `json:"inputs"`
+	CreatedAt time.Time         `json:"created_at"`
+	UpdatedAt time.Time         `json:"updated_at"`
+}
+
+// Message is a question with its answer.
+type Message struct {
+	ID        string    `json:"id"`
+	Query     string    `json:"query"`
+	Answer    string    `json:"answer"`
+	Status    string    `json:"status"`
+	Error     string    `json:"error,omitempty"`
+	Model     string    `json:"model"`
+	TokensIn  int       `json:"tokens_in"`
+	TokensOut int       `json:"tokens_out"`
+	LatencyMS int64     `json:"latency_ms"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ChatInput is one turn sent by a person.
+type ChatInput struct {
+	ConversationID string
+	Query          string
+	Inputs         map[string]string
+}
+
+// ChatResult describes the finished turn.
+type ChatResult struct {
+	ConversationID string    `json:"conversation_id"`
+	MessageID      string    `json:"message_id"`
+	Status         string    `json:"status"`
+	Usage          llm.Usage `json:"usage"`
+	LatencyMS      int64     `json:"latency_ms"`
+}
+
+// ListConversations returns the actor's own conversations with an assistant.
+func (s *Service) ListConversations(ctx context.Context, orbitID, actor, assistantID string) ([]Conversation, error) {
+	if _, err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	if _, err := s.assistant(ctx, orbitID, assistantID); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, title, inputs_json, created_at, updated_at FROM conversations
+		WHERE assistant_id = ? AND account_id = ? ORDER BY updated_at DESC LIMIT 100`, assistantID, actor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Conversation{}
+	for rows.Next() {
+		var c Conversation
+		var inputs string
+		var created, updated int64
+		if err := rows.Scan(&c.ID, &c.Title, &inputs, &created, &updated); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(inputs), &c.Inputs)
+		c.CreatedAt, c.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// conversation loads a conversation owned by actor under the given assistant.
+func (s *Service) conversation(ctx context.Context, assistantID, actor, id string) (*Conversation, error) {
+	var c Conversation
+	var inputs string
+	var created, updated int64
+	err := s.db.R.QueryRowContext(ctx, `SELECT id, title, inputs_json, created_at, updated_at FROM conversations
+		WHERE id = ? AND assistant_id = ? AND account_id = ?`, id, assistantID, actor).
+		Scan(&c.ID, &c.Title, &inputs, &created, &updated)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	_ = json.Unmarshal([]byte(inputs), &c.Inputs)
+	c.CreatedAt, c.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
+	return &c, nil
+}
+
+// Messages returns a conversation's messages, oldest first.
+func (s *Service) Messages(ctx context.Context, orbitID, actor, assistantID, convID string) ([]Message, error) {
+	if _, err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	if _, err := s.assistant(ctx, orbitID, assistantID); err != nil {
+		return nil, err
+	}
+	if _, err := s.conversation(ctx, assistantID, actor, convID); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, created_at
+		FROM messages WHERE conversation_id = ? ORDER BY created_at LIMIT 1000`, convID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Message{}
+	for rows.Next() {
+		var m Message
+		var created int64
+		if err := rows.Scan(&m.ID, &m.Query, &m.Answer, &m.Status, &m.Error, &m.Model, &m.TokensIn, &m.TokensOut, &m.LatencyMS, &created); err != nil {
+			return nil, err
+		}
+		m.CreatedAt = time.UnixMilli(created)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// DeleteConversation removes one of the actor's conversations.
+func (s *Service) DeleteConversation(ctx context.Context, orbitID, actor, assistantID, convID string) error {
+	if _, err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return err
+	}
+	if _, err := s.assistant(ctx, orbitID, assistantID); err != nil {
+		return err
+	}
+	res, err := s.db.W.ExecContext(ctx, `DELETE FROM conversations WHERE id = ? AND assistant_id = ? AND account_id = ?`, convID, assistantID, actor)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return identity.ErrNotFound
+	}
+	return nil
+}
+
+// estimateTokens is a cheap upper-ish bound that works for Latin and Cyrillic text.
+func estimateTokens(s string) int { return utf8.RuneCountInString(s)/3 + 4 }
+
+// history returns earlier turns that fit in budget tokens, oldest first.
+func (s *Service) history(ctx context.Context, convID string, budget int) ([]llm.Message, error) {
+	if budget <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT query, answer FROM messages
+		WHERE conversation_id = ? AND answer <> '' ORDER BY created_at DESC LIMIT 200`, convID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var turns [][2]string
+	used := 0
+	for rows.Next() {
+		var q, a string
+		if err := rows.Scan(&q, &a); err != nil {
+			return nil, err
+		}
+		cost := estimateTokens(q) + estimateTokens(a)
+		if used+cost > budget {
+			break
+		}
+		used += cost
+		turns = append(turns, [2]string{q, a})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]llm.Message, 0, len(turns)*2)
+	for i := len(turns) - 1; i >= 0; i-- {
+		out = append(out, llm.Message{Role: "user", Content: turns[i][0]}, llm.Message{Role: "assistant", Content: turns[i][1]})
+	}
+	return out, nil
+}
+
+// Chat runs one turn. onStart is called once the turn is accepted (before any
+// model output) with the conversation and message IDs; onDelta receives text as
+// it streams. Cancelling ctx stops generation and keeps the partial answer.
+// Errors returned before onStart mean nothing was recorded.
+func (s *Service) Chat(ctx context.Context, orbitID, actor, assistantID string, in ChatInput,
+	onStart func(conversationID, messageID string) error, onDelta func(string) error) (*ChatResult, error) {
+	if _, err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	a, err := s.assistant(ctx, orbitID, assistantID)
+	if err != nil {
+		return nil, err
+	}
+	query, err := cleanText("query", in.Query, 1, 20000)
+	if err != nil {
+		return nil, err
+	}
+	if a.Config.CredentialID == "" || a.Config.Model == "" {
+		return nil, ErrNotConfigured
+	}
+
+	var conv *Conversation
+	if in.ConversationID != "" {
+		if conv, err = s.conversation(ctx, assistantID, actor, in.ConversationID); err != nil {
+			return nil, err
+		}
+	} else {
+		inputs := map[string]string{}
+		for _, v := range a.Variables {
+			val, err := cleanText(v, in.Inputs[v], 0, 2000)
+			if err != nil {
+				return nil, err
+			}
+			inputs[v] = val
+		}
+		now := s.now()
+		conv = &Conversation{ID: newID(), Title: truncateRunes(strings.Join(strings.Fields(query), " "), 60), Inputs: inputs, CreatedAt: now, UpdatedAt: now}
+	}
+
+	var hist []llm.Message
+	if in.ConversationID != "" {
+		if hist, err = s.history(ctx, conv.ID, a.Config.HistoryTokens); err != nil {
+			return nil, err
+		}
+	}
+	p, err := s.provider(ctx, orbitID, a.Config.CredentialID)
+	if err != nil {
+		if errors.Is(err, identity.ErrNotFound) {
+			return nil, ErrNotConfigured
+		}
+		return nil, err
+	}
+
+	if in.ConversationID == "" {
+		inputs, _ := json.Marshal(conv.Inputs)
+		_, err = s.db.W.ExecContext(ctx, `INSERT INTO conversations(id, assistant_id, account_id, title, inputs_json, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`, conv.ID, assistantID, actor, conv.Title, string(inputs), conv.CreatedAt.UnixMilli(), conv.UpdatedAt.UnixMilli())
+		if err != nil {
+			return nil, err
+		}
+	}
+	res := &ChatResult{ConversationID: conv.ID, MessageID: newID()}
+	if err := onStart(res.ConversationID, res.MessageID); err != nil {
+		return nil, err
+	}
+
+	s.Active.Add(1)
+	defer s.Active.Add(-1)
+	started := s.now()
+	var answer strings.Builder
+	usage, genErr := p.Stream(ctx, llm.Request{
+		Model:    a.Config.Model,
+		System:   render(a.Config.Prompt, conv.Inputs),
+		Messages: append(hist, llm.Message{Role: "user", Content: query}),
+		Params:   a.Config.Params,
+	}, func(delta string) error {
+		answer.WriteString(delta)
+		return onDelta(delta)
+	})
+	res.Usage = usage
+	res.LatencyMS = s.now().Sub(started).Milliseconds()
+
+	res.Status, genErr = "done", classify(genErr)
+	errText := ""
+	switch {
+	case genErr == nil:
+	case ctx.Err() != nil:
+		res.Status, genErr = "stopped", nil
+	default:
+		res.Status = "error"
+		errText = genErr.Error()
+	}
+
+	// Record the turn even when the client went away mid-answer.
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	now := s.now().UnixMilli()
+	_, err = s.db.W.ExecContext(saveCtx, `INSERT INTO messages(id, conversation_id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, res.MessageID, conv.ID, query, answer.String(), res.Status, errText,
+		a.Config.Model, usage.InputTokens, usage.OutputTokens, res.LatencyMS, now)
+	if err == nil {
+		_, err = s.db.W.ExecContext(saveCtx, `UPDATE conversations SET updated_at = ? WHERE id = ?`, now, conv.ID)
+	}
+	if err != nil {
+		return res, err
+	}
+	return res, genErr
+}

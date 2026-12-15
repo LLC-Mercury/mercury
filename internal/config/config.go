@@ -39,6 +39,9 @@ type Config struct {
 	TrustProxy    bool
 	SecureCookies bool
 	MetricsToken  string
+	// AllowPrivateEgress lets provider URLs point at private networks
+	// (a local Ollama). Off by default: it would expose internal services.
+	AllowPrivateEgress bool
 
 	// MasterKey is the 32-byte root key: it wraps per-orbit data keys and
 	// derives the JWT signing key. Never logged.
@@ -67,6 +70,7 @@ func Load(args []string) (*Config, error) {
 	fs.BoolVar(&c.AllowSignup, "allow-signup", envBool("MERCURY_ALLOW_SIGNUP", true), "allow new accounts to register")
 	fs.BoolVar(&c.TrustProxy, "trust-proxy", envBool("MERCURY_TRUST_PROXY", false), "trust X-Forwarded-For from a reverse proxy")
 	fs.StringVar(&c.MetricsToken, "metrics-token", env("MERCURY_METRICS_TOKEN", ""), "bearer token required for /metrics (empty: open)")
+	fs.BoolVar(&c.AllowPrivateEgress, "allow-private-egress", envBool("MERCURY_ALLOW_PRIVATE_EGRESS", false), "allow provider URLs in private networks (local Ollama, LM Studio)")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}

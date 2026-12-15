@@ -16,6 +16,7 @@ import (
 	"mercury/internal/identity"
 	"mercury/internal/metrics"
 	"mercury/internal/store"
+	"mercury/internal/studio"
 )
 
 // Deps are the services the HTTP layer needs.
@@ -23,6 +24,7 @@ type Deps struct {
 	Log          *slog.Logger
 	DB           *store.DB
 	Identity     *identity.Service
+	Studio       *studio.Service
 	Bus          *events.Bus
 	Metrics      *metrics.Registry
 	SPA          http.Handler
@@ -67,6 +69,7 @@ func New(d Deps) http.Handler {
 	api.HandleFunc("DELETE /api/v1/orbits/{orbitID}/invites/{inviteID}", s.authed(s.revokeInvite))
 	api.HandleFunc("GET /api/v1/invites/{token}", s.limited(s.previewInvite))
 	api.HandleFunc("POST /api/v1/invites/{token}/accept", s.limited(s.authed(s.acceptInvite)))
+	s.registerStudio(api)
 	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
 	})
