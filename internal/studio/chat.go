@@ -225,12 +225,22 @@ func fillUsage(u llm.Usage, answer, system, query string, hist []llm.Message) ll
 		u.OutputTokens = estimateTokens(answer)
 	}
 	if u.InputTokens == 0 && u.OutputTokens > 0 {
-		u.InputTokens = estimateTokens(system) + estimateTokens(query)
-		for _, m := range hist {
-			u.InputTokens += estimateTokens(m.Content)
-		}
+		u.InputTokens = estimateInput(system, query, hist)
 	}
 	return u
+}
+
+// estimateInput is the estimated size of a request: the prompt, the question
+// and earlier turns with the tool calls they made.
+func estimateInput(system, query string, hist []llm.Message) int {
+	n := estimateTokens(system) + estimateTokens(query)
+	for _, m := range hist {
+		n += estimateTokens(m.Content)
+		for _, c := range m.ToolCalls {
+			n += estimateTokens(c.Name + string(c.Arguments))
+		}
+	}
+	return n
 }
 
 // history returns earlier turns that fit in budget tokens, oldest first.

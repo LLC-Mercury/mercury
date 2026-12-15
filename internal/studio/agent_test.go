@@ -47,6 +47,9 @@ func (f *fakeTools) Bind(_ context.Context, _ string, refs []ToolRef) ([]AgentTo
 	}, nil
 }
 
+// noUsage as a chunk makes scriptedLLM end the stream without a usage report.
+const noUsage = "\x00no usage"
+
 // scriptedLLM is an OpenAI-compatible server whose answer depends on the request.
 func scriptedLLM(t *testing.T, script func(body map[string]any) (status int, chunks []string)) (*httptest.Server, *atomic.Int32) {
 	var calls atomic.Int32
@@ -64,10 +67,18 @@ func scriptedLLM(t *testing.T, script func(body map[string]any) (status int, chu
 			fmt.Fprint(w, chunks[0])
 			return
 		}
+		usage := true
 		for _, c := range chunks {
+			if c == noUsage {
+				usage = false
+				continue
+			}
 			fmt.Fprintf(w, "data: %s\n\n", c)
 		}
-		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n")
+		if usage {
+			fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3}}\n\n")
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(srv.Close)
 	return srv, &calls
@@ -292,5 +303,27 @@ func TestKnowledgeAsTool(t *testing.T) {
 	// Searched once, by the agent, not before the answer.
 	if searches != 1 || len(res.Citations) != 1 || res.Citations[0].N != 1 || res.Answer != "Два дня [1]." {
 		t.Fatalf("searches %d, citations %+v, answer %q", searches, res.Citations, res.Answer)
+	}
+}
+
+// A tool-call round with no text is still charged when the provider sends no
+// usage: its input was read and its calls were written.
+func TestAgentRoundWithoutUsageIsCharged(t *testing.T) {
+	var system atomic.Value
+	e, id, _, _ := agentSetup(t, func(body map[string]any) (int, []string) {
+		system.Store(lastSystemOf(body))
+		if lastMessage(body)["role"] == "user" {
+			return 200, []string{toolCall("c1", "calculator", `{"expression":"2*21"}`), noUsage}
+		}
+		return 200, []string{text("Ответ: 42"), noUsage}
+	})
+	res, err := e.svc.Chat(context.Background(), e.orbit, e.owner, id, ChatInput{Query: "сколько будет 2*21?"},
+		func(string, string) error { return nil }, func(string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	sys := estimateTokens(system.Load().(string))
+	if res.Usage.InputTokens < 2*sys || res.Usage.OutputTokens <= estimateTokens("Ответ: 42") {
+		t.Fatalf("usage %+v, system alone is %d per round", res.Usage, sys)
 	}
 }
