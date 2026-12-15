@@ -109,6 +109,11 @@ var sharedBox struct {
 
 func setup(t *testing.T) (*Service, *fakeServices, *store.DB) {
 	t.Helper()
+	return setupWith(t, Options{})
+}
+
+func setupWith(t *testing.T, o Options) (*Service, *fakeServices, *store.DB) {
+	t.Helper()
 	ctx := context.Background()
 	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "f.db"))
 	if err != nil {
@@ -134,7 +139,7 @@ func setup(t *testing.T) (*Service, *fakeServices, *store.DB) {
 		t.Fatal(sharedBox.err)
 	}
 	f := &fakeServices{box: sharedBox.box}
-	s := New(db, roles{"ed": identity.RoleEditor, "vw": identity.RoleViewer}, f, Options{})
+	s := New(db, roles{"ed": identity.RoleEditor, "vw": identity.RoleViewer}, f, o)
 	return s, f, db
 }
 

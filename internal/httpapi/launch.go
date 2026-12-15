@@ -390,6 +390,11 @@ func (s *Server) pageRun(w http.ResponseWriter, r *http.Request, v visitor) {
 			flow.RunInput{Inputs: in.Inputs, Query: in.Query, ConversationID: in.ConversationID}, onStart, quiet)
 		if res != nil {
 			res.ErrorNode = ""
+			// A wait's link answers it: the visitor who started the run is
+			// not the person asked.
+			for i := range res.Waits {
+				res.Waits[i].Link = ""
+			}
 		}
 		return res, err
 	}

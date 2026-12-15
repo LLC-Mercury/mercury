@@ -155,12 +155,5 @@ func (s *Service) StopWithKey(ctx context.Context, secret, runID string) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	a, ok := s.active[runID]
-	s.mu.Unlock()
-	if !ok || a.flowID != flowID {
-		return identity.ErrNotFound
-	}
-	a.cancel()
-	return nil
+	return s.stopRun(ctx, runID, func(_, f, _ string) bool { return f == flowID })
 }

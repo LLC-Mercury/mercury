@@ -73,7 +73,7 @@ func (s *Service) ApplyRetention(ctx context.Context) (int64, error) {
 				JOIN assistants a ON a.id = c.assistant_id WHERE a.orbit_id = ?1 AND m.created_at < ?2 LIMIT 2000)`,
 			`DELETE FROM conversations WHERE id IN (SELECT c.id FROM conversations c JOIN assistants a ON a.id = c.assistant_id
 				WHERE a.orbit_id = ?1 AND c.updated_at < ?2 AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id) LIMIT 2000)`,
-			`DELETE FROM flow_runs WHERE id IN (SELECT id FROM flow_runs WHERE orbit_id = ?1 AND created_at < ?2 AND status != 'running' LIMIT 500)`,
+			`DELETE FROM flow_runs WHERE id IN (SELECT id FROM flow_runs WHERE orbit_id = ?1 AND created_at < ?2 AND status NOT IN ('running', 'waiting') LIMIT 500)`,
 			`DELETE FROM flow_conversations WHERE id IN (SELECT fc.id FROM flow_conversations fc JOIN flows f ON f.id = fc.flow_id
 				WHERE f.orbit_id = ?1 AND fc.updated_at < ?2 AND NOT EXISTS (SELECT 1 FROM flow_runs r WHERE r.conversation_id = fc.id) LIMIT 2000)`,
 			`DELETE FROM feedback WHERE target_id IN (SELECT target_id FROM feedback WHERE orbit_id = ?1 AND created_at < ?2 LIMIT 2000)`,

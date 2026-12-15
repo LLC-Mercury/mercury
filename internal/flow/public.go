@@ -79,14 +79,7 @@ func (s *Service) LiveForm(ctx context.Context, orbitID, id string) (*AppForm, e
 
 // StopAsApp stops a run an end user started.
 func (s *Service) StopAsApp(flowID, endUser, runID string) error {
-	s.mu.Lock()
-	a, ok := s.active[runID]
-	s.mu.Unlock()
-	if !ok || a.flowID != flowID || a.endUser != endUser {
-		return identity.ErrNotFound
-	}
-	a.cancel()
-	return nil
+	return s.stopRun(context.Background(), runID, func(_, f, u string) bool { return f == flowID && u == endUser })
 }
 
 // AppConversations lists an end user's conversations with a chat flow.

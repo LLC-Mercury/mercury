@@ -182,6 +182,17 @@ func TestFlowAsTool(t *testing.T) {
 		t.Fatalf("chat flow: %v", err)
 	}
 
+	// A flow that waits for a person cannot be a tool.
+	h := e.create(t, "Approval", "flow")
+	e.publish(t, h, chain(
+		node("start", "start", nameInput()),
+		node("ask", "human", map[string]any{"fields": []any{map[string]any{"name": "ok", "type": "checkbox"}}}),
+	))
+	if _, err := e.conns.Create(ctx, "o1", "u1", connector.Input{Kind: connector.KindFlow, FlowID: h}); err == nil ||
+		!strings.Contains(err.Error(), "flow_waits_for_person") {
+		t.Fatalf("human flow: %v", err)
+	}
+
 	// Deleting the flow leaves a tool that says so.
 	if err := e.flows.Delete(ctx, "o1", "u1", g); err != nil {
 		t.Fatal(err)

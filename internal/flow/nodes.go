@@ -33,6 +33,7 @@ var kinds = map[string]func() spec{
 	"loop":       func() spec { return &loopNode{} },
 	"tool":       func() spec { return &toolNode{} },
 	"agent":      func() spec { return &agentNode{} },
+	"human":      func() spec { return &humanNode{} },
 }
 
 // Types lists the node types, for the canvas palette.

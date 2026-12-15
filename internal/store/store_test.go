@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -111,5 +112,77 @@ func TestFlowToolsMigrationKeepsConnectors(t *testing.T) {
 	db.R.QueryRow(`SELECT COUNT(*) FROM connectors`).Scan(&left)
 	if left != 0 {
 		t.Fatalf("connectors left after the orbit was deleted: %d", left)
+	}
+}
+
+// 0014 rebuilds flow_runs and node_runs to allow the status 'waiting'.
+// Running it again over stored rows must keep the rows, the indexes and the
+// cascade from runs to node runs.
+func TestFlowWaitsMigrationKeepsRuns(t *testing.T) {
+	db := openTest(t)
+	ctx := context.Background()
+	for _, q := range []string{
+		`INSERT INTO orbits(id, name, created_at) VALUES ('o1', 'Orbit', 0)`,
+		`INSERT INTO flows(id, orbit_id, kind, name, graph_json, created_by, created_at, updated_by, updated_at) VALUES ('f1', 'o1', 'flow', 'F', '{}', 'a', 0, 'a', 0)`,
+		`INSERT INTO flow_runs(id, flow_id, orbit_id, version_id, source, account_id, end_user, status, query, inputs_json, outputs_json, answer,
+			error, error_node, tokens_in, tokens_out, cost_micros, steps, elapsed_ms, created_at, finished_at)
+			VALUES ('r1', 'f1', 'o1', 'v1', 'api', 'a1', 'u', 'succeeded', 'q', '{"a":1}', '{"b":2}', 'ans', 'e', 'n', 3, 4, 5, 6, 7, 8, 9)`,
+		`INSERT INTO node_runs(id, run_id, node_id, node_type, title, parent_id, iteration, status, attempt, inputs_json, outputs_json, logs,
+			error, handle, tokens_in, tokens_out, seq, started_at, elapsed_ms)
+			VALUES ('n1', 'r1', 'llm', 'llm', 'Model', '', 2, 'failed', 3, '{"i":1}', '{"o":1}', 'log', 'err', 'h', 10, 11, 12, 13, 14)`,
+		`DROP TABLE flow_waits`,
+		`DROP TABLE flow_run_state`,
+		`DELETE FROM schema_migrations WHERE version = 14`,
+	} {
+		if _, err := db.W.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if n, err := db.Migrate(ctx); err != nil || n != 1 {
+		t.Fatalf("rerun: %d %v", n, err)
+	}
+	var status, inputs, outputs, answer, version string
+	var cost, finished, elapsed int64
+	err := db.R.QueryRow(`SELECT status, inputs_json, outputs_json, answer, version_id, cost_micros, finished_at, elapsed_ms FROM flow_runs WHERE id = 'r1'`).
+		Scan(&status, &inputs, &outputs, &answer, &version, &cost, &finished, &elapsed)
+	if err != nil || status != "succeeded" || inputs != `{"a":1}` || outputs != `{"b":2}` || answer != "ans" || version != "v1" || cost != 5 || finished != 9 || elapsed != 7 {
+		t.Fatalf("run after rebuild: %v %s %s %s", err, status, inputs, outputs)
+	}
+	var logs, handle string
+	var iter, seq, ms int64
+	err = db.R.QueryRow(`SELECT logs, handle, iteration, seq, elapsed_ms FROM node_runs WHERE id = 'n1' AND run_id = 'r1'`).Scan(&logs, &handle, &iter, &seq, &ms)
+	if err != nil || logs != "log" || handle != "h" || iter != 2 || seq != 12 || ms != 14 {
+		t.Fatalf("node run after rebuild: %v", err)
+	}
+	if _, err := db.W.Exec(`UPDATE flow_runs SET status = 'waiting' WHERE id = 'r1'`); err != nil {
+		t.Fatalf("waiting run: %v", err)
+	}
+	if _, err := db.W.Exec(`UPDATE node_runs SET status = 'waiting' WHERE id = 'n1'`); err != nil {
+		t.Fatalf("waiting node run: %v", err)
+	}
+	if _, err := db.W.Exec(`UPDATE flow_runs SET status = 'nope' WHERE id = 'r1'`); err == nil {
+		t.Fatal("unknown statuses must still be refused")
+	}
+	for _, idx := range []string{"flow_runs_flow", "flow_runs_conversation", "flow_runs_running", "flow_runs_orbit", "node_runs_run",
+		"flow_waits_due", "flow_waits_unfed"} {
+		var n int
+		db.R.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, idx).Scan(&n)
+		if n != 1 {
+			t.Fatalf("index %s is missing", idx)
+		}
+	}
+	var sql string
+	db.R.QueryRow(`SELECT sql FROM sqlite_master WHERE name = 'node_runs'`).Scan(&sql)
+	if !strings.Contains(sql, "REFERENCES flow_runs(id)") && !strings.Contains(sql, `REFERENCES "flow_runs"(id)`) {
+		t.Fatalf("node_runs points elsewhere: %s", sql)
+	}
+	// Runs still cascade to node runs, and flows to runs.
+	if _, err := db.W.Exec(`DELETE FROM flows WHERE id = 'f1'`); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	db.R.QueryRow(`SELECT (SELECT COUNT(*) FROM flow_runs) + (SELECT COUNT(*) FROM node_runs)`).Scan(&left)
+	if left != 0 {
+		t.Fatalf("rows left after the flow was deleted: %d", left)
 	}
 }

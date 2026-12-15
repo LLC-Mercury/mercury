@@ -513,3 +513,41 @@ func TestWebhook(t *testing.T) {
 		t.Fatalf("viewer rotate: %v", err)
 	}
 }
+
+// A run that waits for a person leaves the trigger "waiting"; when it ends
+// later (flow.Service.OnFinish) the trigger shows the final status. Other
+// runs, and older runs of the trigger, do not touch it.
+func TestWaitingRunEndsLater(t *testing.T) {
+	fx := setup(t)
+	ctx := context.Background()
+	tr, _, err := fx.svc.Create(ctx, "o1", "ed", "f1", schedule("0 9 * * *", "UTC", map[string]any{"topic": "news"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.flows.state = "waiting"
+	fx.clock.set(time.Date(2026, 3, 29, 9, 0, 1, 0, time.UTC))
+	fx.svc.RunDue(ctx)
+	for _, j := range fx.queue.take() {
+		if err := fx.svc.HandleJob(ctx, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tr, _ = fx.svc.Get(ctx, "o1", "vw", "f1", tr.ID)
+	if tr.LastStatus != "waiting" || tr.LastRunID != "run-a" {
+		t.Fatalf("paused run %+v", tr)
+	}
+	fx.svc.RunEnded(flow.RunEnd{OrbitID: "o1", FlowID: "f1", Source: "api", EndUser: "trigger:" + tr.ID,
+		Result: &flow.RunResult{RunID: "run-a", Status: "failed"}})
+	fx.svc.RunEnded(flow.RunEnd{OrbitID: "o1", FlowID: "f1", Source: Source, EndUser: "trigger:" + tr.ID,
+		Result: &flow.RunResult{RunID: "run-old", Status: "failed"}})
+	tr, _ = fx.svc.Get(ctx, "o1", "vw", "f1", tr.ID)
+	if tr.LastStatus != "waiting" {
+		t.Fatalf("touched by another run %+v", tr)
+	}
+	fx.svc.RunEnded(flow.RunEnd{OrbitID: "o1", FlowID: "f1", Source: Source, EndUser: "trigger:" + tr.ID,
+		Result: &flow.RunResult{RunID: "run-a", Status: "failed", Error: "nobody answered in time"}})
+	tr, _ = fx.svc.Get(ctx, "o1", "vw", "f1", tr.ID)
+	if tr.LastStatus != "failed" || tr.LastError != "nobody answered in time" {
+		t.Fatalf("finished run %+v", tr)
+	}
+}

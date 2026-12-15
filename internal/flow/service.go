@@ -88,6 +88,13 @@ type Service struct {
 	mu     sync.Mutex
 	active map[string]activeRun
 
+	notifier  Notifier
+	publicURL string
+	waitTick  time.Duration
+	onFinish  []func(RunEnd)
+	// bg tracks resumed runs and notifications in the background.
+	bg sync.WaitGroup
+
 	// Active counts runs in progress (exported as a metric).
 	Active atomic.Int64
 }
@@ -103,11 +110,22 @@ type activeRun struct {
 type Options struct {
 	Log *slog.Logger
 	Now func() time.Time
-	// MaxRuns bounds runs in progress across all orbits.
+	// MaxRuns bounds runs in progress across all orbits. A run that waits
+	// for a person does not count.
 	MaxRuns int
+	// Notifier tells people that a run waits for them; nil sends nothing.
+	Notifier Notifier
+	// PublicURL is the server's address for the links in waits ("/w/<token>"
+	// is added to it).
+	PublicURL string
+	// WaitTick is how often waits are checked for timeouts and for answers
+	// not yet fed into their run (5 s by default).
+	WaitTick time.Duration
 }
 
-// New creates the service and marks runs cut off by a restart as interrupted.
+// New creates the service and marks runs cut off by a restart as
+// interrupted. Runs that wait for a person are kept: they live in the
+// database, not in memory.
 func New(db *store.DB, roles Roles, svc Services, o Options) *Service {
 	if o.Log == nil {
 		o.Log = slog.Default()
@@ -118,14 +136,54 @@ func New(db *store.DB, roles Roles, svc Services, o Options) *Service {
 	if o.MaxRuns <= 0 {
 		o.MaxRuns = 32
 	}
+	if o.WaitTick <= 0 {
+		o.WaitTick = 5 * time.Second
+	}
 	s := &Service{db: db, roles: roles, svc: svc, log: o.Log, now: o.Now,
-		sem: make(chan struct{}, o.MaxRuns), active: map[string]activeRun{}}
-	_, err := db.W.Exec(`UPDATE flow_runs SET status = 'interrupted', error = 'the server restarted during the run',
-		finished_at = ? WHERE status = 'running'`, o.Now().UnixMilli())
+		sem: make(chan struct{}, o.MaxRuns), active: map[string]activeRun{},
+		notifier: o.Notifier, publicURL: strings.TrimRight(o.PublicURL, "/"), waitTick: o.WaitTick}
+	// A run cut off while it went on after an answer may have other waits
+	// open: they close with it.
+	err := db.Tx(context.Background(), func(tx *sql.Tx) error {
+		now := o.Now().UnixMilli()
+		if _, err := tx.Exec(`UPDATE flow_waits SET status = 'cancelled' WHERE status = 'waiting'
+			AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE node_runs SET status = 'stopped' WHERE status = 'waiting'
+			AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM flow_run_state WHERE run_id IN (SELECT id FROM flow_runs WHERE status = 'running')`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE flow_runs SET status = 'interrupted', error = 'the server restarted during the run',
+			finished_at = ? WHERE status = 'running'`, now)
+		return err
+	})
 	if err != nil {
 		o.Log.Warn("flows: marking interrupted runs", "err", err)
 	}
 	return s
+}
+
+// OnFinish registers fn to hear about runs that went on after waiting for a
+// person: each later part of such a run ends with fn (finished, failed,
+// stopped, or waiting again). The first part's result goes to whoever
+// started the run, as always.
+func (s *Service) OnFinish(fn func(RunEnd)) {
+	s.mu.Lock()
+	s.onFinish = append(s.onFinish, fn)
+	s.mu.Unlock()
+}
+
+func (s *Service) ended(m *runMeta, res *RunResult) {
+	s.mu.Lock()
+	fns := append([]func(RunEnd){}, s.onFinish...)
+	s.mu.Unlock()
+	for _, fn := range fns {
+		fn(RunEnd{OrbitID: m.orbitID, FlowID: m.flowID, Source: m.source, EndUser: m.endUser, Result: res})
+	}
 }
 
 func newID() string { return uuid.Must(uuid.NewV7()).String() }
@@ -517,6 +575,26 @@ type RunResult struct {
 	Cost           *float64       `json:"cost,omitempty"`
 	Steps          int            `json:"steps"`
 	ElapsedMS      int64          `json:"elapsed_ms"`
+	// Waits are the steps that wait for a person when Status is "waiting".
+	Waits []WaitInfo `json:"waits,omitempty"`
+}
+
+// RunEnd is a later part of a run that waited for a person, for OnFinish.
+type RunEnd struct {
+	OrbitID, FlowID, Source, EndUser string
+	Result                           *RunResult
+}
+
+// runMeta is what a run keeps across its parts: before a pause and after
+// each resume.
+type runMeta struct {
+	runID, orbitID, flowID, flowName, kind string
+	versionID                              string // "" for a run of the draft
+	graphJSON                              string // the draft graph, kept with a paused draft run
+	source, endUser, convID                string
+	limits                                 Limits
+	activeMS                               int64 // time spent running before this part
+	hadWaits                               bool  // waits were stored for this run before this part
 }
 
 // Run runs a flow from the console. onStart is called once the run is
@@ -649,33 +727,64 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 	}
 	if onStart != nil {
 		if err := onStart(runID, convID); err != nil {
-			s.finish(runID, &RunResult{RunID: runID, Status: "stopped", Error: "the client went away"}, started)
+			s.finish(runID, &RunResult{RunID: runID, Status: "stopped", Error: "the client went away"})
 			return nil, err
 		}
 	}
-
-	s.Active.Add(1)
-	defer s.Active.Add(-1)
-	runCtx, cancel := context.WithTimeout(ctx, limits.Timeout)
-	defer cancel()
-	stopCtx, stop := context.WithCancel(runCtx)
-	defer stop()
-	s.mu.Lock()
-	s.active[runID] = activeRun{orbitID: orbitID, flowID: id, endUser: in.EndUser, cancel: stop}
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.active, runID)
-		s.mu.Unlock()
-	}()
 
 	user := actor
 	if in.EndUser != "" {
 		user = in.EndUser
 	}
+	m := &runMeta{runID: runID, orbitID: orbitID, flowID: id, flowName: f.Name, kind: f.Kind, source: in.Source,
+		endUser: in.EndUser, convID: convID, limits: limits}
+	if versionID != nil {
+		m.versionID = versionID.(string)
+	} else {
+		raw, _ := json.Marshal(g)
+		m.graphJSON = string(raw)
+	}
 	rs := &runState{id: runID, flowID: id, orbitID: orbitID, source: in.Source, g: cg, svc: s.svc, limits: limits,
-		history: history, streamed: map[string]bool{}}
-	rec := &recorder{s: s, runID: runID}
+		history: history, streamed: map[string]bool{}, now: s.now}
+	root := newScope(nil)
+	root.set("sys", map[string]any{"query": query, "conversation_id": convID, "user": user, "run_id": runID,
+		"flow_id": id, "now": started.UTC().Format(time.RFC3339)})
+	root.set(cg.start.ID, inputs)
+
+	res := s.execute(ctx, m, rs, root, rs.newSched("", nil), nil, onEvent)
+	if convID != "" {
+		_, _ = s.db.W.ExecContext(context.WithoutCancel(ctx), `UPDATE flow_conversations SET updated_at = ? WHERE id = ?`, s.now().UnixMilli(), convID)
+	}
+	return res, nil
+}
+
+// execute runs one part of a run: from its start, or from where it paused
+// with the answers in feed. The part ends with the run finished, or paused
+// again when human steps wait for a person.
+func (s *Service) execute(ctx context.Context, m *runMeta, rs *runState, root *scope, sch *sched, feed []*answered,
+	onEvent func(Event)) *RunResult {
+	partStart := s.now()
+	s.Active.Add(1)
+	defer s.Active.Add(-1)
+	// Time spent waiting for a person does not count against the run's limit.
+	budget := m.limits.Timeout - time.Duration(m.activeMS)*time.Millisecond
+	if budget <= 0 {
+		budget = time.Millisecond
+	}
+	runCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	stopCtx, stop := context.WithCancel(runCtx)
+	defer stop()
+	s.mu.Lock()
+	s.active[m.runID] = activeRun{orbitID: m.orbitID, flowID: m.flowID, endUser: m.endUser, cancel: stop}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.active, m.runID)
+		s.mu.Unlock()
+	}()
+
+	rec := &recorder{s: s, runID: m.runID}
 	rs.emit = func(e Event) {
 		if e.Type == "node" {
 			rec.node(e.Node)
@@ -684,15 +793,37 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 			onEvent(e)
 		}
 	}
-	root := newScope(nil)
-	root.set("sys", map[string]any{"query": query, "conversation_id": convID, "user": user, "run_id": runID,
-		"flow_id": id, "now": started.UTC().Format(time.RFC3339)})
-	root.set(cg.start.ID, inputs)
 
-	runErr := rs.runScope(stopCtx, "", root, nil)
+	var runErr error
+	for _, a := range feed {
+		if runErr = rs.inject(sch, root, a); runErr != nil {
+			break
+		}
+	}
+	for runErr == nil {
+		if runErr = rs.drive(stopCtx, sch, root); runErr != nil {
+			break
+		}
+		// Answers to earlier waits that came while this part ran go in now.
+		if len(sch.waits) <= sch.fresh || !m.hadWaits {
+			break
+		}
+		late, err := s.claimAnswers(context.WithoutCancel(ctx), m.runID)
+		if err != nil {
+			s.log.Warn("flows: reading answers", "run", m.runID, "err", err)
+		}
+		if len(late) == 0 {
+			break
+		}
+		for _, a := range late {
+			if runErr = rs.inject(sch, root, a); runErr != nil {
+				break
+			}
+		}
+	}
 	rec.wait()
 
-	res := &RunResult{RunID: runID, ConversationID: convID, Status: "succeeded", Outputs: rs.outputs,
+	res := &RunResult{RunID: m.runID, ConversationID: m.convID, Status: "succeeded", Outputs: rs.outputs,
 		Answer: rs.answer.String(), Usage: rs.usage, Steps: int(rs.steps.Load())}
 	if res.Outputs == nil {
 		res.Outputs = map[string]any{}
@@ -701,7 +832,16 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 		c := float64(rs.cost) / 1e6
 		res.Cost = &c
 	}
+	res.ElapsedMS = m.activeMS + s.now().Sub(partStart).Milliseconds()
 	switch {
+	case runErr == nil && len(sch.waits) > 0:
+		waits, err := s.pause(m, rs, sch, root, res)
+		if err == nil {
+			res.Status, res.Waits = "waiting", waits
+			return res
+		}
+		s.log.Error("flows: saving a paused run", "run", m.runID, "err", err)
+		res.Status, res.Error, res.ErrorCode = "failed", "the run could not be saved to wait for a person", "wait_save_failed"
 	case runErr == nil:
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
 		res.Status, res.Error, res.ErrorCode = "failed", ErrTimeLimit.Error(), "time_limit"
@@ -714,15 +854,15 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 			res.ErrorNode, res.ErrorCode = ne.Node, ne.Code
 		}
 	}
-	s.finish(runID, res, started)
-	if convID != "" {
-		_, _ = s.db.W.ExecContext(context.WithoutCancel(ctx), `UPDATE flow_conversations SET updated_at = ? WHERE id = ?`, s.now().UnixMilli(), convID)
+	s.finish(m.runID, res)
+	if m.hadWaits || len(rs.newWaits) > 0 {
+		s.closeWaits(m.runID)
 	}
-	return res, nil
+	return res
 }
 
-func (s *Service) finish(runID string, res *RunResult, started time.Time) {
-	res.ElapsedMS = s.now().Sub(started).Milliseconds()
+// finish writes a run's final state; res.ElapsedMS is already set.
+func (s *Service) finish(runID string, res *RunResult) {
 	out, _ := json.Marshal(clip(res.Outputs, 64<<10))
 	var cost any
 	if res.Cost != nil {
@@ -750,7 +890,7 @@ type recorder struct {
 
 func (r *recorder) node(e *NodeEvent) {
 	switch e.Status {
-	case "succeeded", "failed", "skipped", "stopped", "retrying":
+	case "succeeded", "failed", "skipped", "stopped", "retrying", "waiting":
 	default:
 		return
 	}
@@ -784,7 +924,9 @@ func (r *recorder) loop() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_, err := r.s.db.W.ExecContext(ctx, `INSERT INTO node_runs(id, run_id, node_id, node_type, title, parent_id, iteration, status, attempt,
 			inputs_json, outputs_json, logs, error, handle, tokens_in, tokens_out, seq, started_at, elapsed_ms)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET status = excluded.status, inputs_json = excluded.inputs_json, outputs_json = excluded.outputs_json,
+				error = excluded.error, handle = excluded.handle, seq = excluded.seq, elapsed_ms = excluded.elapsed_ms`,
 			e.ID, r.runID, e.NodeID, e.Type, e.Title, e.Parent, iter, status, max(e.Attempt, 1), string(in), string(out), e.Logs, e.Error, e.Handle,
 			e.TokensIn, e.TokensOut, e.Seq, e.StartedAt.UnixMilli(), e.MS)
 		cancel()
@@ -807,14 +949,7 @@ func (s *Service) Stop(ctx context.Context, orbitID, actor, runID string) error 
 	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	a, ok := s.active[runID]
-	s.mu.Unlock()
-	if !ok || a.orbitID != orbitID {
-		return identity.ErrNotFound
-	}
-	a.cancel()
-	return nil
+	return s.stopRun(ctx, runID, func(o, _, _ string) bool { return o == orbitID })
 }
 
 // ---- conversations ----
