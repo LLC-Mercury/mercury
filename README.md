@@ -237,6 +237,7 @@ go test ./...
 | — | `MERCURY_SMTP_FROM` | — | адрес отправителя, например `Mercury <mercury@example.com>`; обязателен вместе с `MERCURY_SMTP_HOST` |
 | — | `MERCURY_SMTP_TLS` | `starttls` | `starttls`, `tls` (сразу TLS, порт 465) или `none` (без шифрования, только для сервера на этом компьютере или во внутренней сети) |
 | — | `MERCURY_TELEGRAM_API_URL` | `https://api.telegram.org` | адрес Bot API (свой сервер Bot API или прокси) |
+| — | `MERCURY_NOTION_API_URL` | `https://api.notion.com` | адрес Notion API для источников баз знаний (прокси или тесты, см. [docs/library-sources.md](docs/library-sources.md)) |
 
 ## Структура
 

@@ -1,0 +1,306 @@
+/* Library sources: websites and Notion above the documents. Quiet rows that
+   match the document list; the only motion is a soft pulse while syncing. */
+
+.lib-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lib-sources-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  font-size: 0.9375rem;
+}
+
+.lib-sources-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.lib-sources-buttons .btn {
+  gap: 8px;
+  min-height: 36px;
+}
+
+.lib-sources-buttons .btn[data-active] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.source-mark {
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted);
+  flex: none;
+}
+
+.source-mark[data-kind="notion"] {
+  color: var(--ink);
+}
+
+/* The form opens in place, under the buttons. */
+.lib-source-form-wrap {
+  overflow: hidden;
+}
+
+.lib-source-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  max-width: 720px;
+}
+
+.lib-source-form h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 1rem;
+}
+
+.lib-source-more > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.9375rem;
+  width: fit-content;
+}
+
+.lib-source-more > summary:hover {
+  color: var(--ink);
+}
+
+.lib-source-more[open] > summary {
+  margin-bottom: 12px;
+}
+
+.lib-source-more > .field-pair,
+.lib-source-more > .check,
+.lib-source-more > .field-hint {
+  margin-top: 10px;
+}
+
+.lib-source-schedule {
+  max-width: 260px;
+}
+
+.lib-source-steps {
+  margin: 0;
+  padding-left: 1.4em;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.9375rem;
+}
+
+.lib-source-steps li::marker {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.lib-source-preview {
+  border-left: 2px solid var(--accent);
+  padding: 2px 0 2px 12px;
+  font-size: 0.9375rem;
+}
+
+.lib-source-preview p {
+  margin: 0 0 6px;
+}
+
+.lib-source-preview ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 220px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lib-source-preview ul[data-kind="web"] li {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The list of sources. */
+.lib-source-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+
+.lib-source-list > li {
+  border-bottom: 1px solid var(--line);
+}
+
+.lib-source {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  padding: 12px 4px;
+}
+
+.lib-source > .source-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1.5px solid var(--qs-2);
+  background: var(--surface);
+}
+
+.lib-source[data-status="error"] > .source-mark {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.lib-source-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lib-source-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lib-source-where {
+  font-size: 0.8125rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lib-source-facts {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.lib-source-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: lib-source-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes lib-source-pulse {
+  50% {
+    opacity: 0.25;
+    transform: scale(0.7);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lib-source-pulse {
+    animation: none;
+  }
+}
+
+.lib-source-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px 4px;
+}
+
+.lib-source-token {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+}
+
+.lib-source-token input {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  min-width: 0;
+  flex: 1;
+  max-width: 320px;
+}
+
+/* A document a source made: its badge and the page it came from. */
+.source-file-badge[data-ext="web"] {
+  border-color: #3b8fa8;
+  color: #3b8fa8;
+}
+
+.source-file-badge[data-ext="notion"] {
+  border-color: var(--ink);
+  color: var(--ink);
+  font-size: 0.75rem;
+}
+
+.doc-source {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  text-decoration: none;
+}
+
+a.doc-source:hover .doc-source-url {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.doc-source-kind {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.doc-source-url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .lib-source {
+    grid-template-columns: 34px minmax(0, 1fr);
+  }
+
+  .lib-source-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+
+  .lib-source-form .field-pair {
+    grid-template-columns: 1fr;
+  }
+}

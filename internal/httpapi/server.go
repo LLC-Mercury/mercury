@@ -101,6 +101,7 @@ func New(d Deps) http.Handler {
 	api.HandleFunc("POST /api/v1/invites/{token}/accept", s.limited(s.authed(s.acceptInvite)))
 	s.registerStudio(api)
 	s.registerLibrary(api)
+	s.registerLibrarySources(api)
 	s.registerConnectors(api)
 	s.registerLaunch(api)
 	s.registerNotify(api)

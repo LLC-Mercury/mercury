@@ -74,6 +74,8 @@ type Service struct {
 	mu      sync.Mutex
 	indexes map[string]*memIndex
 	queries sync.Map // query embedding cache: key -> []float32
+
+	src *SourceOptions // nil until EnableSources: no website or Notion sources
 }
 
 // New wires the service and registers its job handler on queue.
@@ -507,6 +509,9 @@ type Document struct {
 	Done       int       `json:"done"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
+	// SourceID and SourceURL are set on documents a source made (ListDocuments).
+	SourceID  string `json:"source_id,omitempty"`
+	SourceURL string `json:"source_url,omitempty"`
 
 	// Metadata are the document's key -> value pairs (see meta); search can filter on them.
 	Metadata map[string]any `json:"metadata"`
@@ -564,7 +569,10 @@ func (s *Service) ListDocuments(ctx context.Context, orbitID, libraryID, actor s
 		}
 		out = append(out, *d)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, s.attachSources(ctx, libraryID, out)
 }
 
 // Upload stores a file and queues it for indexing.
@@ -729,7 +737,7 @@ func (s *Service) extract(d *Document) (*extract.Doc, error) {
 	if err != nil {
 		return nil, &DocumentError{Code: "file_missing"}
 	}
-	doc, err := extract.File(d.Name, data)
+	doc, err := extract.File(s.sourceParseName(d), data)
 	switch {
 	case errors.Is(err, extract.ErrTruncated):
 	case errors.Is(err, extract.ErrUnsupported):
