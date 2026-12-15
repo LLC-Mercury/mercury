@@ -8,6 +8,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/mail"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -48,9 +50,26 @@ type Config struct {
 	// MaxUploadMB is the largest document a library accepts.
 	MaxUploadMB int
 
+	// SMTP is the mail server for notifications; empty Host turns email off.
+	SMTP SMTP
+	// TelegramAPIURL is the Bot API base (a self-hosted Bot API server or a
+	// proxy); empty means https://api.telegram.org.
+	TelegramAPIURL string
+
 	// MasterKey is the 32-byte root key: it wraps per-orbit data keys and
 	// derives the JWT signing key. Never logged.
 	MasterKey []byte
+}
+
+// SMTP is the outgoing mail server, from MERCURY_SMTP_* only (no flags, so
+// the password never shows in the process list). Never logged.
+type SMTP struct {
+	Host     string
+	Port     int
+	User     string
+	Password string
+	From     string
+	TLS      string // starttls | tls | none
 }
 
 // RunsHTTP reports whether this process serves HTTP.
@@ -99,6 +118,15 @@ func Load(args []string) (*Config, error) {
 		return nil, fmt.Errorf("invalid public URL %q", c.PublicURL)
 	}
 	c.SecureCookies = u.Scheme == "https"
+	if c.SMTP, err = loadSMTP(); err != nil {
+		return nil, err
+	}
+	c.TelegramAPIURL = strings.TrimSpace(os.Getenv("MERCURY_TELEGRAM_API_URL"))
+	if c.TelegramAPIURL != "" {
+		if u, err := url.Parse(c.TelegramAPIURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return nil, fmt.Errorf("invalid MERCURY_TELEGRAM_API_URL %q", c.TelegramAPIURL)
+		}
+	}
 
 	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
@@ -108,6 +136,54 @@ func Load(args []string) (*Config, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// loadSMTP reads and checks MERCURY_SMTP_*. Without a host email is off and
+// the other variables are ignored.
+func loadSMTP() (SMTP, error) {
+	s := SMTP{
+		Host:     strings.TrimSpace(os.Getenv("MERCURY_SMTP_HOST")),
+		User:     os.Getenv("MERCURY_SMTP_USER"),
+		Password: os.Getenv("MERCURY_SMTP_PASSWORD"),
+		From:     strings.TrimSpace(os.Getenv("MERCURY_SMTP_FROM")),
+		TLS:      strings.ToLower(strings.TrimSpace(env("MERCURY_SMTP_TLS", "starttls"))),
+	}
+	if s.Host == "" {
+		return SMTP{}, nil
+	}
+	if strings.ContainsAny(s.Host, " /\\\r\n") {
+		return SMTP{}, fmt.Errorf("invalid MERCURY_SMTP_HOST %q", s.Host)
+	}
+	switch s.TLS {
+	case "starttls", "tls", "none":
+	default:
+		return SMTP{}, fmt.Errorf("MERCURY_SMTP_TLS must be starttls, tls or none, not %q", s.TLS)
+	}
+	def := 587
+	if s.TLS == "tls" {
+		def = 465
+	}
+	s.Port = envInt("MERCURY_SMTP_PORT", def)
+	if s.Port < 1 || s.Port > 65535 {
+		return SMTP{}, fmt.Errorf("MERCURY_SMTP_PORT must be 1–65535")
+	}
+	if s.From == "" {
+		return SMTP{}, errors.New("MERCURY_SMTP_FROM is required when MERCURY_SMTP_HOST is set")
+	}
+	if _, err := mail.ParseAddress(s.From); err != nil || strings.ContainsAny(s.From, "\r\n") {
+		return SMTP{}, fmt.Errorf("MERCURY_SMTP_FROM %q is not an email address", s.From)
+	}
+	if s.Password != "" && s.User == "" {
+		return SMTP{}, errors.New("MERCURY_SMTP_PASSWORD is set but MERCURY_SMTP_USER is empty")
+	}
+	// A public address is refused here; a host name is checked when Mercury
+	// connects, against the address it actually reached.
+	if s.TLS == "none" && strings.ToLower(s.Host) != "localhost" {
+		if ip, err := netip.ParseAddr(strings.Trim(s.Host, "[]")); err == nil && !(ip.Unmap().IsLoopback() || ip.Unmap().IsPrivate()) {
+			return SMTP{}, fmt.Errorf("MERCURY_SMTP_TLS=none is allowed only for servers on this machine or in a private network")
+		}
+	}
+	return s, nil
 }
 
 // loadMasterKey reads MERCURY_MASTER_KEY (base64, 32 bytes), else <data>/master.key,

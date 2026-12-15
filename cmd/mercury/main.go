@@ -30,6 +30,7 @@ import (
 	"mercury/internal/library"
 	"mercury/internal/memlimit"
 	"mercury/internal/metrics"
+	"mercury/internal/notify"
 	"mercury/internal/sandbox"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
@@ -125,6 +126,16 @@ func run(args []string) error {
 	triggerSvc := trigger.New(db, keys, ids, flowSvc, queue, trigger.Options{Log: log})
 	queue.Register(trigger.JobKind, triggerSvc.HandleJob)
 
+	notifySvc := notify.New(db, keys, ids, notify.Options{
+		SMTP: notify.SMTP{Host: cfg.SMTP.Host, Port: cfg.SMTP.Port, User: cfg.SMTP.User, Password: cfg.SMTP.Password,
+			From: cfg.SMTP.From, TLS: cfg.SMTP.TLS, RootCAs: roots},
+		Client:      egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
+		TelegramURL: cfg.TelegramAPIURL, Log: log,
+	})
+	if cfg.SMTP.Host != "" {
+		log.Info("email notifications on", "smtp_host", cfg.SMTP.Host, "smtp_port", cfg.SMTP.Port, "smtp_tls", cfg.SMTP.TLS)
+	}
+
 	reg.AddGauge("mercury_generations_active", "Model answers being generated.", func() float64 { return float64(studioSvc.Active.Load()) })
 	reg.AddGauge("mercury_flow_runs_active", "Flow runs in progress.", func() float64 { return float64(flowSvc.Active.Load()) })
 	reg.AddGauge("mercury_sse_subscribers", "Open SSE subscriptions.", func() float64 { return float64(bus.Subscribers()) })
@@ -152,6 +163,7 @@ func run(args []string) error {
 			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, Triggers: triggerSvc, Launch: launchSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(),
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken,
+			Notify: notifySvc,
 		})
 		srv = &http.Server{
 			Handler:           handler,

@@ -19,6 +19,7 @@ import (
 	"mercury/internal/launch"
 	"mercury/internal/library"
 	"mercury/internal/metrics"
+	"mercury/internal/notify"
 	"mercury/internal/store"
 	"mercury/internal/studio"
 	"mercury/internal/trigger"
@@ -39,6 +40,8 @@ type Deps struct {
 	Triggers *trigger.Service
 	// Launch keeps app pages, feedback, ready answers and usage reports.
 	Launch *launch.Service
+	// Notify sends email and Telegram messages; nil turns the endpoints off.
+	Notify *notify.Service
 	// MaxUpload is the largest document upload in bytes.
 	MaxUpload    int64
 	Bus          *events.Bus
@@ -59,6 +62,8 @@ type Server struct {
 	appLimit   *rateLimiter // public chat messages per IP
 	keyLimit   *rateLimiter // Service API calls per key
 	publicHost string
+
+	notifyLimit *rateLimiter // test sends and Telegram lookups per orbit
 }
 
 // New builds the root handler.
@@ -98,6 +103,7 @@ func New(d Deps) http.Handler {
 	s.registerLibrary(api)
 	s.registerConnectors(api)
 	s.registerLaunch(api)
+	s.registerNotify(api)
 	if d.Flows != nil {
 		s.flowRoutes(api)
 	}

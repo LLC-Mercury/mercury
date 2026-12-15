@@ -1,0 +1,72 @@
+package config
+
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+)
+
+func loadWith(t *testing.T, vars map[string]string) (*Config, error) {
+	t.Helper()
+	for _, k := range []string{"MERCURY_SMTP_HOST", "MERCURY_SMTP_PORT", "MERCURY_SMTP_USER", "MERCURY_SMTP_PASSWORD",
+		"MERCURY_SMTP_FROM", "MERCURY_SMTP_TLS", "MERCURY_TELEGRAM_API_URL"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("MERCURY_MASTER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	for k, v := range vars {
+		t.Setenv(k, v)
+	}
+	return Load([]string{"-data", t.TempDir()})
+}
+
+func TestSMTPOffByDefault(t *testing.T) {
+	c, err := loadWith(t, map[string]string{"MERCURY_SMTP_FROM": "bot@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SMTP != (SMTP{}) {
+		t.Fatalf("SMTP without a host: %+v", c.SMTP)
+	}
+}
+
+func TestSMTPDefaults(t *testing.T) {
+	c, err := loadWith(t, map[string]string{"MERCURY_SMTP_HOST": "smtp.example.com", "MERCURY_SMTP_FROM": "Mercury <bot@example.com>",
+		"MERCURY_SMTP_USER": "bot", "MERCURY_SMTP_PASSWORD": "pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SMTP.Port != 587 || c.SMTP.TLS != "starttls" || c.SMTP.Password != "pw" {
+		t.Fatalf("defaults: %+v", c.SMTP)
+	}
+	c, err = loadWith(t, map[string]string{"MERCURY_SMTP_HOST": "smtp.example.com", "MERCURY_SMTP_FROM": "bot@example.com", "MERCURY_SMTP_TLS": "TLS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SMTP.Port != 465 || c.SMTP.TLS != "tls" {
+		t.Fatalf("implicit TLS: %+v", c.SMTP)
+	}
+}
+
+func TestSMTPRejects(t *testing.T) {
+	cases := map[string]map[string]string{
+		"no from":       {"MERCURY_SMTP_HOST": "smtp.example.com"},
+		"bad from":      {"MERCURY_SMTP_HOST": "smtp.example.com", "MERCURY_SMTP_FROM": "not an address"},
+		"bad tls":       {"MERCURY_SMTP_HOST": "smtp.example.com", "MERCURY_SMTP_FROM": "a@example.com", "MERCURY_SMTP_TLS": "ssl"},
+		"bad port":      {"MERCURY_SMTP_HOST": "smtp.example.com", "MERCURY_SMTP_FROM": "a@example.com", "MERCURY_SMTP_PORT": "70000"},
+		"public none":   {"MERCURY_SMTP_HOST": "8.8.8.8", "MERCURY_SMTP_FROM": "a@example.com", "MERCURY_SMTP_TLS": "none"},
+		"password only": {"MERCURY_SMTP_HOST": "smtp.example.com", "MERCURY_SMTP_FROM": "a@example.com", "MERCURY_SMTP_PASSWORD": "pw"},
+		"bad telegram":  {"MERCURY_TELEGRAM_API_URL": "ftp://x"},
+	}
+	for name, vars := range cases {
+		if _, err := loadWith(t, vars); err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if strings.Contains(err.Error(), "pw") {
+			t.Errorf("%s: the password leaked into the error: %v", name, err)
+		}
+	}
+	for _, host := range []string{"127.0.0.1", "10.0.0.5", "localhost", "mailhog"} {
+		if _, err := loadWith(t, map[string]string{"MERCURY_SMTP_HOST": host, "MERCURY_SMTP_FROM": "a@example.com", "MERCURY_SMTP_TLS": "none"}); err != nil {
+			t.Errorf("none for %s: %v", host, err)
+		}
+	}
+}
