@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"mercury/internal/egress"
 )
@@ -246,13 +247,23 @@ func readError(resp *http.Response) error {
 			}
 		}
 	}
-	if len(msg) > 500 {
-		msg = msg[:500]
-	}
+	msg = cutBytes(msg, 500)
 	if msg == "" {
 		msg = http.StatusText(resp.StatusCode)
 	}
 	return &ProviderError{Status: resp.StatusCode, Message: msg}
+}
+
+// cutBytes keeps at most n bytes of s without splitting a character, so a
+// cut Russian message stays valid UTF-8.
+func cutBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 const userAgent = "Mercury"

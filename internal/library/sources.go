@@ -799,9 +799,7 @@ func (s *Service) finishSync(ctx context.Context, run *syncRun, syncErr error) {
 		} else {
 			msg = "internal: " + syncErr.Error()
 		}
-		if len(msg) > 500 {
-			msg = msg[:500]
-		}
+		msg = cutBytes(msg, 500)
 	}
 	var count int
 	_ = s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM documents WHERE source_id = ?`, run.src.ID).Scan(&count)

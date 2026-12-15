@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 )
 
 const (
@@ -53,7 +54,8 @@ type fakeNotion struct {
 	order   []string         // search order
 	blocks  map[string][]obj // children by block id
 	rows    map[string][]string
-	limited int // answer 429 to this many search calls first
+	limited int    // answer 429 to this many search calls first
+	refuse  string // when set, every page read answers 400 with this message
 }
 
 func (f *fakeNotion) count(prefix string) int {
@@ -176,6 +178,9 @@ func newFakeNotion(t *testing.T) *fakeNotion {
 				}
 			}
 			paged(w, all, body.StartCursor)
+		case len(parts) == 3 && parts[1] == "pages" && f.refuse != "":
+			w.WriteHeader(400)
+			json.NewEncoder(w).Encode(obj{"object": "error", "code": "validation_error", "message": f.refuse})
 		case len(parts) == 3 && parts[1] == "pages":
 			o, ok := f.objects[parts[2]]
 			if !ok || o["object"] != "page" {
@@ -405,5 +410,29 @@ func TestNotionErrors(t *testing.T) {
 	}
 	if src = e.sync(t, lib, src.ID); src.Status != "idle" || src.Pages != 5 {
 		t.Fatalf("after fixing: %s %s %d", src.Status, src.Error, src.Pages)
+	}
+}
+
+// Long non-ASCII error text is cut on a character boundary, not mid-letter.
+func TestErrorTextStaysUTF8(t *testing.T) {
+	f := newFakeNotion(t)
+	f.refuse = strings.Repeat("ошибка ", 100)
+	e := setupSources(t, true, f.srv.URL)
+	lib := e.library(t)
+	// a root page search did not list is read directly, and refused
+	src := e.addNotion(t, lib, `{"root_pages":["99999999999999999999999999999999"]}`)
+	if src.Status != "error" || !strings.HasPrefix(src.Error, "notion_error") || !utf8.ValidString(src.Error) {
+		t.Fatalf("source error %s %q", src.Status, src.Error)
+	}
+
+	d := e.upload(t, lib, "a.txt", returns)
+	e.wait(t, lib)
+	e.s.fail(context.Background(), d, &DocumentError{Code: "internal", Detail: strings.Repeat("ошибка ", 100)})
+	var msg string
+	if err := e.db.R.QueryRow(`SELECT error FROM documents WHERE id = ?`, d.ID).Scan(&msg); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(msg, "internal: ошибка") || !utf8.ValidString(msg) {
+		t.Fatalf("document error %q", msg)
 	}
 }

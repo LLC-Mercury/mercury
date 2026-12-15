@@ -323,6 +323,18 @@ func clip(s string, n int) string {
 	return string([]rune(s)[:n])
 }
 
+// cutBytes keeps at most n bytes of s without splitting a character, so a
+// cut Russian message stays valid UTF-8.
+func cutBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 func (s *Service) cachedPairs(ctx context.Context, orbitID, key string, hashes []string) (map[string][]qaPair, error) {
 	found := map[string][]qaPair{}
 	for start := 0; start < len(hashes); start += 500 {

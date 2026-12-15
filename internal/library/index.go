@@ -64,10 +64,7 @@ func (s *Service) handleIndex(ctx context.Context, job jobs.Job) error {
 }
 
 func (s *Service) fail(ctx context.Context, d *Document, de *DocumentError) {
-	msg := de.Error()
-	if len(msg) > 500 {
-		msg = msg[:500]
-	}
+	msg := cutBytes(de.Error(), 500)
 	_, err := s.db.W.ExecContext(ctx, `UPDATE documents SET status = 'error', error = ?, updated_at = ? WHERE id = ? AND generation = ?`,
 		msg, s.opt.Now().UnixMilli(), d.ID, d.generation)
 	if err != nil {
