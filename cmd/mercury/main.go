@@ -22,12 +22,14 @@ import (
 	"mercury/internal/connector"
 	"mercury/internal/egress"
 	"mercury/internal/events"
+	"mercury/internal/flow"
 	"mercury/internal/httpapi"
 	"mercury/internal/identity"
 	"mercury/internal/jobs"
 	"mercury/internal/library"
 	"mercury/internal/memlimit"
 	"mercury/internal/metrics"
+	"mercury/internal/sandbox"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
 	"mercury/internal/studio"
@@ -107,8 +109,16 @@ func run(args []string) error {
 		connector.Options{Log: log, Public: egress.NewClient(egress.Options{RootCAs: roots})})
 	defer connectorSvc.Close()
 	studioSvc.SetToolbox(toolbox{connectorSvc})
+	box, err := sandbox.New(filepath.Join(cfg.DataDir, "sandbox"), 4)
+	if err != nil {
+		return err
+	}
+	flowSvc := flow.New(db, ids, &flowServices{studio: studioSvc, connectors: connectorSvc, box: box,
+		private: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
+		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log})
 
 	reg.AddGauge("mercury_generations_active", "Model answers being generated.", func() float64 { return float64(studioSvc.Active.Load()) })
+	reg.AddGauge("mercury_flow_runs_active", "Flow runs in progress.", func() float64 { return float64(flowSvc.Active.Load()) })
 	reg.AddGauge("mercury_sse_subscribers", "Open SSE subscriptions.", func() float64 { return float64(bus.Subscribers()) })
 	reg.AddGauge("mercury_jobs_done_total", "Jobs completed.", func() float64 { return float64(queue.Stats.Done.Load()) })
 	reg.AddGauge("mercury_jobs_failed_total", "Jobs failed permanently.", func() float64 { return float64(queue.Stats.Failed.Load()) })
@@ -130,7 +140,7 @@ func run(args []string) error {
 	var srv *http.Server
 	if cfg.RunsHTTP() {
 		handler := httpapi.New(httpapi.Deps{
-			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(),
+			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(),
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken,
 		})

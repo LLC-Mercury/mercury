@@ -567,7 +567,7 @@ input {
     padding: 32px 24px 48px;
   }
   .orbits {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .orbits-list {
     border-right: 0;
@@ -3218,5 +3218,89 @@ input[type="range"] {
 @media (prefers-reduced-motion: reduce) {
   .step[data-status="running"] .step-bead {
     animation: none;
+  }
+}
+
+/* ---------- Flows list ---------- */
+
+.flow-mark {
+  justify-self: center;
+  color: var(--qs-2);
+}
+
+.flow-mark-bead {
+  fill: var(--qs-1);
+  stroke: var(--qs-2);
+  stroke-width: 1;
+}
+
+.flow-mark-bead.is-end {
+  fill: var(--accent);
+  stroke: none;
+}
+
+.flow-create {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.flow-create .btn-primary {
+  justify-self: start;
+}
+
+.flow-kinds {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.flow-kind {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+
+.flow-kind:hover {
+  border-color: var(--qs-2);
+}
+
+.flow-kind[data-on] {
+  border-color: var(--ink);
+}
+
+.flow-kind:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.flow-kind input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.flow-kind > span {
+  display: flex;
+  flex-direction: column;
+  font-size: 0.875rem;
+  line-height: 1.35;
+}
+
+.flow-kind-name {
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+
+@media (max-width: 560px) {
+  .flow-kinds {
+    grid-template-columns: 1fr;
   }
 }

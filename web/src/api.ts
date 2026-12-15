@@ -254,6 +254,106 @@ export type ModelPrice = {
   source: "" | "provider" | "manual";
 };
 
+export type FlowKind = "flow" | "chat";
+export type FlowPoint = { x: number; y: number };
+export type FlowNode = {
+  id: string;
+  type: string;
+  title: string;
+  parent?: string;
+  position: FlowPoint;
+  size?: { w: number; h: number };
+  data: Record<string, unknown>;
+  on_error?: { strategy: "fail" | "default" | "branch"; default_outputs?: Record<string, unknown> };
+  retry?: { max: number; interval_ms: number };
+};
+export type FlowEdge = { id: string; source: string; source_handle?: string; target: string };
+export type FlowNote = { id: string; text: string; color?: string; position: FlowPoint; size: { w: number; h: number } };
+export type FlowGraph = { nodes: FlowNode[]; edges: FlowEdge[]; notes: FlowNote[] };
+export type FlowIssue = { severity: "error" | "warning"; code: string; node?: string; field?: string; ref?: string; message: string };
+export type FlowVersion = { id: string; number: number; notes?: string; published_at: string; published_by?: string };
+export type Flow = {
+  id: string;
+  orbit_id: string;
+  kind: FlowKind;
+  name: string;
+  description: string;
+  revision: number;
+  graph?: FlowGraph;
+  issues?: FlowIssue[];
+  nodes: number;
+  live?: FlowVersion;
+  changed: boolean;
+  created_at: string;
+  updated_at: string;
+  updated_by: string;
+};
+export type NodeRun = {
+  id: string;
+  node_id: string;
+  node_type: string;
+  title: string;
+  parent?: string;
+  iteration?: number;
+  status: "running" | "succeeded" | "failed" | "skipped" | "stopped" | "retrying";
+  attempt: number;
+  inputs?: Record<string, unknown>;
+  outputs?: Record<string, unknown>;
+  logs?: string;
+  error?: string;
+  handle?: string;
+  tokens_in?: number;
+  tokens_out?: number;
+  started_at: string;
+  ms: number;
+  seq: number;
+};
+export type RunStatus = "running" | "succeeded" | "failed" | "stopped" | "paused" | "interrupted";
+export type FlowRunResult = {
+  run_id: string;
+  conversation_id?: string;
+  status: RunStatus;
+  outputs: Record<string, unknown>;
+  answer?: string;
+  error?: string;
+  error_code?: string;
+  error_node?: string;
+  usage: { input_tokens: number; output_tokens: number };
+  cost?: number | null;
+  steps: number;
+  elapsed_ms: number;
+};
+export type FlowRunSummary = {
+  id: string;
+  status: RunStatus;
+  source: string;
+  version?: number;
+  conversation_id?: string;
+  query?: string;
+  error?: string;
+  error_node?: string;
+  tokens_in: number;
+  tokens_out: number;
+  cost?: number | null;
+  steps: number;
+  elapsed_ms: number;
+  created_at: string;
+};
+export type FlowRunDetail = FlowRunSummary & {
+  inputs: Record<string, unknown>;
+  outputs: Record<string, unknown>;
+  answer?: string;
+  nodes: NodeRun[];
+};
+export type FlowConversation = { id: string; title: string; created_at: string; updated_at: string };
+export type FlowRunHandlers = {
+  start: (runId: string, conversationId: string) => void;
+  node: (n: NodeRun) => void;
+  delta: (text: string) => void;
+  done: (r: FlowRunResult) => void;
+  error: (code: string, message: string) => void;
+};
+
 type Session = { access_token: string; access_expires_at: string; account: Account };
 
 export class ApiError extends Error {
@@ -263,6 +363,8 @@ export class ApiError extends Error {
     message: string,
     public field?: string,
     public reason?: string,
+    /** The whole error object, for codes that carry more (a flow's issues, the latest revision). */
+    public extra?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -297,7 +399,7 @@ async function parse<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const e = data?.error ?? {};
-    throw new ApiError(res.status, e.code ?? "unknown", e.message ?? res.statusText, e.field, e.reason);
+    throw new ApiError(res.status, e.code ?? "unknown", e.message ?? res.statusText, e.field, e.reason, e);
   }
   return data as T;
 }
@@ -481,7 +583,96 @@ export const api = {
     call<void>("PUT", `/api/v1/orbits/${orbitId}/prices`, b),
   deleteAPIKey: (orbitId: string, id: string, keyId: string) =>
     call<void>("DELETE", `/api/v1/orbits/${orbitId}/assistants/${id}/api-keys/${keyId}`),
+
+  flows: (orbitId: string) => call<{ data: Flow[] }>("GET", flowPath(orbitId)).then((r) => r.data),
+  flowKeys: (orbitId: string, id: string) =>
+    call<{ data: APIKey[] }>("GET", `${flowPath(orbitId, id)}/api-keys`).then((r) => r.data),
+  createFlowKey: (orbitId: string, id: string, name: string) =>
+    call<{ key: APIKey; secret: string }>("POST", `${flowPath(orbitId, id)}/api-keys`, { name }),
+  deleteFlowKey: (orbitId: string, id: string, keyId: string) => call<void>("DELETE", `${flowPath(orbitId, id)}/api-keys/${keyId}`),
+  createFlow: (orbitId: string, b: { name: string; kind: FlowKind; credential_id?: string; model?: string; locale?: string }) =>
+    call<Flow>("POST", flowPath(orbitId), b),
+  flow: (orbitId: string, id: string) => call<Flow>("GET", flowPath(orbitId, id)),
+  saveFlow: (orbitId: string, id: string, b: { revision: number; graph?: FlowGraph; name?: string; description?: string }) =>
+    call<Flow>("PATCH", flowPath(orbitId, id), b),
+  deleteFlow: (orbitId: string, id: string) => call<void>("DELETE", flowPath(orbitId, id)),
+  publishFlow: (orbitId: string, id: string, notes = "") => call<Flow>("POST", `${flowPath(orbitId, id)}/publish`, { notes }),
+  flowVersions: (orbitId: string, id: string) =>
+    call<{ data: FlowVersion[] }>("GET", `${flowPath(orbitId, id)}/versions`).then((r) => r.data),
+  restoreFlow: (orbitId: string, id: string, versionId: string) =>
+    call<Flow>("POST", `${flowPath(orbitId, id)}/versions/${versionId}/restore`),
+  flowRuns: (orbitId: string, id: string, conversationId = "") =>
+    call<{ data: FlowRunSummary[] }>(
+      "GET",
+      `${flowPath(orbitId, id)}/runs${conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}&limit=200` : ""}`,
+    ).then((r) => r.data),
+  flowRun: (orbitId: string, id: string, runId: string) => call<FlowRunDetail>("GET", `${flowPath(orbitId, id)}/runs/${runId}`),
+  stopFlowRun: (orbitId: string, id: string, runId: string) => call<void>("POST", `${flowPath(orbitId, id)}/runs/${runId}/stop`, {}),
+  flowConversations: (orbitId: string, id: string) =>
+    call<{ data: FlowConversation[] }>("GET", `${flowPath(orbitId, id)}/conversations`).then((r) => r.data),
+  deleteFlowConversation: (orbitId: string, id: string, convId: string) =>
+    call<void>("DELETE", `${flowPath(orbitId, id)}/conversations/${convId}`),
+  runFlow: (
+    orbitId: string,
+    id: string,
+    body: { inputs?: Record<string, unknown>; query?: string; conversation_id?: string },
+    on: FlowRunHandlers,
+    signal: AbortSignal,
+  ) =>
+    streamEvents(`${flowPath(orbitId, id)}/run`, body, signal, (type, d) => {
+      const x = d as Record<string, unknown>;
+      if (type === "start") on.start(String(x.run_id), String(x.conversation_id ?? ""));
+      else if (type === "node") on.node(d as NodeRun);
+      else if (type === "message") on.delta(String(x.delta));
+      else if (type === "done") on.done(d as FlowRunResult);
+      else if (type === "error") on.error(String(x.code), String(x.message));
+    }),
 };
+
+const flowPath = (orbitId: string, id?: string) => `/api/v1/orbits/${orbitId}/flows${id ? `/${id}` : ""}`;
+
+/** streamEvents posts a JSON body and reads the Server-Sent Events that answer it. */
+async function streamEvents(path: string, body: unknown, signal: AbortSignal, onEvent: (type: string, data: unknown) => void): Promise<void> {
+  const send = () =>
+    fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify(body),
+      credentials: "same-origin",
+      signal,
+    });
+  let res = await send();
+  if (res.status === 401) {
+    if (!(await refresh())) {
+      onSignedOut();
+      throw new ApiError(401, "session_expired", "Session expired");
+    }
+    res = await send();
+  }
+  if (!res.ok || !res.body || !res.headers.get("Content-Type")?.startsWith("text/event-stream")) {
+    await parse(res);
+    throw new ApiError(res.status, "unknown", res.statusText);
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf += value;
+    let i: number;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const chunk = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      let type = "message";
+      let data = "";
+      for (const line of chunk.split("\n")) {
+        if (line.startsWith("event: ")) type = line.slice(7);
+        else if (line.startsWith("data: ")) data += line.slice(6);
+      }
+      if (data) onEvent(type, JSON.parse(data));
+    }
+  }
+}
 
 /** What a chat window needs: the console preview and the public page differ only here. */
 export type ChatBackend = {

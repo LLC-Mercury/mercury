@@ -1,5 +1,5 @@
 import { AnimatePresence, m } from "motion/react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   api,
   streamOrbit,
@@ -7,6 +7,7 @@ import {
   type Assistant,
   type Invite,
   type Connector,
+  type Flow,
   type Library,
   type Member,
   type Orbit,
@@ -15,6 +16,7 @@ import {
 import { AssistantStudio } from "./AssistantStudio";
 import { Assistants } from "./Assistants";
 import { Connectors } from "./Connectors";
+import { Flows } from "./Flows";
 import { Libraries } from "./Libraries";
 import { LibraryPage } from "./LibraryPage";
 import { Providers } from "./Providers";
@@ -23,6 +25,10 @@ import { Members } from "./Members";
 import { OrbitGlyph } from "../components/OrbitGlyph";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
+import { Droplet } from "../components/Droplet";
+
+// The flow editor and its canvas library load only when a flow is opened.
+const FlowEditor = lazy(() => import("../flow/FlowEditor"));
 
 export function Orbits({
   account,
@@ -46,6 +52,7 @@ export function Orbits({
     libraryId: string;
     providers: Provider[];
   } | null>(null);
+  const [flowView, setFlowView] = useState<{ flowId: string; providers: Provider[] } | null>(null);
 
   const reload = () =>
     api
@@ -79,6 +86,25 @@ export function Orbits({
         providers={libraryView.providers}
         onClose={() => setLibraryView(null)}
       />
+    );
+  }
+
+  if (flowView && current) {
+    return (
+      <Suspense
+        fallback={
+          <div className="splash" aria-busy="true">
+            <Droplet size={72} />
+          </div>
+        }
+      >
+        <FlowEditor
+          orbit={current}
+          flowId={flowView.flowId}
+          providers={flowView.providers}
+          onClose={() => setFlowView(null)}
+        />
+      </Suspense>
     );
   }
 
@@ -169,6 +195,7 @@ export function Orbits({
                 onOpenLibrary={(libraryId, providers) =>
                   setLibraryView({ libraryId, providers })
                 }
+                onOpenFlow={(flowId, providers) => setFlowView({ flowId, providers })}
                 tab={tab}
                 onTab={setTab}
               />
@@ -243,7 +270,7 @@ function CreateOrbit({
   );
 }
 
-type Tab = "assistants" | "libraries" | "tools" | "providers" | "spend" | "members";
+type Tab = "assistants" | "flows" | "libraries" | "tools" | "providers" | "spend" | "members";
 
 function OrbitDetail(props: {
   orbit: Orbit;
@@ -253,6 +280,7 @@ function OrbitDetail(props: {
   onRoleChanged: () => void;
   onOpenAssistant: (id: string, providers: Provider[]) => void;
   onOpenLibrary: (id: string, providers: Provider[]) => void;
+  onOpenFlow: (id: string, providers: Provider[]) => void;
   tab: Tab;
   onTab: (t: Tab) => void;
 }) {
@@ -264,6 +292,7 @@ function OrbitDetail(props: {
     onRoleChanged,
     onOpenAssistant,
     onOpenLibrary,
+    onOpenFlow,
     tab,
     onTab: setTab,
   } = props;
@@ -275,6 +304,7 @@ function OrbitDetail(props: {
   const [assistants, setAssistants] = useState<Assistant[]>([]);
   const [libraries, setLibraries] = useState<Library[]>([]);
   const [connectors, setConnectors] = useState<Connector[]>([]);
+  const [flows, setFlows] = useState<Flow[]>([]);
   const [live, setLive] = useState(false);
   const canSeeInvites = orbit.role === "owner" || orbit.role === "admin";
 
@@ -308,6 +338,12 @@ function OrbitDetail(props: {
       .then(setLibraries)
       .catch(() => setLibraries([]));
 
+  const loadFlows = () =>
+    api
+      .flows(orbit.id)
+      .then(setFlows)
+      .catch(() => setFlows([]));
+
   const loadConnectors = () =>
     api
       .connectors(orbit.id)
@@ -320,6 +356,7 @@ function OrbitDetail(props: {
     loadAssistants();
     loadLibraries();
     loadConnectors();
+    loadFlows();
     const stop = streamOrbit(
       orbit.id,
       (type, data) => {
@@ -335,6 +372,7 @@ function OrbitDetail(props: {
         if (type === "reset" || type.startsWith("provider.")) loadProviders();
         if (type === "reset" || type.startsWith("assistant.")) loadAssistants();
         if (type === "reset" || type.startsWith("connector.")) loadConnectors();
+        if (type === "reset" || type.startsWith("flow.")) loadFlows();
         if (
           type === "reset" ||
           type.startsWith("library.") ||
@@ -354,6 +392,7 @@ function OrbitDetail(props: {
 
   const tabs: [Tab, string, number][] = [
     ["assistants", t.tabAssistants, assistants.length],
+    ["flows", t.tabFlows, flows.length],
     ["libraries", t.tabLibraries, libraries.length],
     ["tools", t.tabTools, connectors.filter((c) => c.kind !== "builtin").length],
     ["providers", t.tabProviders, providers.length],
@@ -419,6 +458,9 @@ function OrbitDetail(props: {
             onGoProviders={() => setTab("providers")}
             onProvidersChanged={loadProviders}
           />
+        )}
+        {tab === "flows" && (
+          <Flows orbit={orbit} flows={flows} onOpen={(id) => onOpenFlow(id, providers)} />
         )}
         {tab === "libraries" && (
           <Libraries

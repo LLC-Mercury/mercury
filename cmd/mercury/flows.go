@@ -1,0 +1,146 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"mercury/internal/connector"
+	"mercury/internal/flow"
+	"mercury/internal/sandbox"
+	"mercury/internal/studio"
+)
+
+// flowServices gives flow nodes the rest of Mercury.
+type flowServices struct {
+	studio     *studio.Service
+	connectors *connector.Service
+	box        *sandbox.Sandbox
+	// private may reach private networks when the server allows it; public never does.
+	private, public flow.HTTPDoer
+}
+
+func (f *flowServices) Generate(ctx context.Context, c flow.GenerateCall) (*flow.GenerateResult, error) {
+	g, err := f.studio.Generate(ctx, c.OrbitID, c.FlowID, c.Source, c.CredentialID, c.Request, c.OnDelta)
+	if g == nil {
+		return nil, modelError(err)
+	}
+	return &flow.GenerateResult{Text: g.Text, Usage: g.Usage, Cost: g.Cost, Priced: g.Priced}, modelError(err)
+}
+
+func (f *flowServices) Agent(ctx context.Context, c flow.AgentCall) (*flow.AgentResult, error) {
+	tools := make([]studio.ToolRef, len(c.Tools))
+	for i, t := range c.Tools {
+		tools[i] = studio.ToolRef{Connector: t.Connector, Tools: t.Tools}
+	}
+	out, err := f.studio.RunAgent(ctx, studio.AgentRequest{
+		OrbitID: c.OrbitID, AppID: c.FlowID, Source: c.Source,
+		CredentialID: c.CredentialID, Model: c.Model, System: c.System, Prompt: c.Prompt,
+		Tools: tools, MaxSteps: c.MaxSteps, Params: c.Params,
+	})
+	err = modelError(err)
+	if out == nil {
+		return nil, err
+	}
+	steps := make([]any, len(out.Steps))
+	for i, s := range out.Steps {
+		steps[i] = s
+	}
+	return &flow.AgentResult{Text: out.Text, Steps: steps, Usage: out.Usage, Cost: out.Cost, Priced: out.Priced}, err
+}
+
+func (f *flowServices) Search(ctx context.Context, orbitID string, libraries []string, query string, topK int, minScore float64) ([]flow.Passage, error) {
+	hits, err := f.studio.Search(ctx, orbitID, libraries, query, topK, minScore)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]flow.Passage, len(hits))
+	for i, h := range hits {
+		out[i] = flow.Passage{N: i + 1, Document: h.DocumentName, Library: h.LibraryID, Page: h.Page, Score: h.Score, Content: h.Content}
+	}
+	return out, nil
+}
+
+func (f *flowServices) Tool(ctx context.Context, orbitID, connectorID, tool string, args map[string]any) (string, bool, error) {
+	if f.connectors == nil {
+		return "", false, errors.New("connectors are not available")
+	}
+	bound, err := f.connectors.Bind(ctx, orbitID, []connector.Ref{{Connector: connectorID, Tools: []string{tool}}})
+	if err != nil {
+		return "", false, err
+	}
+	if len(bound) == 0 {
+		return "", false, errors.New("the tool is not available: it was removed or turned off")
+	}
+	raw, _ := json.Marshal(args)
+	res, err := bound[0].Run(ctx, raw)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		return connector.Describe(err), true, nil
+	}
+	return res.Text, res.IsError, nil
+}
+
+func (f *flowServices) HTTP(staticHost bool) flow.HTTPDoer {
+	if staticHost {
+		return f.private
+	}
+	return f.public
+}
+
+func (f *flowServices) Code(ctx context.Context, code string, input map[string]any, timeout time.Duration) (map[string]any, string, error) {
+	res, err := f.box.Run(ctx, code, input, timeout)
+	if err != nil {
+		var ce *sandbox.CodeError
+		if errors.As(err, &ce) {
+			return nil, res.Logs, &codeFailure{ce}
+		}
+		return nil, res.Logs, err
+	}
+	return res.Output, res.Logs, nil
+}
+
+// codeFailure gives sandbox errors a stable code for error branches.
+type codeFailure struct{ e *sandbox.CodeError }
+
+func (c *codeFailure) Error() string     { return c.e.Error() }
+func (c *codeFailure) ErrorCode() string { return "code_" + c.e.Kind }
+func (c *codeFailure) Unwrap() error     { return c.e }
+
+// coded is an error with a stable code for traces and error branches.
+type coded struct {
+	code, msg string
+	err       error
+}
+
+func (c *coded) Error() string     { return c.msg }
+func (c *coded) ErrorCode() string { return c.code }
+func (c *coded) Unwrap() error     { return c.err }
+
+// modelError turns studio errors into ones a flow trace can show.
+func modelError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var pf *studio.ProviderFailure
+	switch {
+	case errors.As(err, &pf):
+		msg := pf.Detail
+		if msg == "" {
+			msg = pf.Code
+		}
+		return &coded{pf.Code, msg, err}
+	case errors.Is(err, studio.ErrNotConfigured):
+		return &coded{"model_not_configured", "choose a provider and a model", err}
+	case errors.Is(err, studio.ErrLocalOnly):
+		return &coded{"local_only", "this orbit only allows providers in the local network", err}
+	case errors.Is(err, studio.ErrSpendLimit):
+		return &coded{"spend_limit_reached", "the orbit has reached its monthly spend limit", err}
+	case errors.Is(err, studio.ErrStepLimit):
+		return &coded{"agent_step_limit", err.Error(), err}
+	}
+	return err
+}

@@ -213,8 +213,9 @@ func (s *Service) GetUsage(ctx context.Context, orbitID, actor, mon string) (*Us
 	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT u.assistant_id, COALESCE(a.name, l.name, ''), u.source, u.messages, u.unpriced, u.tokens_in, u.tokens_out, u.cost_micros
+	rows, err := s.db.R.QueryContext(ctx, `SELECT u.assistant_id, COALESCE(a.name, l.name, f.name, ''), u.source, u.messages, u.unpriced, u.tokens_in, u.tokens_out, u.cost_micros
 		FROM orbit_usage u LEFT JOIN assistants a ON a.id = u.assistant_id LEFT JOIN libraries l ON l.id = u.assistant_id
+		LEFT JOIN flows f ON f.id = u.assistant_id
 		WHERE u.orbit_id = ? AND u.month = ? ORDER BY u.cost_micros DESC`, orbitID, mon)
 	if err != nil {
 		return nil, err

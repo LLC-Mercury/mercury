@@ -1,0 +1,1060 @@
+// Package flow runs flows: graphs of nodes that call models, search
+// knowledge, run code and call services. docs/engine.md describes the format
+// and the rules.
+package flow
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"mercury/internal/identity"
+	"mercury/internal/llm"
+	"mercury/internal/store"
+)
+
+// Roles answers "what is this account's role in this orbit".
+type Roles interface {
+	Role(ctx context.Context, orbitID, accountID string) (string, error)
+}
+
+var rank = map[string]int{identity.RoleViewer: 1, identity.RoleEditor: 2, identity.RoleAdmin: 3, identity.RoleOwner: 4}
+
+// Errors with their own meaning for the API.
+var (
+	ErrNotPublished = errors.New("the flow has no published version")
+	ErrBusy         = errors.New("too many flows are running; try again shortly")
+)
+
+// ConflictError means the draft changed since the editor loaded it.
+type ConflictError struct{ Revision int }
+
+func (e *ConflictError) Error() string {
+	return fmt.Sprintf("the flow was saved by someone else (revision %d)", e.Revision)
+}
+
+// InvalidError means the graph has errors that stop it from running.
+type InvalidError struct{ Issues []Issue }
+
+func (e *InvalidError) Error() string { return "the flow has errors" }
+
+// Flow is a flow as the console sees it.
+type Flow struct {
+	ID          string       `json:"id"`
+	OrbitID     string       `json:"orbit_id"`
+	Kind        string       `json:"kind"`
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	Revision    int          `json:"revision"`
+	Graph       *Graph       `json:"graph,omitempty"`
+	Issues      []Issue      `json:"issues,omitempty"`
+	Nodes       int          `json:"nodes"`
+	Live        *VersionInfo `json:"live,omitempty"`
+	Changed     bool         `json:"changed"`
+	CreatedAt   time.Time    `json:"created_at"`
+	UpdatedAt   time.Time    `json:"updated_at"`
+	UpdatedBy   string       `json:"updated_by"`
+}
+
+// VersionInfo summarises a published version.
+type VersionInfo struct {
+	ID          string    `json:"id"`
+	Number      int       `json:"number"`
+	Notes       string    `json:"notes,omitempty"`
+	PublishedAt time.Time `json:"published_at"`
+	PublishedBy string    `json:"published_by,omitempty"`
+}
+
+// Service stores flows and runs them.
+type Service struct {
+	db    *store.DB
+	roles Roles
+	svc   Services
+	log   *slog.Logger
+	now   func() time.Time
+
+	sem    chan struct{}
+	mu     sync.Mutex
+	active map[string]activeRun
+
+	// Active counts runs in progress (exported as a metric).
+	Active atomic.Int64
+}
+
+type activeRun struct {
+	orbitID string
+	flowID  string
+	cancel  context.CancelFunc
+}
+
+// Options tune the service.
+type Options struct {
+	Log *slog.Logger
+	Now func() time.Time
+	// MaxRuns bounds runs in progress across all orbits.
+	MaxRuns int
+}
+
+// New creates the service and marks runs cut off by a restart as interrupted.
+func New(db *store.DB, roles Roles, svc Services, o Options) *Service {
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.MaxRuns <= 0 {
+		o.MaxRuns = 32
+	}
+	s := &Service{db: db, roles: roles, svc: svc, log: o.Log, now: o.Now,
+		sem: make(chan struct{}, o.MaxRuns), active: map[string]activeRun{}}
+	_, err := db.W.Exec(`UPDATE flow_runs SET status = 'interrupted', error = 'the server restarted during the run',
+		finished_at = ? WHERE status = 'running'`, o.Now().UnixMilli())
+	if err != nil {
+		o.Log.Warn("flows: marking interrupted runs", "err", err)
+	}
+	return s
+}
+
+func newID() string { return uuid.Must(uuid.NewV7()).String() }
+
+func (s *Service) require(ctx context.Context, orbitID, actor, min string) error {
+	role, err := s.roles.Role(ctx, orbitID, actor)
+	if err != nil {
+		return err
+	}
+	if rank[role] < rank[min] {
+		return identity.ErrForbidden
+	}
+	return nil
+}
+
+func validation(field, reason, msg string) error {
+	return &identity.ValidationError{Field: field, Reason: reason, Message: msg}
+}
+
+func notFound(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return identity.ErrNotFound
+	}
+	return err
+}
+
+func cleanName(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	switch n := utf8.RuneCountInString(v); {
+	case n == 0:
+		return "", validation("name", "required", "required")
+	case n > 80:
+		return "", validation("name", "too_long", "at most 80 characters")
+	}
+	return v, nil
+}
+
+const flowColumns = `f.id, f.orbit_id, f.kind, f.name, f.description, f.graph_json, f.revision, f.created_at, f.updated_at, f.updated_by,
+	v.id, v.number, v.notes, v.published_at, v.published_by, v.graph_json
+	FROM flows f LEFT JOIN flow_versions v ON v.id = f.live_version_id`
+
+type scanner interface{ Scan(...any) error }
+
+func scanFlow(r scanner, withGraph bool) (*Flow, error) {
+	var f Flow
+	var graph string
+	var created, updated int64
+	var vID, vNotes, vBy, vGraph sql.NullString
+	var vNum, vAt sql.NullInt64
+	if err := r.Scan(&f.ID, &f.OrbitID, &f.Kind, &f.Name, &f.Description, &graph, &f.Revision, &created, &updated, &f.UpdatedBy,
+		&vID, &vNum, &vNotes, &vAt, &vBy, &vGraph); err != nil {
+		return nil, err
+	}
+	f.CreatedAt, f.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
+	g, err := ParseGraph([]byte(graph))
+	if err != nil {
+		return nil, err
+	}
+	f.Nodes = len(g.Nodes)
+	if withGraph {
+		f.Graph = g
+		f.Issues = Check(g, f.Kind)
+		if f.Issues == nil {
+			f.Issues = []Issue{}
+		}
+	}
+	if vID.Valid {
+		f.Live = &VersionInfo{ID: vID.String, Number: int(vNum.Int64), Notes: vNotes.String, PublishedAt: time.UnixMilli(vAt.Int64), PublishedBy: vBy.String}
+		f.Changed = !sameGraph(graph, vGraph.String)
+	} else {
+		f.Changed = true
+	}
+	return &f, nil
+}
+
+// sameGraph compares graphs by what runs: positions and notes do not count.
+func sameGraph(a, b string) bool {
+	ga, err1 := ParseGraph([]byte(a))
+	gb, err2 := ParseGraph([]byte(b))
+	if err1 != nil || err2 != nil {
+		return a == b
+	}
+	return runShape(ga) == runShape(gb)
+}
+
+func runShape(g *Graph) string {
+	type n struct {
+		ID, Type, Title, Parent string
+		Data                    json.RawMessage
+		OnError                 *ErrorPolicy
+		Retry                   *Retry
+	}
+	nodes := make([]n, len(g.Nodes))
+	for i, x := range g.Nodes {
+		nodes[i] = n{x.ID, x.Type, x.Title, x.Parent, x.Data, x.OnError, x.Retry}
+	}
+	b, _ := json.Marshal(struct {
+		N []n
+		E []Edge
+	}{nodes, g.Edges})
+	return string(b)
+}
+
+// List returns an orbit's flows, most recently changed first.
+func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Flow, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT `+flowColumns+` WHERE f.orbit_id = ? ORDER BY f.updated_at DESC LIMIT 500`, orbitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Flow{}
+	for rows.Next() {
+		f, err := scanFlow(rows, false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *f)
+	}
+	return out, rows.Err()
+}
+
+// Get returns a flow with its draft graph and the graph's issues.
+func (s *Service) Get(ctx context.Context, orbitID, actor, id string) (*Flow, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	return s.get(ctx, orbitID, id)
+}
+
+func (s *Service) get(ctx context.Context, orbitID, id string) (*Flow, error) {
+	f, err := scanFlow(s.db.R.QueryRowContext(ctx, `SELECT `+flowColumns+` WHERE f.id = ? AND f.orbit_id = ?`, id, orbitID), true)
+	return f, notFound(err)
+}
+
+// CreateInput starts a flow.
+type CreateInput struct {
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	Description string `json:"description"`
+	// CredentialID and Model, when set, fill the starter LLM node.
+	CredentialID string `json:"credential_id"`
+	Model        string `json:"model"`
+	// Locale ("ru" or "en") picks the language of the starter steps' titles.
+	Locale string `json:"locale"`
+}
+
+// Create makes a flow with a starter graph.
+func (s *Service) Create(ctx context.Context, orbitID, actor string, in CreateInput) (*Flow, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return nil, err
+	}
+	name, err := cleanName(in.Name)
+	if err != nil {
+		return nil, err
+	}
+	if in.Kind != "flow" && in.Kind != "chat" {
+		return nil, validation("kind", "invalid", "kind is flow or chat")
+	}
+	desc := strings.TrimSpace(in.Description)
+	if utf8.RuneCountInString(desc) > 500 {
+		return nil, validation("description", "too_long", "at most 500 characters")
+	}
+	raw, _ := json.Marshal(starter(in))
+	id, now := newID(), s.now().UnixMilli()
+	_, err = s.db.W.ExecContext(ctx, `INSERT INTO flows(id, orbit_id, kind, name, description, graph_json, revision, created_by, created_at, updated_by, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`, id, orbitID, in.Kind, name, desc, string(raw), actor, now, actor, now)
+	if err != nil {
+		return nil, err
+	}
+	return s.get(ctx, orbitID, id)
+}
+
+func starter(in CreateInput) *Graph {
+	data := func(v any) json.RawMessage {
+		b, _ := json.Marshal(v)
+		return b
+	}
+	tr := func(en, ru string) string {
+		if strings.HasPrefix(in.Locale, "ru") {
+			return ru
+		}
+		return en
+	}
+	if in.Kind == "chat" {
+		return &Graph{
+			Nodes: []Node{
+				{ID: "start", Type: "start", Title: tr("Start", "Начало"), Position: Point{0, 80}, Data: data(startNode{Inputs: []InputField{}})},
+				{ID: "llm", Type: "llm", Title: tr("Model", "Модель"), Position: Point{320, 80}, Data: data(llmNode{
+					CredentialID: in.CredentialID, Model: in.Model, Prompt: "{{sys.query}}", Memory: true, Output: "text", Fields: []Field{}})},
+				{ID: "answer", Type: "answer", Title: tr("Answer", "Ответ"), Position: Point{640, 80}, Data: data(answerNode{Text: "{{llm.text}}"})},
+			},
+			Edges: []Edge{{ID: "e1", Source: "start", Target: "llm"}, {ID: "e2", Source: "llm", Target: "answer"}},
+			Notes: []Note{},
+		}
+	}
+	return &Graph{
+		Nodes: []Node{
+			{ID: "start", Type: "start", Title: tr("Start", "Начало"), Position: Point{0, 80}, Data: data(startNode{Inputs: []InputField{
+				{Name: "text", Label: tr("Text", "Текст"), Type: "paragraph", Required: true}}})},
+			{ID: "end", Type: "end", Title: tr("End", "Результат"), Position: Point{320, 80}, Data: data(endNode{Outputs: []NamedValue{{Name: "result", Value: "{{start.text}}"}}})},
+		},
+		Edges: []Edge{{ID: "e1", Source: "start", Target: "end"}},
+		Notes: []Note{},
+	}
+}
+
+// SaveInput is an edit of a flow's draft.
+type SaveInput struct {
+	Graph       json.RawMessage `json:"graph,omitempty"`
+	Revision    int             `json:"revision"`
+	Name        *string         `json:"name,omitempty"`
+	Description *string         `json:"description,omitempty"`
+}
+
+// Save stores the draft if nobody saved since revision in.Revision.
+func (s *Service) Save(ctx context.Context, orbitID, actor, id string, in SaveInput) (*Flow, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return nil, err
+	}
+	cur, err := s.get(ctx, orbitID, id)
+	if err != nil {
+		return nil, err
+	}
+	name, desc := cur.Name, cur.Description
+	if in.Name != nil {
+		if name, err = cleanName(*in.Name); err != nil {
+			return nil, err
+		}
+	}
+	if in.Description != nil {
+		desc = strings.TrimSpace(*in.Description)
+		if utf8.RuneCountInString(desc) > 500 {
+			return nil, validation("description", "too_long", "at most 500 characters")
+		}
+	}
+	graph := ""
+	if len(in.Graph) > 0 {
+		g, err := ParseGraph(in.Graph)
+		if err != nil {
+			return nil, validation("graph", "invalid", err.Error())
+		}
+		b, _ := json.Marshal(g)
+		graph = string(b)
+	}
+	res, err := s.db.W.ExecContext(ctx, `UPDATE flows SET name = ?, description = ?,
+		graph_json = CASE WHEN ? = '' THEN graph_json ELSE ? END,
+		revision = revision + 1, updated_by = ?, updated_at = ?
+		WHERE id = ? AND orbit_id = ? AND revision = ?`,
+		name, desc, graph, graph, actor, s.now().UnixMilli(), id, orbitID, in.Revision)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		latest, err := s.get(ctx, orbitID, id)
+		if err != nil {
+			return nil, err
+		}
+		return nil, &ConflictError{Revision: latest.Revision}
+	}
+	return s.get(ctx, orbitID, id)
+}
+
+// Delete removes a flow with its versions and runs.
+func (s *Service) Delete(ctx context.Context, orbitID, actor, id string) error {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return err
+	}
+	res, err := s.db.W.ExecContext(ctx, `DELETE FROM flows WHERE id = ? AND orbit_id = ?`, id, orbitID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return identity.ErrNotFound
+	}
+	return nil
+}
+
+// Publish freezes the draft into a new live version.
+func (s *Service) Publish(ctx context.Context, orbitID, actor, id, notes string) (*Flow, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return nil, err
+	}
+	f, err := s.get(ctx, orbitID, id)
+	if err != nil {
+		return nil, err
+	}
+	if HasErrors(f.Issues) {
+		return nil, &InvalidError{Issues: f.Issues}
+	}
+	notes = strings.TrimSpace(notes)
+	if utf8.RuneCountInString(notes) > 500 {
+		return nil, validation("notes", "too_long", "at most 500 characters")
+	}
+	raw, _ := json.Marshal(f.Graph)
+	vid, now := newID(), s.now().UnixMilli()
+	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		var num int
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(number), 0) + 1 FROM flow_versions WHERE flow_id = ?`, id).Scan(&num); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO flow_versions(id, flow_id, number, graph_json, notes, published_by, published_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`, vid, id, num, string(raw), notes, actor, now); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE flows SET live_version_id = ? WHERE id = ?`, vid, id)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.get(ctx, orbitID, id)
+}
+
+// Versions lists published versions, newest first.
+func (s *Service) Versions(ctx context.Context, orbitID, actor, id string) ([]VersionInfo, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	if _, err := s.get(ctx, orbitID, id); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, number, notes, published_at, published_by FROM flow_versions
+		WHERE flow_id = ? ORDER BY number DESC LIMIT 200`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []VersionInfo{}
+	for rows.Next() {
+		var v VersionInfo
+		var at int64
+		if err := rows.Scan(&v.ID, &v.Number, &v.Notes, &at, &v.PublishedBy); err != nil {
+			return nil, err
+		}
+		v.PublishedAt = time.UnixMilli(at)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// Restore copies a published version back into the draft.
+func (s *Service) Restore(ctx context.Context, orbitID, actor, id, versionID string) (*Flow, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return nil, err
+	}
+	res, err := s.db.W.ExecContext(ctx, `UPDATE flows SET graph_json = (SELECT graph_json FROM flow_versions WHERE id = ? AND flow_id = ?),
+		revision = revision + 1, updated_by = ?, updated_at = ?
+		WHERE id = ? AND orbit_id = ? AND EXISTS (SELECT 1 FROM flow_versions WHERE id = ? AND flow_id = ?)`,
+		versionID, id, actor, s.now().UnixMilli(), id, orbitID, versionID, id)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, identity.ErrNotFound
+	}
+	return s.get(ctx, orbitID, id)
+}
+
+// ---- runs ----
+
+// RunInput starts a run.
+type RunInput struct {
+	Inputs         map[string]any `json:"inputs"`
+	Query          string         `json:"query"`
+	ConversationID string         `json:"conversation_id"`
+	// Live runs the published version instead of the draft.
+	Live bool `json:"live"`
+	// Source and EndUser are set by the caller, not the client.
+	Source  string `json:"-"`
+	EndUser string `json:"-"`
+	Limits  Limits `json:"-"`
+}
+
+// RunResult is a finished run.
+type RunResult struct {
+	RunID          string         `json:"run_id"`
+	ConversationID string         `json:"conversation_id,omitempty"`
+	Status         string         `json:"status"`
+	Outputs        map[string]any `json:"outputs"`
+	Answer         string         `json:"answer,omitempty"`
+	Error          string         `json:"error,omitempty"`
+	ErrorCode      string         `json:"error_code,omitempty"`
+	ErrorNode      string         `json:"error_node,omitempty"`
+	Usage          llm.Usage      `json:"usage"`
+	Cost           *float64       `json:"cost,omitempty"`
+	Steps          int            `json:"steps"`
+	ElapsedMS      int64          `json:"elapsed_ms"`
+}
+
+// Run runs a flow from the console. onStart is called once the run is
+// recorded; onEvent gets node and answer events as they happen.
+func (s *Service) Run(ctx context.Context, orbitID, actor, id string, in RunInput,
+	onStart func(runID, conversationID string) error, onEvent func(Event)) (*RunResult, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	in.Source = "console"
+	return s.run(ctx, orbitID, actor, id, in, onStart, onEvent)
+}
+
+// RunAsApp runs a flow's live version for the Service API or a public page.
+// endUser names who is asking ("api:<user>", "v:<visitor>").
+func (s *Service) RunAsApp(ctx context.Context, orbitID, id, source, endUser string, in RunInput,
+	onStart func(runID, conversationID string) error, onEvent func(Event)) (*RunResult, error) {
+	in.Live, in.Source, in.EndUser = true, source, endUser
+	return s.run(ctx, orbitID, "", id, in, onStart, onEvent)
+}
+
+func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInput,
+	onStart func(runID, conversationID string) error, onEvent func(Event)) (*RunResult, error) {
+	f, err := s.get(ctx, orbitID, id)
+	if err != nil {
+		return nil, err
+	}
+	g := f.Graph
+	var versionID any
+	if in.Live {
+		if f.Live == nil {
+			return nil, ErrNotPublished
+		}
+		var raw string
+		if err := s.db.R.QueryRowContext(ctx, `SELECT graph_json FROM flow_versions WHERE id = ?`, f.Live.ID).Scan(&raw); err != nil {
+			return nil, err
+		}
+		if g, err = ParseGraph([]byte(raw)); err != nil {
+			return nil, err
+		}
+		versionID = f.Live.ID
+	}
+	cg, issues := compile(g, f.Kind)
+	if cg == nil {
+		return nil, &InvalidError{Issues: issues}
+	}
+	start := cg.start.spec.(*startNode)
+	inputs, err := start.cleanInputs(in.Inputs)
+	if err != nil {
+		var ie *InputError
+		if errors.As(err, &ie) {
+			return nil, validation("inputs."+ie.Field, ie.Reason, err.Error())
+		}
+		return nil, err
+	}
+	query := strings.TrimSpace(in.Query)
+	if f.Kind == "chat" {
+		switch n := utf8.RuneCountInString(query); {
+		case n == 0:
+			return nil, validation("query", "required", "required")
+		case n > 20000:
+			return nil, validation("query", "too_long", "at most 20000 characters")
+		}
+	}
+	limits := in.Limits
+	if limits.MaxSteps <= 0 {
+		limits.MaxSteps = DefaultLimits.MaxSteps
+	}
+	if limits.Timeout <= 0 {
+		limits.Timeout = DefaultLimits.Timeout
+	}
+	if limits.Parallel <= 0 {
+		limits.Parallel = DefaultLimits.Parallel
+	}
+
+	select {
+	case s.sem <- struct{}{}:
+	default:
+		return nil, ErrBusy
+	}
+	defer func() { <-s.sem }()
+
+	// Conversation and memory for chat flows.
+	var history []llm.Message
+	convID := ""
+	newConv := false
+	if f.Kind == "chat" {
+		if in.ConversationID != "" {
+			if err := s.ownConversation(ctx, id, actor, in.EndUser, in.ConversationID); err != nil {
+				return nil, err
+			}
+			convID = in.ConversationID
+			if history, err = s.history(ctx, convID); err != nil {
+				return nil, err
+			}
+		} else {
+			convID, newConv = newID(), true
+		}
+	}
+
+	runID, started := newID(), s.now()
+	inJSON, _ := json.Marshal(clip(inputs, 64<<10))
+	var account, endUser, conv any
+	if actor != "" {
+		account = actor
+	}
+	if in.EndUser != "" {
+		endUser = in.EndUser
+	}
+	if convID != "" {
+		conv = convID
+	}
+	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		if newConv {
+			title := strings.Join(strings.Fields(query), " ")
+			if utf8.RuneCountInString(title) > 60 {
+				title = string([]rune(title)[:60])
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO flow_conversations(id, flow_id, account_id, end_user, source, title, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, convID, id, account, endUser, in.Source, title, started.UnixMilli(), started.UnixMilli()); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO flow_runs(id, flow_id, orbit_id, version_id, conversation_id, source, account_id, end_user, status, query, inputs_json, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`, runID, id, orbitID, versionID, conv, in.Source, account, endUser, query, string(inJSON), started.UnixMilli())
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if onStart != nil {
+		if err := onStart(runID, convID); err != nil {
+			s.finish(runID, &RunResult{RunID: runID, Status: "stopped", Error: "the client went away"}, started)
+			return nil, err
+		}
+	}
+
+	s.Active.Add(1)
+	defer s.Active.Add(-1)
+	runCtx, cancel := context.WithTimeout(ctx, limits.Timeout)
+	defer cancel()
+	stopCtx, stop := context.WithCancel(runCtx)
+	defer stop()
+	s.mu.Lock()
+	s.active[runID] = activeRun{orbitID: orbitID, flowID: id, cancel: stop}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.active, runID)
+		s.mu.Unlock()
+	}()
+
+	user := actor
+	if in.EndUser != "" {
+		user = in.EndUser
+	}
+	rs := &runState{id: runID, flowID: id, orbitID: orbitID, source: in.Source, g: cg, svc: s.svc, limits: limits,
+		history: history, streamed: map[string]bool{}}
+	rec := &recorder{s: s, runID: runID}
+	rs.emit = func(e Event) {
+		if e.Type == "node" {
+			rec.node(e.Node)
+		}
+		if onEvent != nil {
+			onEvent(e)
+		}
+	}
+	root := newScope(nil)
+	root.set("sys", map[string]any{"query": query, "conversation_id": convID, "user": user, "run_id": runID,
+		"flow_id": id, "now": started.UTC().Format(time.RFC3339)})
+	root.set(cg.start.ID, inputs)
+
+	runErr := rs.runScope(stopCtx, "", root, nil)
+	rec.wait()
+
+	res := &RunResult{RunID: runID, ConversationID: convID, Status: "succeeded", Outputs: rs.outputs,
+		Answer: rs.answer.String(), Usage: rs.usage, Steps: int(rs.steps.Load())}
+	if res.Outputs == nil {
+		res.Outputs = map[string]any{}
+	}
+	if !rs.unpriced && rs.cost > 0 || (!rs.unpriced && (rs.usage.InputTokens+rs.usage.OutputTokens) > 0) {
+		c := float64(rs.cost) / 1e6
+		res.Cost = &c
+	}
+	switch {
+	case runErr == nil:
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+		res.Status, res.Error, res.ErrorCode = "failed", ErrTimeLimit.Error(), "time_limit"
+	case stopCtx.Err() != nil || ctx.Err() != nil:
+		res.Status = "stopped"
+	default:
+		res.Status, res.Error, res.ErrorCode = "failed", errText(runErr), codeOf(runErr)
+		var ne *NodeError
+		if errors.As(runErr, &ne) {
+			res.ErrorNode, res.ErrorCode = ne.Node, ne.Code
+		}
+	}
+	s.finish(runID, res, started)
+	if convID != "" {
+		_, _ = s.db.W.ExecContext(context.WithoutCancel(ctx), `UPDATE flow_conversations SET updated_at = ? WHERE id = ?`, s.now().UnixMilli(), convID)
+	}
+	return res, nil
+}
+
+func (s *Service) finish(runID string, res *RunResult, started time.Time) {
+	res.ElapsedMS = s.now().Sub(started).Milliseconds()
+	out, _ := json.Marshal(clip(res.Outputs, 64<<10))
+	var cost any
+	if res.Cost != nil {
+		cost = int64(*res.Cost*1e6 + 0.5)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := s.db.W.ExecContext(ctx, `UPDATE flow_runs SET status = ?, outputs_json = ?, answer = ?, error = ?, error_node = ?,
+		tokens_in = ?, tokens_out = ?, cost_micros = ?, steps = ?, elapsed_ms = ?, finished_at = ? WHERE id = ?`,
+		res.Status, string(out), res.Answer, res.Error, res.ErrorNode, res.Usage.InputTokens, res.Usage.OutputTokens, cost,
+		res.Steps, res.ElapsedMS, s.now().UnixMilli(), runID)
+	if err != nil {
+		s.log.Warn("flows: saving run", "run", runID, "err", err)
+	}
+}
+
+// recorder writes finished node runs in the background, in order.
+type recorder struct {
+	s     *Service
+	runID string
+	once  sync.Once
+	ch    chan *NodeEvent
+	done  chan struct{}
+}
+
+func (r *recorder) node(e *NodeEvent) {
+	switch e.Status {
+	case "succeeded", "failed", "skipped", "stopped", "retrying":
+	default:
+		return
+	}
+	r.once.Do(func() {
+		r.ch = make(chan *NodeEvent, 256)
+		r.done = make(chan struct{})
+		go r.loop()
+	})
+	r.ch <- e
+}
+
+func (r *recorder) loop() {
+	defer close(r.done)
+	for e := range r.ch {
+		status := e.Status
+		if status == "retrying" {
+			status = "failed"
+		}
+		in, _ := json.Marshal(e.Inputs)
+		out, _ := json.Marshal(e.Outputs)
+		if e.Inputs == nil {
+			in = []byte("{}")
+		}
+		if e.Outputs == nil {
+			out = []byte("{}")
+		}
+		var iter any
+		if e.Iteration != nil {
+			iter = *e.Iteration
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := r.s.db.W.ExecContext(ctx, `INSERT INTO node_runs(id, run_id, node_id, node_type, title, parent_id, iteration, status, attempt,
+			inputs_json, outputs_json, logs, error, handle, tokens_in, tokens_out, seq, started_at, elapsed_ms)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			e.ID, r.runID, e.NodeID, e.Type, e.Title, e.Parent, iter, status, max(e.Attempt, 1), string(in), string(out), e.Logs, e.Error, e.Handle,
+			e.TokensIn, e.TokensOut, e.Seq, e.StartedAt.UnixMilli(), e.MS)
+		cancel()
+		if err != nil {
+			r.s.log.Warn("flows: saving node run", "run", r.runID, "err", err)
+		}
+	}
+}
+
+func (r *recorder) wait() {
+	if r.ch == nil {
+		return
+	}
+	close(r.ch)
+	<-r.done
+}
+
+// Stop cancels a run in progress.
+func (s *Service) Stop(ctx context.Context, orbitID, actor, runID string) error {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	a, ok := s.active[runID]
+	s.mu.Unlock()
+	if !ok || a.orbitID != orbitID {
+		return identity.ErrNotFound
+	}
+	a.cancel()
+	return nil
+}
+
+// ---- conversations ----
+
+func (s *Service) ownConversation(ctx context.Context, flowID, actor, endUser, convID string) error {
+	var account, eu sql.NullString
+	err := s.db.R.QueryRowContext(ctx, `SELECT account_id, end_user FROM flow_conversations WHERE id = ? AND flow_id = ?`, convID, flowID).
+		Scan(&account, &eu)
+	if err != nil {
+		return notFound(err)
+	}
+	if (endUser != "" && eu.String != endUser) || (endUser == "" && account.String != actor) {
+		return identity.ErrNotFound
+	}
+	return nil
+}
+
+// history returns the last turns of a conversation, oldest first.
+func (s *Service) history(ctx context.Context, convID string) ([]llm.Message, error) {
+	rows, err := s.db.R.QueryContext(ctx, `SELECT query, answer FROM flow_runs WHERE conversation_id = ? AND status = 'succeeded'
+		ORDER BY created_at DESC LIMIT 20`, convID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var turns [][2]string
+	budget := 16000
+	for rows.Next() {
+		var q, a string
+		if err := rows.Scan(&q, &a); err != nil {
+			return nil, err
+		}
+		budget -= utf8.RuneCountInString(q) + utf8.RuneCountInString(a)
+		if budget < 0 {
+			break
+		}
+		turns = append(turns, [2]string{q, a})
+	}
+	var out []llm.Message
+	for i := len(turns) - 1; i >= 0; i-- {
+		out = append(out, llm.Message{Role: "user", Content: turns[i][0]}, llm.Message{Role: "assistant", Content: turns[i][1]})
+	}
+	return out, rows.Err()
+}
+
+// Conversation is a chat flow conversation.
+type Conversation struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Conversations lists the actor's console conversations with a chat flow.
+func (s *Service) Conversations(ctx context.Context, orbitID, actor, id string) ([]Conversation, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	if _, err := s.get(ctx, orbitID, id); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, title, created_at, updated_at FROM flow_conversations
+		WHERE flow_id = ? AND account_id = ? ORDER BY updated_at DESC LIMIT 100`, id, actor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Conversation{}
+	for rows.Next() {
+		var c Conversation
+		var created, updated int64
+		if err := rows.Scan(&c.ID, &c.Title, &created, &updated); err != nil {
+			return nil, err
+		}
+		c.CreatedAt, c.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// DeleteConversation removes a console conversation and its runs.
+func (s *Service) DeleteConversation(ctx context.Context, orbitID, actor, id, convID string) error {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return err
+	}
+	if _, err := s.get(ctx, orbitID, id); err != nil {
+		return err
+	}
+	res, err := s.db.W.ExecContext(ctx, `DELETE FROM flow_conversations WHERE id = ? AND flow_id = ? AND account_id = ?`, convID, id, actor)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return identity.ErrNotFound
+	}
+	return nil
+}
+
+// ---- run history ----
+
+// RunSummary is a run in a list.
+type RunSummary struct {
+	ID             string    `json:"id"`
+	Status         string    `json:"status"`
+	Source         string    `json:"source"`
+	Version        *int      `json:"version,omitempty"`
+	ConversationID string    `json:"conversation_id,omitempty"`
+	Query          string    `json:"query,omitempty"`
+	Error          string    `json:"error,omitempty"`
+	ErrorNode      string    `json:"error_node,omitempty"`
+	TokensIn       int       `json:"tokens_in"`
+	TokensOut      int       `json:"tokens_out"`
+	Cost           *float64  `json:"cost,omitempty"`
+	Steps          int       `json:"steps"`
+	ElapsedMS      int64     `json:"elapsed_ms"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// RunDetail is a run with its inputs, result and node trace.
+type RunDetail struct {
+	RunSummary
+	Inputs  map[string]any `json:"inputs"`
+	Outputs map[string]any `json:"outputs"`
+	Answer  string         `json:"answer,omitempty"`
+	Nodes   []NodeEvent    `json:"nodes"`
+}
+
+const runColumns = `r.id, r.status, r.source, v.number, COALESCE(r.conversation_id, ''), r.query, r.error, r.error_node,
+	r.tokens_in, r.tokens_out, r.cost_micros, r.steps, r.elapsed_ms, r.created_at`
+
+const runFrom = ` FROM flow_runs r LEFT JOIN flow_versions v ON v.id = r.version_id`
+
+func scanRun(r scanner, extra ...any) (*RunSummary, error) {
+	var s RunSummary
+	var ver, cost sql.NullInt64
+	var created int64
+	dest := append([]any{&s.ID, &s.Status, &s.Source, &ver, &s.ConversationID, &s.Query, &s.Error, &s.ErrorNode,
+		&s.TokensIn, &s.TokensOut, &cost, &s.Steps, &s.ElapsedMS, &created}, extra...)
+	if err := r.Scan(dest...); err != nil {
+		return nil, err
+	}
+	if ver.Valid {
+		n := int(ver.Int64)
+		s.Version = &n
+	}
+	if cost.Valid {
+		c := float64(cost.Int64) / 1e6
+		s.Cost = &c
+	}
+	s.CreatedAt = time.UnixMilli(created)
+	return &s, nil
+}
+
+// Runs lists a flow's runs, newest first. conversationID narrows to one chat.
+func (s *Service) Runs(ctx context.Context, orbitID, actor, id, conversationID string, limit int) ([]RunSummary, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	if _, err := s.get(ctx, orbitID, id); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := `SELECT ` + runColumns + runFrom + ` WHERE r.flow_id = ?`
+	args := []any{id}
+	if conversationID != "" {
+		q += ` AND r.conversation_id = ?`
+		args = append(args, conversationID)
+		q += ` ORDER BY r.created_at ASC LIMIT ?`
+	} else {
+		q += ` ORDER BY r.created_at DESC LIMIT ?`
+	}
+	args = append(args, limit)
+	rows, err := s.db.R.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RunSummary{}
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
+// RunTrace returns one run with every node it ran.
+func (s *Service) RunTrace(ctx context.Context, orbitID, actor, id, runID string) (*RunDetail, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	var inputs, outputs, answer string
+	sum, err := scanRun(s.db.R.QueryRowContext(ctx, `SELECT `+runColumns+`, r.inputs_json, r.outputs_json, r.answer`+runFrom+`
+		WHERE r.id = ? AND r.flow_id = ? AND r.orbit_id = ?`, runID, id, orbitID), &inputs, &outputs, &answer)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	d := &RunDetail{RunSummary: *sum, Answer: answer, Nodes: []NodeEvent{}}
+	_ = json.Unmarshal([]byte(inputs), &d.Inputs)
+	_ = json.Unmarshal([]byte(outputs), &d.Outputs)
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, node_id, node_type, title, parent_id, iteration, status, attempt, inputs_json, outputs_json,
+		logs, error, handle, tokens_in, tokens_out, seq, started_at, elapsed_ms FROM node_runs WHERE run_id = ? ORDER BY seq LIMIT 5000`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e NodeEvent
+		var iter sql.NullInt64
+		var in, out string
+		var startedAt int64
+		if err := rows.Scan(&e.ID, &e.NodeID, &e.Type, &e.Title, &e.Parent, &iter, &e.Status, &e.Attempt, &in, &out,
+			&e.Logs, &e.Error, &e.Handle, &e.TokensIn, &e.TokensOut, &e.Seq, &startedAt, &e.MS); err != nil {
+			return nil, err
+		}
+		if iter.Valid {
+			i := int(iter.Int64)
+			e.Iteration = &i
+		}
+		_ = json.Unmarshal([]byte(in), &e.Inputs)
+		_ = json.Unmarshal([]byte(out), &e.Outputs)
+		e.StartedAt = time.UnixMilli(startedAt)
+		d.Nodes = append(d.Nodes, e)
+	}
+	return d, rows.Err()
+}
+
+// Validate checks a graph without saving it.
+func (s *Service) Validate(ctx context.Context, orbitID, actor, kind string, raw json.RawMessage) ([]Issue, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	g, err := ParseGraph(raw)
+	if err != nil {
+		return nil, validation("graph", "invalid", err.Error())
+	}
+	issues := Check(g, kind)
+	if issues == nil {
+		issues = []Issue{}
+	}
+	return issues, nil
+}

@@ -14,6 +14,7 @@ import (
 
 	"mercury/internal/connector"
 	"mercury/internal/events"
+	"mercury/internal/flow"
 	"mercury/internal/identity"
 	"mercury/internal/library"
 	"mercury/internal/metrics"
@@ -30,6 +31,8 @@ type Deps struct {
 	Library  *library.Service
 	// Connectors give assistants tools; nil turns the endpoints off.
 	Connectors *connector.Service
+	// Flows run flows; nil turns the endpoints off.
+	Flows *flow.Service
 	// MaxUpload is the largest document upload in bytes.
 	MaxUpload    int64
 	Bus          *events.Bus
@@ -82,6 +85,9 @@ func New(d Deps) http.Handler {
 	s.registerStudio(api)
 	s.registerLibrary(api)
 	s.registerConnectors(api)
+	if d.Flows != nil {
+		s.flowRoutes(api)
+	}
 	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
 	})
@@ -141,6 +147,9 @@ func (s *Server) apiGuard(next http.Handler) http.Handler {
 				return
 			}
 			limit := int64(1 << 20)
+			if strings.Contains(r.URL.Path, "/flows") {
+				limit = 2 << 20 // a flow graph may be up to 1 MB, plus run inputs
+			}
 			if upload {
 				limit += s.d.MaxUpload
 			}

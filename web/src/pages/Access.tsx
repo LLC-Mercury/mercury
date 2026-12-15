@@ -45,8 +45,7 @@ export function Access(props: {
         orbitId={orbit.id}
       />
       <ApiKeys
-        orbitId={orbit.id}
-        assistant={assistant}
+        ops={assistantKeys(orbit.id, assistant, t.apiExampleQuery)}
         canEdit={canEdit}
         onError={setError}
       />
@@ -139,14 +138,40 @@ function PublicLink({
   );
 }
 
-function ApiKeys({
-  orbitId,
-  assistant,
+/** KeyOps reach one app's keys: an assistant's or a flow's. */
+export type KeyOps = {
+  id: string;
+  list: () => Promise<APIKey[]>;
+  create: (name: string) => Promise<{ key: APIKey; secret: string }>;
+  remove: (keyId: string) => Promise<void>;
+  /** example is a curl call made with the shown key. */
+  example: (key: string) => string;
+  placeholder: string;
+};
+
+function assistantKeys(orbitId: string, assistant: Assistant, query: string): KeyOps {
+  return {
+    id: assistant.id,
+    list: () => api.apiKeys(orbitId, assistant.id),
+    create: (name) => api.createAPIKey(orbitId, assistant.id, name),
+    remove: (keyId) => api.deleteAPIKey(orbitId, assistant.id, keyId),
+    placeholder: "mk-…",
+    example: (key) =>
+      [
+        `curl ${location.origin}/api/v1/service/chat \\`,
+        `  -H "Authorization: Bearer ${key}" \\`,
+        `  -H "Content-Type: application/json" \\`,
+        `  -d '{"query": "${query}", "user": "client-42", "stream": false}'`,
+      ].join("\n"),
+  };
+}
+
+export function ApiKeys({
+  ops,
   canEdit,
   onError,
 }: {
-  orbitId: string;
-  assistant: Assistant;
+  ops: KeyOps;
   canEdit: boolean;
   onError: (s: string | null) => void;
 }) {
@@ -163,11 +188,9 @@ function ApiKeys({
   });
 
   useEffect(() => {
-    api
-      .apiKeys(orbitId, assistant.id)
-      .then(setKeys, (e) => onError(errorText(t, e)));
+    ops.list().then(setKeys, (e) => onError(errorText(t, e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orbitId, assistant.id]);
+  }, [ops.id]);
 
   async function create(e: FormEvent) {
     e.preventDefault();
@@ -175,7 +198,7 @@ function ApiKeys({
     setBusy(true);
     onError(null);
     try {
-      const r = await api.createAPIKey(orbitId, assistant.id, name.trim());
+      const r = await ops.create(name.trim());
       setKeys((k) => [...k, r.key]);
       setSecret(r.secret);
       setName("");
@@ -186,13 +209,8 @@ function ApiKeys({
     }
   }
 
-  const shown = secret ?? (keys[0] ? `${keys[0].prefix}…` : "mk-…");
-  const example = [
-    `curl ${location.origin}/api/v1/service/chat \\`,
-    `  -H "Authorization: Bearer ${shown}" \\`,
-    `  -H "Content-Type: application/json" \\`,
-    `  -d '{"query": "${t.apiExampleQuery}", "user": "client-42", "stream": false}'`,
-  ].join("\n");
+  const shown = secret ?? (keys[0] ? `${keys[0].prefix}…` : ops.placeholder);
+  const example = ops.example(shown);
 
   return (
     <section className="access-block" aria-labelledby="access-api">
@@ -232,7 +250,7 @@ function ApiKeys({
                   onClick={async () => {
                     if (!window.confirm(t.confirmRevoke)) return;
                     try {
-                      await api.deleteAPIKey(orbitId, assistant.id, k.id);
+                      await ops.remove(k.id);
                       setKeys((list) => list.filter((x) => x.id !== k.id));
                       setSecret(null);
                     } catch (err) {
