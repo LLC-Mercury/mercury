@@ -306,7 +306,7 @@ type Turn struct {
 // LogFilter narrows the logs.
 type LogFilter struct {
 	AppID  string
-	Source string // console, web, api
+	Source string // console, web, api, mcp, trigger, agent
 	Rating string // like, dislike, rated
 	Status string // error
 	Query  string
@@ -338,7 +338,7 @@ func (s *Service) turns(ctx context.Context, orbitID string, f LogFilter, full b
 		where, args = append(where, "t.app_id = ?"), append(args, f.AppID)
 	}
 	switch f.Source {
-	case "console", "web", "api", "mcp":
+	case "console", "web", "api", "mcp", "trigger", "agent":
 		where, args = append(where, "t.source = ?"), append(args, f.Source)
 	}
 	switch f.Rating {
