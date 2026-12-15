@@ -104,9 +104,10 @@ func run(args []string) error {
 		},
 	})
 	studioSvc.SetRetriever(libraryRetriever(librarySvc))
+	flowTools := &flowRunner{} // flows are set up below; they call connectors too
 	connectorSvc := connector.New(db, keys, ids,
 		egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
-		connector.Options{Log: log, Public: egress.NewClient(egress.Options{RootCAs: roots})})
+		connector.Options{Log: log, Public: egress.NewClient(egress.Options{RootCAs: roots}), Flows: flowTools})
 	defer connectorSvc.Close()
 	studioSvc.SetToolbox(toolbox{connectorSvc})
 	box, err := sandbox.New(filepath.Join(cfg.DataDir, "sandbox"), 4)
@@ -119,6 +120,7 @@ func run(args []string) error {
 	flowSvc := flow.New(db, ids, &flowServices{studio: studioSvc, connectors: connectorSvc, box: box,
 		private: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
 		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log})
+	flowTools.flows = flowSvc
 
 	reg.AddGauge("mercury_generations_active", "Model answers being generated.", func() float64 { return float64(studioSvc.Active.Load()) })
 	reg.AddGauge("mercury_flow_runs_active", "Flow runs in progress.", func() float64 { return float64(flowSvc.Active.Load()) })

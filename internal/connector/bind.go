@@ -96,6 +96,9 @@ func (s *Service) Bind(ctx context.Context, orbitID string, refs []Ref) ([]Bound
 			if err := s.open(ctx, c); err != nil {
 				return nil, err
 			}
+			if c.Kind == KindFlow {
+				s.syncFlow(ctx, c)
+			}
 		}
 		for _, t := range c.Tools {
 			if t.Off || (len(ref.Tools) > 0 && !contains(ref.Tools, t.Name)) {
@@ -122,8 +125,11 @@ func (s *Service) bound(c *Connector, t Tool) Bound {
 		Title:         title,
 		ReadOnly:      t.ReadOnly,
 		Run: func(ctx context.Context, args json.RawMessage) (Output, error) {
-			ctx, cancel := context.WithTimeout(ctx, toolTimeout)
-			defer cancel()
+			if c.Kind != KindFlow { // a flow run has its own time limit
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, toolTimeout)
+				defer cancel()
+			}
 			out, err := s.run(ctx, c, t, args)
 			out.Text = clip(out.Text, maxOutput)
 			return out, err
@@ -141,6 +147,8 @@ func (s *Service) run(ctx context.Context, c *Connector, t Tool, args json.RawMe
 		return s.callMCP(ctx, c, t.Name, args)
 	case KindWebSearch:
 		return s.search(ctx, c, args)
+	case KindFlow:
+		return s.runFlow(ctx, c, args)
 	}
 	return Output{}, errors.New("unknown connector kind")
 }

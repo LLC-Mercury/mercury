@@ -57,7 +57,7 @@ export type AssistantConfig = {
 export type Knowledge = { libraries: string[]; top_k?: number; min_score?: number; strict?: boolean; as_tool?: boolean };
 export type ToolRef = { connector: string; tools?: string[] };
 export type AgentConfig = { tools: ToolRef[]; max_steps?: number };
-export type ConnectorKind = "builtin" | "openapi" | "mcp" | "web_search";
+export type ConnectorKind = "builtin" | "openapi" | "mcp" | "web_search" | "flow";
 export type AuthKind = "none" | "bearer" | "header" | "query" | "basic";
 export type ConnectorTool = {
   name: string;
@@ -76,6 +76,8 @@ export type ConnectorConfig = {
   auth_name?: string;
   username?: string;
   search?: "tavily" | "brave";
+  /** The published flow a flow connector runs. */
+  flow_id?: string;
 };
 export type Connector = {
   id: string;
@@ -504,6 +506,8 @@ const conn = (orbitId: string, id?: string) => `/api/v1/orbits/${orbitId}/connec
 export const api = {
   connectors: (orbitId: string) => call<{ data: Connector[] }>("GET", conn(orbitId)).then((r) => r.data),
   createConnector: (orbitId: string, b: ConnectorInput) => call<Connector>("POST", conn(orbitId), b),
+  /** The tool a flow would give, without connecting it. */
+  previewConnector: (orbitId: string, b: ConnectorInput) => call<Connector>("POST", `${conn(orbitId)}/preview`, b),
   updateConnector: (orbitId: string, id: string, b: ConnectorInput) => call<Connector>("PATCH", conn(orbitId, id), b),
   refreshConnector: (orbitId: string, id: string) => call<Connector>("POST", `${conn(orbitId, id)}/refresh`, {}),
   deleteConnector: (orbitId: string, id: string) => call<void>("DELETE", conn(orbitId, id)),

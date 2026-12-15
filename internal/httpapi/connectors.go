@@ -15,6 +15,7 @@ func (s *Server) registerConnectors(api *http.ServeMux) {
 	const base = "/api/v1/orbits/{orbitID}/connectors"
 	api.HandleFunc("GET "+base, s.authed(s.listConnectors))
 	api.HandleFunc("POST "+base, s.authed(s.createConnector))
+	api.HandleFunc("POST "+base+"/preview", s.authed(s.previewConnector))
 	api.HandleFunc("GET "+base+"/{connectorID}", s.authed(s.getConnector))
 	api.HandleFunc("PATCH "+base+"/{connectorID}", s.authed(s.updateConnector))
 	api.HandleFunc("DELETE "+base+"/{connectorID}", s.authed(s.deleteConnector))
@@ -68,6 +69,21 @@ func (s *Server) createConnector(w http.ResponseWriter, r *http.Request) {
 	}
 	s.publishOrbit(orbitID, "connector.updated", map[string]string{"id": c.ID})
 	writeJSON(w, http.StatusCreated, c)
+}
+
+// previewConnector shows the tool a flow would give before it is connected.
+func (s *Server) previewConnector(w http.ResponseWriter, r *http.Request) {
+	var in connector.Input
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	c, err := s.d.Connectors.Preview(r.Context(), r.PathValue("orbitID"), accountID(r), in)
+	if err != nil {
+		s.connectorError(w, r, err, nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
 }
 
 func (s *Server) updateConnector(w http.ResponseWriter, r *http.Request) {

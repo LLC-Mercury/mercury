@@ -1,5 +1,5 @@
 import { AnimatePresence, m } from "motion/react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   api,
   type AuthKind,
@@ -7,6 +7,7 @@ import {
   type ConnectorInput,
   type ConnectorKind,
   type ConnectorTool,
+  type Flow,
   type Orbit,
   type ToolOutput,
 } from "../api";
@@ -74,7 +75,7 @@ export function Connectors(props: {
 
 /** A small badge that says what kind of connection this is. */
 export function KindBadge({ kind }: { kind: ConnectorKind }) {
-  const label = { builtin: "M", openapi: "API", mcp: "MCP", web_search: "WEB" }[kind];
+  const label = { builtin: "M", openapi: "API", mcp: "MCP", web_search: "WEB", flow: "FLOW" }[kind];
   return (
     <span className="kind-badge" data-kind={kind} aria-hidden="true">
       {label}
@@ -225,6 +226,7 @@ function ConnectorDetail({ orbit, c, onChanged }: { orbit: Orbit; c: Connector; 
               )}
             </div>
             {tool.description && <p className="tool-desc muted">{tool.description}</p>}
+            {c.kind === "flow" && <FlowFields schema={tool.schema} />}
             <AnimatePresence initial={false}>
               {trying === tool.name && (
                 <m.div
@@ -355,6 +357,7 @@ type Draft = {
   username: string;
   secret: string;
   search: "tavily" | "brave";
+  flow_id: string;
 };
 
 function ConnectorForm(props: {
@@ -377,12 +380,21 @@ function ConnectorForm(props: {
     username: existing?.config.username ?? "",
     secret: "",
     search: existing?.config.search ?? "tavily",
+    flow_id: existing?.config.flow_id ?? "",
   }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = (p: Partial<Draft>) => setD((x) => ({ ...x, ...p }));
-  const kinds: Draft["kind"][] = ["mcp", "openapi", "web_search"];
-  const needsSecret = d.kind === "web_search" || d.auth !== "none";
+  const kinds: Draft["kind"][] = ["mcp", "openapi", "web_search", "flow"];
+  const isFlow = d.kind === "flow";
+  const needsSecret = d.kind === "web_search" || (!isFlow && d.auth !== "none");
+  const [flowName, setFlowName] = useState("");
+
+  // Choosing a flow names the connection after it, unless people named it.
+  const pickFlow = (f: Flow) => {
+    set({ flow_id: f.id, name: d.name === "" || d.name === flowName ? f.name : d.name });
+    setFlowName(f.name);
+  };
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -405,6 +417,11 @@ function ConnectorForm(props: {
       secret: d.secret ? d.secret : existing && !needsSecret ? "" : existing ? undefined : "",
       off: existing?.tools.filter((x) => x.off).map((x) => x.name),
     };
+    if (isFlow) {
+      // A flow runs inside Mercury: no address and no key.
+      body.config = { auth: "none", flow_id: d.flow_id };
+      body.secret = undefined;
+    }
     try {
       onSaved(existing ? await api.updateConnector(orbit.id, existing.id, body) : await api.createConnector(orbit.id, body));
     } catch (err) {
@@ -437,12 +454,24 @@ function ConnectorForm(props: {
         <span className="field-label">{t.tools.name}</span>
         <input
           value={d.name}
-          required
+          required={!isFlow}
           maxLength={80}
-          placeholder={t.tools.namePlaceholder}
+          placeholder={isFlow ? undefined : t.tools.namePlaceholder}
           onChange={(e) => set({ name: e.target.value })}
         />
+        {isFlow && <span className="field-hint">{t.tools.flowNameHint}</span>}
       </label>
+
+      {isFlow && (
+        <>
+          <FlowChoice orbitId={orbit.id} value={d.flow_id} onPick={pickFlow} />
+          {existing && d.flow_id === existing.config.flow_id && existing.tools[0] ? (
+            <FlowToolCard tool={existing.tools[0]} />
+          ) : (
+            d.flow_id && <FlowPreview orbitId={orbit.id} flowId={d.flow_id} />
+          )}
+        </>
+      )}
 
       {d.kind === "mcp" && (
         <label className="field">
@@ -493,7 +522,7 @@ function ConnectorForm(props: {
         </>
       )}
 
-      {d.kind === "web_search" ? (
+      {isFlow ? null : d.kind === "web_search" ? (
         <label className="field">
           <span className="field-label">{t.tools.searchService}</span>
           <select value={d.search} onChange={(e) => set({ search: e.target.value as Draft["search"] })}>
@@ -568,5 +597,122 @@ function ConnectorForm(props: {
         </button>
       </div>
     </form>
+  );
+}
+
+/** Picks one of the orbit's flows; only published flows of kind flow can be tools. */
+function FlowChoice({ orbitId, value, onPick }: { orbitId: string; value: string; onPick: (f: Flow) => void }) {
+  const { t } = useI18n();
+  const [flows, setFlows] = useState<Flow[] | null>(null);
+
+  useEffect(() => {
+    api
+      .flows(orbitId)
+      .then(setFlows)
+      .catch(() => setFlows([]));
+  }, [orbitId]);
+
+  if (!flows) return <p className="muted">{t.tools.flowLoading}</p>;
+  if (flows.length === 0) return <p className="muted empty-line">{t.tools.flowNone}</p>;
+  const usable = (f: Flow) => f.kind === "flow" && !!f.live;
+  const sorted = [...flows].sort((a, b) => Number(usable(b)) - Number(usable(a)));
+  const drafts = flows.some((f) => f.kind === "flow" && !f.live);
+
+  return (
+    <label className="field">
+      <span className="field-label">{t.tools.flowPick}</span>
+      <select
+        required
+        value={value}
+        onChange={(e) => {
+          const f = flows.find((x) => x.id === e.target.value);
+          if (f) onPick(f);
+        }}
+      >
+        <option value="" disabled>
+          {t.tools.flowChoose}
+        </option>
+        {sorted.map((f) => (
+          <option key={f.id} value={f.id} disabled={!usable(f) && f.id !== value}>
+            {f.name}
+            {f.kind === "chat" ? ` (${t.tools.flowChat})` : !f.live ? ` (${t.tools.flowDraft})` : ""}
+          </option>
+        ))}
+      </select>
+      {drafts && <span className="field-hint">{t.tools.flowDraftHint}</span>}
+    </label>
+  );
+}
+
+/** Shows the tool a flow would give before it is connected. */
+function FlowPreview({ orbitId, flowId }: { orbitId: string; flowId: string }) {
+  const { t } = useI18n();
+  const [preview, setPreview] = useState<{ flowId: string; tool?: ConnectorTool; error?: string } | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    api
+      .previewConnector(orbitId, { kind: "flow", name: "", config: { auth: "none", flow_id: flowId } })
+      .then((c) => live && setPreview({ flowId, tool: c.tools[0] }))
+      .catch((e) => live && setPreview({ flowId, error: errorText(t, e) }));
+    return () => {
+      live = false;
+    };
+  }, [orbitId, flowId, t]);
+
+  if (!preview || preview.flowId !== flowId) return <p className="muted">{t.tools.running}</p>;
+  if (preview.error || !preview.tool)
+    return (
+      <p className="form-error" role="alert">
+        {preview.error}
+      </p>
+    );
+  return <FlowToolCard tool={preview.tool} />;
+}
+
+function FlowToolCard({ tool }: { tool: ConnectorTool }) {
+  const { t } = useI18n();
+  return (
+    <div className="flow-tool-card">
+      <span className="step-label">{t.tools.flowTool}</span>
+      <code className="flow-tool-name">{tool.name}</code>
+      {tool.description && <p className="muted">{tool.description}</p>}
+      <FlowFields schema={tool.schema} />
+      <span className="field-hint">{t.tools.flowFresh}</span>
+    </div>
+  );
+}
+
+/** The fields a flow tool takes, read from its JSON Schema. */
+function FlowFields({ schema }: { schema: Record<string, unknown> }) {
+  const { t } = useI18n();
+  const props = (schema?.properties ?? {}) as Record<string, { type?: string | string[]; enum?: string[]; description?: string }>;
+  const required = (schema?.required ?? []) as string[];
+  const names = Object.keys(props);
+  if (names.length === 0) return <p className="muted flow-fields-none">{t.tools.flowNoFields}</p>;
+  return (
+    <div className="flow-fields">
+      <span className="step-label">{t.tools.flowFields}</span>
+      <ul>
+        {names.map((n) => {
+          const p = props[n];
+          const kind = p.enum ? "enum" : Array.isArray(p.type) ? "json" : (p.type ?? "json");
+          const about = [
+            t.tools.flowTypes[kind] ?? kind,
+            p.enum ? p.enum.join(", ") : "",
+            required.includes(n) ? t.tools.flowRequired : "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          return (
+            <li key={n}>
+              <code>{n}</code>
+              {p.description && <span> {p.description}</span>}
+              <span className="muted"> — {about}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
