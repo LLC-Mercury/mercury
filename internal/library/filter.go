@@ -1,0 +1,290 @@
+package library
+
+import (
+	"context"
+	"database/sql/driver"
+	"encoding/json"
+	"strings"
+
+	"modernc.org/sqlite"
+
+	"mercury/internal/library/meta"
+)
+
+// A filtered search first finds the documents whose metadata passes the
+// filter (one query over the documents table), then looks for passages only
+// inside them: both the meaning pass and the word pass are restricted, so a
+// narrow filter still returns top_k hits when that many match.
+
+func init() {
+	// SQLite's lower() folds ASCII only; filters compare Cyrillic text too.
+	_ = sqlite.RegisterDeterministicScalarFunction("mercury_fold", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		switch v := args[0].(type) {
+		case string:
+			return strings.ToLower(v), nil
+		case []byte:
+			return strings.ToLower(string(v)), nil
+		}
+		return args[0], nil
+	})
+}
+
+// scope is the part of the libraries a filtered search may return.
+type scope struct {
+	docs     []string
+	docsJSON string
+	passages map[int64]bool // loaded when the meaning pass needs it
+}
+
+// scope resolves a filter to the documents it allows; nil means no filter.
+func (s *Service) scope(ctx context.Context, libs []*Library, f *meta.Filter) (*scope, error) {
+	if f.Empty() {
+		return nil, nil
+	}
+	if err := f.Validate(); err != nil {
+		return nil, err
+	}
+	where, args := filterSQL(f)
+	libsJSON, _ := json.Marshal(libraryIDsOf(libs))
+	rows, err := s.db.R.QueryContext(ctx, `SELECT d.id FROM documents d
+		WHERE d.library_id IN (SELECT value FROM json_each(?)) AND d.enabled = 1 AND (`+where+`)`,
+		append([]any{string(libsJSON)}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	sc := &scope{docs: []string{}}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		sc.docs = append(sc.docs, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	b, _ := json.Marshal(sc.docs)
+	sc.docsJSON = string(b)
+	return sc, nil
+}
+
+// none reports whether the filter left no documents.
+func (sc *scope) none() bool { return sc != nil && len(sc.docs) == 0 }
+
+// wordClause restricts the word index query to the allowed documents.
+func (sc *scope) wordClause() (string, []any) {
+	if sc == nil {
+		return "", nil
+	}
+	return ` AND rowid IN (SELECT p.id FROM passages p WHERE p.document_id IN (SELECT value FROM json_each(?)))`, []any{sc.docsJSON}
+}
+
+// nearest is ix.nearest over the allowed passages only.
+func (sc *scope) nearest(ctx context.Context, s *Service, ix *memIndex, q []uint64, n int) ([]int64, error) {
+	if sc == nil {
+		return ix.nearest(q, n), nil
+	}
+	if sc.passages == nil {
+		rows, err := s.db.R.QueryContext(ctx, `SELECT p.id FROM passages p WHERE p.document_id IN (SELECT value FROM json_each(?))`, sc.docsJSON)
+		if err != nil {
+			return nil, err
+		}
+		sc.passages = map[int64]bool{}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			sc.passages[id] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return ix.nearestAmong(q, n, sc.passages), nil
+}
+
+// nearestAmong is nearest restricted to the passages in allow.
+func (ix *memIndex) nearestAmong(q []uint64, n int, allow map[int64]bool) []int64 {
+	if n <= 0 || len(allow) == 0 {
+		return nil
+	}
+	type cand struct {
+		id int64
+		d  uint16
+	}
+	var cands []cand
+	counts := make([]int, ix.words*64+1)
+	for i, id := range ix.ids {
+		if !allow[id] {
+			continue
+		}
+		d := hamming(ix.bits[i*ix.words:(i+1)*ix.words], q)
+		cands = append(cands, cand{id, uint16(d)})
+		counts[d]++
+	}
+	if len(cands) <= n {
+		out := make([]int64, len(cands))
+		for i, c := range cands {
+			out[i] = c.id
+		}
+		return out
+	}
+	cut, acc := 0, 0
+	for ; cut < len(counts); cut++ {
+		acc += counts[cut]
+		if acc >= n {
+			break
+		}
+	}
+	out := make([]int64, 0, acc)
+	for _, c := range cands {
+		if int(c.d) <= cut {
+			out = append(out, c.id)
+		}
+	}
+	return out
+}
+
+// operand is what a condition's key reads: a built-in column or a metadata value.
+type operand struct {
+	val   string // SQL expression of the value
+	typ   string // SQL expression of its JSON type; "" for built-ins
+	fixed string // the built-in's type: text or integer
+}
+
+func operandOf(key string) operand {
+	switch key {
+	case meta.KeyDocumentName:
+		return operand{val: "d.name", fixed: "text"}
+	case meta.KeyDocumentID:
+		return operand{val: "d.id", fixed: "text"}
+	case meta.KeyUploadedAt:
+		return operand{val: "(d.created_at / 1000)", fixed: "integer"}
+	}
+	// The key was validated: lowercase letters, digits and _ only.
+	path := "'$." + key + "'"
+	return operand{val: "json_extract(d.metadata_json, " + path + ")", typ: "json_type(d.metadata_json, " + path + ")"}
+}
+
+func (o operand) isText() string {
+	if o.typ == "" {
+		return boolSQL(o.fixed == "text")
+	}
+	return o.typ + " = 'text'"
+}
+
+func (o operand) isNum() string {
+	if o.typ == "" {
+		return boolSQL(o.fixed == "integer")
+	}
+	return o.typ + " IN ('integer', 'real')"
+}
+
+func (o operand) isBool(b bool) string {
+	if o.typ == "" {
+		return "0"
+	}
+	if b {
+		return o.typ + " = 'true'"
+	}
+	return o.typ + " = 'false'"
+}
+
+func (o operand) exists() string {
+	if o.typ == "" {
+		return "1"
+	}
+	return "(" + o.typ + " IS NOT NULL AND " + o.typ + " != 'null')"
+}
+
+func boolSQL(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
+// truth makes a condition 0 or 1, never NULL, so NOT works on missing keys.
+func truth(expr string) string { return "COALESCE((" + expr + "), 0)" }
+
+// eq matches a value as text (ignoring case), as a number and as a boolean,
+// whichever forms it has: "2024" from a form matches a stored 2024.
+func (o operand) eq(v meta.Value) (string, []any) {
+	parts := []string{"(" + o.isText() + " AND mercury_fold(" + o.val + ") = mercury_fold(?))"}
+	args := []any{v.Text}
+	if v.HasNum {
+		parts = append(parts, "("+o.isNum()+" AND "+o.val+" = ?)")
+		args = append(args, v.Num)
+	}
+	if v.HasBool {
+		parts = append(parts, o.isBool(v.Bool))
+	}
+	return truth(strings.Join(parts, " OR ")), args
+}
+
+var cmpOps = map[string]string{"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
+
+// filterSQL turns a validated filter into a WHERE expression over documents d.
+func filterSQL(f *meta.Filter) (string, []any) {
+	conds, all := f.Conds()
+	parts := make([]string, 0, len(conds))
+	var args []any
+	for _, c := range conds {
+		o := operandOf(c.Key)
+		var expr string
+		var a []any
+		switch c.Op {
+		case "eq", "ne":
+			expr, a = o.eq(meta.Coerce(c.Value))
+			if c.Op == "ne" {
+				expr = "NOT " + expr
+			}
+		case "in", "not_in":
+			list, _ := c.Value.([]any)
+			ors := make([]string, len(list))
+			for i, v := range list {
+				var va []any
+				ors[i], va = o.eq(meta.Coerce(v))
+				a = append(a, va...)
+			}
+			expr = "(" + strings.Join(ors, " OR ") + ")"
+			if c.Op == "not_in" {
+				expr = "NOT " + expr
+			}
+		case "contains":
+			expr = truth(o.isText() + " AND instr(mercury_fold(" + o.val + "), mercury_fold(?)) > 0")
+			a = []any{meta.Coerce(c.Value).Text}
+		case "gt", "gte", "lt", "lte":
+			// Numbers compare as numbers; other text compares as text, which
+			// orders ISO dates like 2024-05-01 correctly.
+			v := meta.Coerce(c.Value)
+			if v.HasNum {
+				expr = truth(o.isNum() + " AND " + o.val + " " + cmpOps[c.Op] + " ?")
+				a = []any{v.Num}
+			} else {
+				expr = truth(o.isText() + " AND " + o.val + " " + cmpOps[c.Op] + " ?")
+				a = []any{v.Text}
+			}
+		case "exists":
+			expr = truth(o.exists())
+		case "not_exists":
+			expr = "NOT " + truth(o.exists())
+		default:
+			expr = "0"
+		}
+		parts = append(parts, expr)
+		args = append(args, a...)
+	}
+	if len(parts) == 0 {
+		return "1", nil
+	}
+	join := " AND "
+	if !all {
+		join = " OR "
+	}
+	return strings.Join(parts, join), args
+}

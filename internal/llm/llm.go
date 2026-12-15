@@ -75,6 +75,10 @@ type ProviderInfo struct {
 	Capabilities   []string     `json:"capabilities"`
 	// EmbeddingModels suggests embedding models, the usual choice first.
 	EmbeddingModels []string `json:"embedding_models,omitempty"`
+	// Rerank is set when the provider's API has a /rerank endpoint;
+	// RerankModels suggests models for it (see rerank.go).
+	Rerank       bool     `json:"rerank,omitempty"`
+	RerankModels []string `json:"rerank_models,omitempty"`
 }
 
 // Catalog lists the supported provider kinds.

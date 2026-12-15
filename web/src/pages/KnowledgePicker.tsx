@@ -1,18 +1,23 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api, type Knowledge, type Library } from "../api";
 import { useI18n } from "../i18n";
 import { LibraryMark, librarySummary } from "./Libraries";
+import { MetadataFilterEditor, useMetadataKeys } from "./MetadataFilter";
 
 /** Chooses the knowledge bases an assistant answers from. */
 export function KnowledgePicker(props: {
   orbitId: string;
   value: Knowledge | undefined;
   onChange: (k: Knowledge) => void;
+  /** Draws a filter value field whose text may hold {{references}} (a flow step). */
+  filterValueInput?: (value: string, onChange: (v: string) => void, label: string) => ReactNode;
+  filterHint?: string;
 }) {
-  const { orbitId, onChange } = props;
+  const { orbitId, onChange, filterValueInput, filterHint } = props;
   // Older configs and empty Go slices arrive without a list.
   const value: Knowledge = { ...props.value, libraries: props.value?.libraries ?? [] };
   const { t } = useI18n();
+  const metaKeys = useMetadataKeys(orbitId, value.libraries);
   const [libraries, setLibraries] = useState<Library[] | null>(null);
 
   useEffect(() => {
@@ -55,6 +60,16 @@ export function KnowledgePicker(props: {
             );
           })}
         </ul>
+      )}
+      {value.libraries.length > 0 && (
+        <MetadataFilterEditor
+          value={value.filter}
+          onChange={(filter) => onChange({ ...value, filter })}
+          keys={metaKeys}
+          templated={Boolean(filterValueInput)}
+          valueInput={filterValueInput}
+          hint={filterHint}
+        />
       )}
       {value.libraries.length > 0 && (
         <label className="check">

@@ -2,8 +2,12 @@ package studio
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"mercury/internal/identity"
+	"mercury/internal/library/meta"
 )
 
 func TestAnswersWithLibraryPassages(t *testing.T) {
@@ -15,7 +19,8 @@ func TestAnswersWithLibraryPassages(t *testing.T) {
 		t.Fatal(err)
 	}
 	var searched []string
-	e.svc.SetRetriever(func(_ context.Context, orbitID string, libs []string, query string, topK int, minScore float64) ([]Citation, error) {
+	e.svc.SetRetriever(func(_ context.Context, orbitID string, o RetrieveOptions) ([]Citation, error) {
+		query := o.Query
 		searched = append(searched, query)
 		if strings.Contains(query, "пингвин") {
 			return nil, nil
@@ -76,4 +81,40 @@ func lastSystem(e *env) string {
 		}
 	}
 	return ""
+}
+
+func TestKnowledgeFilter(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	cred := e.connect(t)
+	e.db.W.Exec(`INSERT INTO libraries(id, orbit_id, name, created_by, created_at, updated_at) VALUES ('lib1', ?, 'Справка', ?, 0, 0)`, e.orbit, e.owner)
+	var got RetrieveOptions
+	e.svc.SetRetriever(func(_ context.Context, _ string, o RetrieveOptions) ([]Citation, error) {
+		got = o
+		return []Citation{{DocumentID: "d1", DocumentName: "hr.pdf", LibraryID: "lib1", Content: "Отпуск 28 дней."}}, nil
+	})
+	a, _ := e.svc.CreateAssistant(ctx, e.orbit, e.owner, "Bot")
+	bad := Knowledge{Libraries: []string{"lib1"}, Filter: &meta.Filter{All: []meta.Cond{{Key: "Dept", Op: "eq", Value: "hr"}}}}
+	_, err := e.svc.UpdateAssistant(ctx, e.orbit, e.owner, a.ID, "Bot", Config{CredentialID: cred.ID, Model: "echo-1", Knowledge: bad})
+	var ve *identity.ValidationError
+	if !errors.As(err, &ve) || ve.Field != "filter.all.0.key" {
+		t.Fatalf("bad filter: %v", err)
+	}
+	k := Knowledge{Libraries: []string{"lib1"}, TopK: 3, Filter: &meta.Filter{Any: []meta.Cond{{Key: "dept", Op: "in", Value: []any{"hr", "legal"}}}}}
+	if _, err := e.svc.UpdateAssistant(ctx, e.orbit, e.owner, a.ID, "Bot", Config{CredentialID: cred.ID, Model: "echo-1", Knowledge: k}); err != nil {
+		t.Fatal(err)
+	}
+	ok := func(string, string) error { return nil }
+	if _, err := e.svc.Chat(ctx, e.orbit, e.owner, a.ID, ChatInput{Query: "Сколько дней длится ежегодный отпуск у сотрудников?"}, ok, func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got.TopK != 3 || got.Filter == nil || len(got.Filter.Any) != 1 || got.Filter.Any[0].Key != "dept" || len(got.Libraries) != 1 {
+		t.Fatalf("searched with %+v", got)
+	}
+	// An empty filter is stored as none.
+	k.Filter = &meta.Filter{}
+	saved, err := e.svc.UpdateAssistant(ctx, e.orbit, e.owner, a.ID, "Bot", Config{CredentialID: cred.ID, Model: "echo-1", Knowledge: k})
+	if err != nil || saved.Config.Knowledge.Filter != nil {
+		t.Fatalf("empty filter: %+v %v", saved.Config.Knowledge, err)
+	}
 }

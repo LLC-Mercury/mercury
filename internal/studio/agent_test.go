@@ -273,7 +273,7 @@ func TestKnowledgeAsTool(t *testing.T) {
 	ctx := context.Background()
 	e.db.W.Exec(`INSERT INTO libraries(id, orbit_id, name, created_by, created_at, updated_at) VALUES ('lib1', ?, 'Справка', ?, 0, 0)`, e.orbit, e.owner)
 	searches := 0
-	e.svc.SetRetriever(func(_ context.Context, _ string, _ []string, query string, _ int, _ float64) ([]Citation, error) {
+	e.svc.SetRetriever(func(_ context.Context, _ string, _ RetrieveOptions) ([]Citation, error) {
 		searches++
 		return []Citation{{DocumentID: "d1", DocumentName: "delivery.pdf", Page: 3, Content: "Курьер привозит заказ за два дня."}}, nil
 	})

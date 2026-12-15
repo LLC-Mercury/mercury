@@ -24,6 +24,9 @@ func (s *Server) registerLibrary(api *http.ServeMux) {
 	api.HandleFunc("POST "+lib+"/search", s.authed(s.searchLibrary))
 	api.HandleFunc("GET "+lib+"/documents", s.authed(s.listDocuments))
 	api.HandleFunc("POST "+lib+"/documents", s.authed(s.uploadDocument))
+	api.HandleFunc("GET "+lib+"/metadata-keys", s.authed(s.metadataKeys))
+	api.HandleFunc("GET "+doc, s.authed(s.getDocument))
+	api.HandleFunc("PATCH "+doc, s.authed(s.updateDocument))
 	api.HandleFunc("DELETE "+doc, s.authed(s.deleteDocument))
 	api.HandleFunc("POST "+doc+"/actions/{action}", s.authed(s.documentAction))
 	api.HandleFunc("POST "+doc+"/preview", s.authed(s.previewDocument))
@@ -171,6 +174,40 @@ func (s *Server) uploadDocument(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusCreated, d)
 		return
 	}
+}
+
+func (s *Server) getDocument(w http.ResponseWriter, r *http.Request) {
+	d, err := s.d.Library.GetDocument(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), r.PathValue("documentID"), accountID(r))
+	if err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+// updateDocument sets a document's metadata: {"metadata": {...}}.
+func (s *Server) updateDocument(w http.ResponseWriter, r *http.Request) {
+	var in library.DocumentInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	d, err := s.d.Library.UpdateDocument(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), r.PathValue("documentID"), accountID(r), in)
+	if err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+// metadataKeys lists the keys a library's documents use, for filter pickers.
+func (s *Server) metadataKeys(w http.ResponseWriter, r *http.Request) {
+	keys, err := s.d.Library.MetadataKeys(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), accountID(r))
+	if err != nil {
+		s.libraryError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": keys})
 }
 
 func (s *Server) deleteDocument(w http.ResponseWriter, r *http.Request) {

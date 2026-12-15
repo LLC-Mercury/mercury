@@ -127,11 +127,11 @@ func (s *Service) RunAgent(ctx context.Context, in AgentRequest) (*AgentOutcome,
 }
 
 // Search finds passages in an orbit's libraries.
-func (s *Service) Search(ctx context.Context, orbitID string, libraries []string, query string, topK int, minScore float64) ([]Citation, error) {
+func (s *Service) Search(ctx context.Context, orbitID string, o RetrieveOptions) ([]Citation, error) {
 	if s.retriever == nil {
 		return nil, errors.New("knowledge search is not available")
 	}
-	return s.retriever(ctx, orbitID, libraries, query, topK, minScore)
+	return s.retriever(ctx, orbitID, o)
 }
 
 // ValidAgentTools checks tool references like an assistant's agent settings.
