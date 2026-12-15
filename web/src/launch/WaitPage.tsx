@@ -171,7 +171,12 @@ function WaitForm({ info, client, onSent, onClosed }: { info: Info; client: Retu
           error={errors[f.name]}
           onChange={(v) => {
             setValues((x) => ({ ...x, [f.name]: v }));
-            if (errors[f.name]) setErrors((x) => Object.fromEntries(Object.entries(x).filter(([k]) => k !== f.name)));
+            if (errors[f.name]) {
+              const rest = Object.fromEntries(Object.entries(errors).filter(([k]) => k !== f.name));
+              setErrors(rest);
+              // The summary goes with the last marked field.
+              if (Object.keys(rest).length === 0 && error === lt.waitFixFields) setError(null);
+            }
           }}
         />
       ))}
