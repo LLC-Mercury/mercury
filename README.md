@@ -229,6 +229,13 @@ go test ./...
 | `-allow-private-egress` | `MERCURY_ALLOW_PRIVATE_EGRESS` | `false` | разрешить адреса провайдеров во внутренней сети (Ollama на этом же компьютере) |
 | `-max-upload-mb` | `MERCURY_MAX_UPLOAD_MB` | `15` | самый большой документ, который принимает база знаний, в МБ |
 | `-extra-ca` | `MERCURY_EXTRA_CA_FILE` | — | файл PEM с дополнительными корневыми сертификатами (например, НУЦ Минцифры для GigaChat) |
+| — | `MERCURY_SMTP_HOST` | — | почтовый сервер для уведомлений; пусто — почта выключена (см. [docs/notify.md](docs/notify.md)) |
+| — | `MERCURY_SMTP_PORT` | `587` (`465` при `tls`) | порт почтового сервера |
+| — | `MERCURY_SMTP_USER` | — | логин на почтовом сервере |
+| — | `MERCURY_SMTP_PASSWORD` | — | пароль на почтовом сервере; не пишется в журнал |
+| — | `MERCURY_SMTP_FROM` | — | адрес отправителя, например `Mercury <mercury@example.com>`; обязателен вместе с `MERCURY_SMTP_HOST` |
+| — | `MERCURY_SMTP_TLS` | `starttls` | `starttls`, `tls` (сразу TLS, порт 465) или `none` (без шифрования, только для сервера на этом компьютере или во внутренней сети) |
+| — | `MERCURY_TELEGRAM_API_URL` | `https://api.telegram.org` | адрес Bot API (свой сервер Bot API или прокси) |
 
 ## Структура
 
@@ -250,6 +257,7 @@ internal/flow       процессы: граф, движок, шаги, шабл
 internal/launch     страницы приложений, оценки, готовые ответы, аналитика, срок хранения
 internal/blueprint  чертежи приложений: выгрузка и загрузка YAML
 internal/trigger    автозапуск процессов: расписания и вебхуки
+internal/notify     уведомления: почта по SMTP и Telegram-бот Orbit
 internal/sandbox    песочница JavaScript (QuickJS в WebAssembly)
 internal/jobs       очередь задач и cron
 internal/events     шина событий для SSE
