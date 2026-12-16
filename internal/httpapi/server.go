@@ -34,6 +34,7 @@ import (
 	"mercury/internal/netpolicy"
 	"mercury/internal/notify"
 	"mercury/internal/onboarding"
+	"mercury/internal/pyruntime"
 	"mercury/internal/store"
 	"mercury/internal/studio"
 	"mercury/internal/trigger"
@@ -99,8 +100,11 @@ type Deps struct {
 	// VisitorKey derives the per-app names of anonymous visitors (a key of its
 	// own, made from the master key). Empty means a random key for this run.
 	VisitorKey []byte
-	// PythonEnabled tells the console a Python sidecar is configured.
+	// PythonEnabled tells the console a Python sidecar is configured (the
+	// Python step then runs there and the built-in Python is not used).
 	PythonEnabled bool
+	// Python is the built-in managed Python; nil leaves its operator routes out.
+	Python *pyruntime.Manager
 	// EmbedJS is the built website widget (Preact), with precompressed copies
 	// under "gzip" and "br". Empty means the small built-in iframe widget.
 	EmbedJS map[string][]byte
@@ -225,6 +229,9 @@ func build(d Deps) (*Server, http.Handler) {
 		s.registerOnboarding(api)
 	}
 	s.registerBilling(api)
+	if d.Python != nil {
+		s.registerPython(api)
+	}
 	s.registerStudio(api)
 	if d.Tags != nil {
 		s.tagRoutes(api)
@@ -325,7 +332,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.ssoMeta(map[string]any{"name": "Mercury", "version": s.d.Version, "allow_signup": s.d.AllowSignup, "max_upload_mb": s.d.MaxUpload >> 20, "python": s.d.PythonEnabled}))
+	writeJSON(w, http.StatusOK, s.ssoMeta(map[string]any{"name": "Mercury", "version": s.d.Version, "allow_signup": s.d.AllowSignup, "max_upload_mb": s.d.MaxUpload >> 20, "python": s.d.PythonEnabled || (s.d.Python != nil && s.d.Python.Ready())}))
 }
 
 // apiGuard applies API-wide rules: no caching, small JSON bodies, and CSRF checks

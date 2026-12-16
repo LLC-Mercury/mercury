@@ -1,6 +1,6 @@
 // Package pysidecar is the client of the optional Python sidecar: a small
 // HTTP service (sidecar/python/mercury_sidecar.py is the reference one) that
-// runs the code of a "Python" flow step. The protocol is in docs/python-sidecar.md.
+// runs the code of a "Python" flow step. The protocol is in docs/python.md.
 //
 // The address is set by the server's operator, so the client is a plain one:
 // it may reach private networks, and it never follows redirects.

@@ -39,6 +39,7 @@ import (
 	"mercury/internal/moderation"
 	"mercury/internal/notify"
 	"mercury/internal/oidc"
+	"mercury/internal/pyruntime"
 	"mercury/internal/pysidecar"
 	"mercury/internal/sandbox"
 	"mercury/internal/secrets"
@@ -193,12 +194,31 @@ func run(args []string) error {
 		}
 	}
 	waitNotifier := newFlowNotifier() // the channels are set up below
+	// Python for the "Python" step: an optional sidecar (container isolation)
+	// when its address is set, else the built-in managed runtime. The managed
+	// one installs nothing and starts nothing until an operator asks for it.
+	pyManager, err := pyruntime.New(pyruntime.Options{
+		DataDir: cfg.DataDir, Log: log, Store: pyruntime.NewDBStore(db),
+		Archive: cfg.Python.Archive, IndexURL: cfg.Python.IndexURL,
+		Warm: cfg.Python.Warm, MaxRuns: cfg.Python.MaxRuns, MemoryMB: cfg.Python.MemoryMB, Network: cfg.Python.Network,
+		Disabled: cfg.PythonSidecarURL != "",
+		OnChange: func(ready bool) { flow.SetPythonAvailable(ready) },
+	})
+	if err != nil {
+		return err
+	}
+	defer pyManager.Close() // kills every Python process
 	var pySidecar *pysidecar.Client
+	var pyBackend pythonBackend = pyManager
 	if cfg.PythonSidecarURL != "" {
 		pySidecar = pysidecar.New(cfg.PythonSidecarURL, cfg.PythonSidecarToken)
+		pyBackend = pySidecar
+		log.Info("python step runs on the sidecar; the built-in Python is not used")
 	}
-	flow.SetPythonAvailable(pySidecar != nil)
-	flowSvc := flow.New(db, ids, &flowServices{studio: studioSvc, connectors: connectorSvc, box: box, py: pySidecar,
+	if pySidecar != nil {
+		flow.SetPythonAvailable(true)
+	}
+	flowSvc := flow.New(db, ids, &flowServices{studio: studioSvc, connectors: connectorSvc, box: box, py: pyBackend,
 		private: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
 		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log, PublicURL: cfg.PublicURL, Notifier: waitNotifier, Keys: keys, Moderator: moderationSvc,
 		Blobs: blob.Prefix(files, "flow-outputs/"), Origin: consoleOrigin()})
@@ -265,7 +285,7 @@ func run(args []string) error {
 	if cfg.RunsHTTP() {
 		handler := httpapi.New(httpapi.Deps{
 			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, Triggers: triggerSvc, Launch: launchSvc, Billing: billingSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Storage: files, Mode: string(cfg.Mode), Metrics: reg, SPA: web.Handler(), EmbedJS: web.EmbedScript(),
-			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup, PythonEnabled: pySidecar != nil,
+			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup, PythonEnabled: pySidecar != nil, Python: pyManager,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken, VisitorKey: keys.DeriveKey("visitor-pseudonym-v1"),
 			Notify: notifySvc, SSO: sso, MarketIndexes: cfg.MarketplaceIndexes,
 			FileScan: fileScan, LogArchive: archiveSvc, Moderation: moderationSvc,

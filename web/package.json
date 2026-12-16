@@ -4,7 +4,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build && vite build -c vite.embed.config.ts && node scripts/compress.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/router/routes.test.ts src/flow/snippets/snippetModel.test.ts src/agents/agentDraft.test.ts src/security/cidr.test.ts src/textgen/textGenForm.test.ts src/pages/knowledgePipelineModel.test.ts src/branding/brandModel.test.ts src/archive/archiveModel.test.ts src/onboarding/checklistModel.test.ts src/plugins/pluginsModel.test.ts src/flow/envModel.test.ts src/flow/varModel.test.ts src/moderation/moderationModel.test.ts src/tags/tagModel.test.ts src/pages/knowledgeApiModel.test.ts",
+    "test": "node --test src/router/routes.test.ts src/flow/snippets/snippetModel.test.ts src/agents/agentDraft.test.ts src/security/cidr.test.ts src/textgen/textGenForm.test.ts src/pages/knowledgePipelineModel.test.ts src/branding/brandModel.test.ts src/archive/archiveModel.test.ts src/onboarding/checklistModel.test.ts src/plugins/pluginsModel.test.ts src/flow/envModel.test.ts src/flow/varModel.test.ts src/moderation/moderationModel.test.ts src/tags/tagModel.test.ts src/pages/knowledgeApiModel.test.ts src/python/model.test.ts",
     "preview": "vite preview"
   },
   "type": "module",

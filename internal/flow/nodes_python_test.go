@@ -104,7 +104,7 @@ func TestPythonStepMissingOutput(t *testing.T) {
 	}
 }
 
-func TestPythonStepNeedsASidecar(t *testing.T) {
+func TestPythonStepNeedsPython(t *testing.T) {
 	withPython(t, false, nil)
 	s, _, _ := setup(t)
 	pn := pythonNode{Code: "def main(inputs):\n    return {}\n"}
@@ -117,7 +117,7 @@ func TestPythonStepNeedsASidecar(t *testing.T) {
 		t.Fatalf("issues %q", got)
 	}
 	for _, i := range issues {
-		if i.Code == "python_unavailable" && !strings.Contains(i.Message, "MERCURY_PYTHON_SIDECAR_URL") {
+		if i.Code == "python_unavailable" && !strings.Contains(i.Message, "installs it in the console") || strings.Contains(i.Message, "sidecar") {
 			t.Fatalf("message %q", i.Message)
 		}
 	}
@@ -131,7 +131,7 @@ func TestPythonStepNeedsASidecar(t *testing.T) {
 	if !errors.As(err, &ie) {
 		t.Fatalf("run: %v", err)
 	}
-	// With a sidecar the same graph is fine.
+	// Once Python is ready the same graph is fine.
 	SetPythonAvailable(true)
 	if got := codes(Check(g, "flow")); got != "" {
 		t.Fatalf("issues %q", got)
