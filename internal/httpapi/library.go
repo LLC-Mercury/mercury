@@ -40,7 +40,8 @@ func (s *Server) registerLibrary(api routeMux) {
 // place that takes multipart bodies larger than the usual limit.
 func isUpload(r *http.Request) bool {
 	return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/orbits/") &&
-		(strings.HasSuffix(r.URL.Path, "/documents") || strings.HasSuffix(r.URL.Path, "/qa-import")) && strings.Contains(r.URL.Path, "/libraries/")
+		(strings.HasSuffix(r.URL.Path, "/documents") || strings.HasSuffix(r.URL.Path, "/qa-import") || strings.HasSuffix(r.URL.Path, "/pipeline/preview")) &&
+		strings.Contains(r.URL.Path, "/libraries/")
 }
 
 func (s *Server) libraryError(w http.ResponseWriter, r *http.Request, err error) {
@@ -48,6 +49,11 @@ func (s *Server) libraryError(w http.ResponseWriter, r *http.Request, err error)
 		return
 	}
 	if s.writePlanLimit(w, r, err) {
+		return
+	}
+	var ee *library.ExternalError
+	if errors.As(err, &ee) {
+		writeError(w, externalStatus(ee.Code), ee.Code, ee.Message)
 		return
 	}
 	var de *library.DocumentError

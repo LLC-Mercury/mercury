@@ -25,6 +25,7 @@ import { Libraries } from "./Libraries";
 import { LibraryPage } from "./LibraryPage";
 import { Marketplace } from "./Marketplace";
 import { FileScan } from "../security/FileScan";
+import { DataSources } from "./DataSources";
 import { SnippetsPage } from "./SnippetsPage";
 import { Providers } from "./Providers";
 import { SettingsDialog } from "./SettingsDialog";
@@ -379,6 +380,13 @@ function OrbitWorkspace(props: {
       icon: "bolt",
       visible: perms.can("flows"),
       render: () => <TriggersOverview orbit={panel("flows")} flows={flows} />,
+    },
+    {
+      id: "sources",
+      label: st.subSources,
+      icon: "libraries",
+      visible: perms.can("settings"),
+      render: () => <DataSources orbit={panel("settings")} />,
     },
     {
       id: "skills",

@@ -465,7 +465,9 @@ func (s *Service) ImportQA(ctx context.Context, orbitID, libraryID, actor, name 
 	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return nil, err
 	}
-	if _, err := s.library(ctx, orbitID, libraryID); err != nil {
+	if lib, err := s.library(ctx, orbitID, libraryID); err != nil {
+		return nil, err
+	} else if err := requireInternal(lib); err != nil {
 		return nil, err
 	}
 	name = strings.TrimSpace(filepath.Base(strings.ReplaceAll(name, `\`, "/")))

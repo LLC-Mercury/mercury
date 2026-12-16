@@ -52,6 +52,8 @@ type SourceOptions struct {
 	Interval time.Duration
 	// Tick is how often schedules are checked (30 s).
 	Tick time.Duration
+	// ExternalTimeout bounds one call to an external knowledge API (15 s).
+	ExternalTimeout time.Duration
 }
 
 // EnableSources turns sources on and registers the sync job.
@@ -71,6 +73,7 @@ func (s *Service) EnableSources(o SourceOptions) {
 	}
 	o.GDriveURL = strings.TrimRight(o.GDriveURL, "/")
 	s.src = &o
+	s.ext = &externalOptions{Keys: o.Keys, Client: o.Client, Timeout: o.ExternalTimeout}
 	s.queue.Register(JobSourceSync, s.handleSourceSync)
 }
 
@@ -152,13 +155,16 @@ type NotionConfig struct {
 const sourceSelect = `SELECT id, orbit_id, library_id, kind, name, config_json, secret_sealed, schedule, status, error, pages,
 	result_json, last_sync_at, next_sync_at, created_by, created_at, updated_at FROM library_sources`
 
-func scanSource(row interface{ Scan(...any) error }) (*Source, error) {
+func scanSource(row interface{ Scan(...any) error }) (*Source, error) { return scanSourceWith(row) }
+
+// scanSourceWith scans a sourceSelect row followed by extra columns.
+func scanSourceWith(row interface{ Scan(...any) error }, extra ...any) (*Source, error) {
 	var src Source
 	var cfg, result string
 	var last, next sql.NullInt64
 	var created, updated int64
-	err := row.Scan(&src.ID, &src.orbitID, &src.LibraryID, &src.Kind, &src.Name, &cfg, &src.sealed, &src.Schedule, &src.Status,
-		&src.Error, &src.Pages, &result, &last, &next, &src.createdBy, &created, &updated)
+	err := row.Scan(append([]any{&src.ID, &src.orbitID, &src.LibraryID, &src.Kind, &src.Name, &cfg, &src.sealed, &src.Schedule, &src.Status,
+		&src.Error, &src.Pages, &result, &last, &next, &src.createdBy, &created, &updated}, extra...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -194,8 +200,11 @@ func (s *Service) CheckSourceEditor(ctx context.Context, orbitID, libraryID, act
 	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return err
 	}
-	_, err := s.library(ctx, orbitID, libraryID)
-	return err
+	lib, err := s.library(ctx, orbitID, libraryID)
+	if err != nil {
+		return err
+	}
+	return requireInternal(lib)
 }
 
 // ListSources returns a library's sources, oldest first.

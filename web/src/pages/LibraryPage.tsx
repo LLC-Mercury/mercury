@@ -38,6 +38,7 @@ import {
 import { RerankBadge, RerankNote, RerankSettingsEditor, RerankToggle, reranks } from "./LibrarySearchSettings";
 import { DocMetadata, MetadataFilterEditor, useMetadataKeys } from "./MetadataFilter";
 import { knowledgePath, useTitle } from "../router";
+import { KnowledgePipeline } from "./KnowledgePipeline";
 import { AppFrame, type AppNavProps } from "../shell/AppNav";
 import { useShellText } from "../shell/shellStrings";
 import { EmbeddingFallbackPicker, fallbackOf, fallbackToSend } from "./EmbeddingFallback";
@@ -46,7 +47,7 @@ import { LibrarySources, SourceBadge, SourceFileBadge, isSourced } from "./Libra
 
 const ACCEPT = ".pdf,.docx,.pptx,.xlsx,.html,.htm,.md,.markdown,.txt,.csv";
 const ACCEPT_IMAGES = ".png,.jpg,.jpeg,.webp,.gif";
-type Pane = "documents" | "search" | "settings";
+type Pane = "documents" | "pipeline" | "search" | "settings";
 
 export function LibraryPage(props: {
   orbit: Orbit;
@@ -61,11 +62,12 @@ export function LibraryPage(props: {
   const [library, setLibrary] = useState<Library | null>(null);
   const [docs, setDocs] = useState<LibraryDocument[]>([]);
   const st = useShellText();
-  const pane: Pane = view === "search" || view === "settings" ? view : "documents";
+  const pane: Pane = view === "pipeline" || view === "search" || view === "settings" ? view : "documents";
   const [loadError, setLoadError] = useState<string | null>(null);
   const base = knowledgePath(orbit.id, libraryId);
   const sections = [
     { id: "documents", to: base, label: st.secDocs, icon: "file" },
+    { id: "pipeline", to: knowledgePath(orbit.id, libraryId, "pipeline"), label: st.secPipeline, icon: "flows" },
     { id: "search", to: knowledgePath(orbit.id, libraryId, "search"), label: st.secSearch, icon: "search" },
     { id: "settings", to: knowledgePath(orbit.id, libraryId, "settings"), label: st.secSettings, icon: "settings" },
   ] as const;
@@ -183,6 +185,7 @@ export function LibraryPage(props: {
             onRemoved={(id) => setDocs((list) => list.filter((x) => x.id !== id))}
           />
         )}
+        {pane === "pipeline" && <KnowledgePipeline orbit={orbit} library={library} onChanged={loadDocs} />}
         {pane === "search" && <SearchSandbox orbit={orbit} library={library} />}
         {pane === "settings" && (
           <Settings

@@ -1,4 +1,6 @@
 import { AnimatePresence, m } from "motion/react";
+import { useShellText } from "../shell/shellStrings";
+import { CreateExternalLibrary, ExternalKnowledgeApis } from "./ExternalKnowledge";
 import { useEffect, useState, type FormEvent } from "react";
 import {
   api,
@@ -23,7 +25,9 @@ export function Libraries(props: {
   const { t } = useI18n();
   const canEdit = orbit.role !== "viewer";
   const catalog = useCatalog();
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<false | "local" | "external">(false);
+  const st = useShellText();
+  const canManage = orbit.role === "owner" || orbit.role === "admin";
 
   return (
     <>
@@ -59,7 +63,21 @@ export function Libraries(props: {
         </ul>
       )}
       {canEdit &&
-        (creating ? (
+        (creating === "external" ? (
+          <div className="lib-external-create">
+            <CreateExternalLibrary
+              orbit={orbit}
+              onCreated={(l) => {
+                setCreating(false);
+                onChanged();
+                onOpen(l.id);
+              }}
+            />
+            <button className="btn btn-quiet" type="button" onClick={() => setCreating(false)}>
+              {t.cancel}
+            </button>
+          </div>
+        ) : creating ? (
           <CreateLibrary
             orbit={orbit}
             providers={providers}
@@ -72,13 +90,19 @@ export function Libraries(props: {
             }}
           />
         ) : (
-          <button
-            className="btn btn-primary"
-            onClick={() => setCreating(true)}
-          >
-            {t.lib.create}
-          </button>
+          <div className="row-actions">
+            <button className="btn btn-primary" onClick={() => setCreating("local")}>
+              {t.lib.create}
+            </button>
+            <button className="btn btn-quiet" onClick={() => setCreating("external")}>
+              {st.libExternalCreate}
+            </button>
+          </div>
         ))}
+      <section className="lib-external-apis" aria-label={st.libExternalApis}>
+        <h2 className="section-title">{st.libExternalApis}</h2>
+        {canManage || canEdit ? <ExternalKnowledgeApis orbit={orbit} /> : null}
+      </section>
     </>
   );
 }

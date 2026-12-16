@@ -192,6 +192,7 @@ func build(d Deps) (*Server, http.Handler) {
 	s.registerStudio(api)
 	s.registerLibrary(api)
 	s.registerLibrarySources(api)
+	s.registerLibraryKnowledge(api)
 	s.registerConnectors(api)
 	s.registerMarketplace(api)
 	s.registerLaunch(api)

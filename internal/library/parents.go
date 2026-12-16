@@ -24,7 +24,7 @@ func SplitParents(doc *extract.Doc, set ChunkSettings) []Chunk {
 
 	var pieces []piece
 	for _, p := range doc.Pages {
-		text := Clean(p.Text, set.RemoveLinks)
+		text := set.clean(p.Text)
 		if text == "" {
 			continue
 		}

@@ -101,7 +101,8 @@ type Service struct {
 	indexes map[string]*memIndex
 	queries sync.Map // query embedding cache: key -> []float32
 
-	src *SourceOptions // nil until EnableSources: no website or Notion sources
+	src *SourceOptions   // nil until EnableSources: no website or Notion sources
+	ext *externalOptions // nil until EnableSources: no external knowledge
 
 	// files is held from storeFile until the caller's document row is in,
 	// and across removeFileIfUnused's count and delete, so a delete cannot
@@ -236,6 +237,10 @@ type Library struct {
 	Pending   int            `json:"pending"`
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
+	// Kind is internal (documents indexed by Mercury) or external (searched
+	// through an external knowledge API, see External).
+	Kind     string           `json:"kind"`
+	External *ExternalBinding `json:"external,omitempty"`
 
 	orbitID      string
 	indexVersion int64
@@ -243,6 +248,9 @@ type Library struct {
 
 // Semantic reports whether the library searches by meaning.
 func (l *Library) Semantic() bool { return l.CredentialID != "" && l.EmbeddingModel != "" }
+
+// IsExternal reports whether the library lives outside Mercury.
+func (l *Library) IsExternal() bool { return l.Kind == KindExternal }
 
 // LibraryInput creates or changes a library.
 type LibraryInput struct {
@@ -258,10 +266,14 @@ type LibraryInput struct {
 	OCR    *OCRSettings    `json:"ocr"`
 	Chunks *ChunkSettings  `json:"chunks"`
 	Search *SearchSettings `json:"search"`
+	// Kind is internal (the default) or external; it cannot change. An
+	// external library is bound to an external knowledge API in External.
+	Kind     string           `json:"kind"`
+	External *ExternalBinding `json:"external"`
 }
 
 const librarySelect = `SELECT l.id, l.orbit_id, l.name, l.description, COALESCE(l.credential_id, ''), l.embedding_model, l.dims,
-	l.chunk_json, l.search_json, l.index_version, l.created_at, l.updated_at, l.embedding_fallback_json, l.ocr_json,
+	l.chunk_json, l.search_json, l.index_version, l.created_at, l.updated_at, l.embedding_fallback_json, l.ocr_json, l.kind, l.external_json,
 	(SELECT COUNT(*) FROM documents d WHERE d.library_id = l.id),
 	(SELECT COALESCE(SUM(d.passages), 0) FROM documents d WHERE d.library_id = l.id AND d.status = 'ready'),
 	(SELECT COALESCE(SUM(d.size), 0) FROM documents d WHERE d.library_id = l.id),
@@ -270,13 +282,14 @@ const librarySelect = `SELECT l.id, l.orbit_id, l.name, l.description, COALESCE(
 
 func scanLibrary(row interface{ Scan(...any) error }) (*Library, error) {
 	var l Library
-	var chunks, search, fallback, ocr string
+	var chunks, search, fallback, ocr, external string
 	var created, updated int64
 	err := row.Scan(&l.ID, &l.orbitID, &l.Name, &l.Description, &l.CredentialID, &l.EmbeddingModel, &l.Dims,
-		&chunks, &search, &l.indexVersion, &created, &updated, &fallback, &ocr, &l.Documents, &l.Passages, &l.Size, &l.Pending)
+		&chunks, &search, &l.indexVersion, &created, &updated, &fallback, &ocr, &l.Kind, &external, &l.Documents, &l.Passages, &l.Size, &l.Pending)
 	if err != nil {
 		return nil, err
 	}
+	l.External = parseExternal(external)
 	if fallback != "" {
 		var fb EmbeddingFallback
 		if json.Unmarshal([]byte(fallback), &fb) == nil && fb.CredentialID != "" && fb.Model != "" {
@@ -385,6 +398,15 @@ func (s *Service) CreateLibrary(ctx context.Context, orbitID, actor string, in L
 	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return nil, err
 	}
+	if in.Kind == KindExternal {
+		return s.createExternalLibrary(ctx, orbitID, actor, in)
+	}
+	if in.Kind != "" && in.Kind != KindInternal {
+		return nil, validation("kind", "invalid", "kind is internal or external")
+	}
+	if in.External != nil {
+		return nil, validation("external", "invalid", "only an external library has an external knowledge API")
+	}
 	if err := s.checkInput(ctx, orbitID, &in); err != nil {
 		return nil, err
 	}
@@ -419,6 +441,15 @@ func (s *Service) UpdateLibrary(ctx context.Context, orbitID, id, actor string, 
 	if err != nil {
 		return nil, err
 	}
+	if in.Kind != "" && in.Kind != old.Kind {
+		return nil, validation("kind", "immutable", "the kind of a knowledge base cannot change")
+	}
+	if old.IsExternal() {
+		return s.updateExternalLibrary(ctx, orbitID, id, actor, in)
+	}
+	if in.External != nil {
+		return nil, validation("external", "invalid", "only an external library has an external knowledge API")
+	}
 	if err := s.checkInput(ctx, orbitID, &in); err != nil {
 		return nil, err
 	}
@@ -446,6 +477,18 @@ func (s *Service) UpdateLibrary(ctx context.Context, orbitID, id, actor string, 
 	}
 	ocrOn := ocr != "" && ocr != ocrJSON(old.OCR)
 	reindex := modelChanged || chunks != old.Chunks
+	var pipeRaw string
+	var pipeSteps *Pipeline
+	if chunks != old.Chunks {
+		// A saved pipeline follows the cutting settings people change here.
+		if cur, err := s.currentPipeline(ctx, old); err == nil && !cur.Default {
+			next := cur.withChunks(chunks)
+			next.Version = cur.Version + 1
+			pipeSteps = &next
+			raw, _ := json.Marshal(next.Steps)
+			pipeRaw = string(raw)
+		}
+	}
 	cj, _ := json.Marshal(chunks)
 	sj, _ := json.Marshal(search)
 	now := s.opt.Now().UnixMilli()
@@ -462,6 +505,12 @@ func (s *Service) UpdateLibrary(ctx context.Context, orbitID, id, actor string, 
 		}
 		var err error
 		docs = nil // the transaction may run again
+		if pipeSteps != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO library_pipelines(library_id, version, steps_json, created_by, created_at) VALUES (?, ?, ?, ?, ?)`,
+				id, pipeSteps.Version, pipeRaw, actor, now); err != nil {
+				return err
+			}
+		}
 		if reindex {
 			docs, err = requeueAll(ctx, tx, id, now)
 			return err
@@ -670,20 +719,25 @@ type Document struct {
 	// Metadata are the document's key -> value pairs (see meta); search can filter on them.
 	Metadata map[string]any `json:"metadata"`
 
+	// PipelineVersion is the pipeline the document was last processed with
+	// (0: the default pipeline).
+	PipelineVersion int `json:"pipeline_version"`
+
 	orbitID    string
 	sha        string
 	generation int64
+	pipeVer    int
 }
 
 const documentSelect = `SELECT id, library_id, orbit_id, name, size, sha256, status, error, enabled, pages, empty_pages, chars,
-	passages, tokens, done, generation, created_at, updated_at, phase, metadata_json FROM documents`
+	passages, tokens, done, generation, created_at, updated_at, phase, metadata_json, pipeline_version FROM documents`
 
 func scanDocument(row interface{ Scan(...any) error }) (*Document, error) {
 	var d Document
 	var created, updated int64
 	var phase, metadata string
 	err := row.Scan(&d.ID, &d.LibraryID, &d.orbitID, &d.Name, &d.Size, &d.sha, &d.Status, &d.Error, &d.Enabled, &d.Pages,
-		&d.EmptyPages, &d.Chars, &d.Passages, &d.Tokens, &d.Done, &d.generation, &created, &updated, &phase, &metadata)
+		&d.EmptyPages, &d.Chars, &d.Passages, &d.Tokens, &d.Done, &d.generation, &created, &updated, &phase, &metadata, &d.PipelineVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -742,6 +796,8 @@ func (s *Service) Upload(ctx context.Context, orbitID, libraryID, actor, name st
 		return nil, validation("file", "too_long", "file name is longer than 200 characters")
 	}
 	if lib, err := s.library(ctx, orbitID, libraryID); err != nil {
+		return nil, err
+	} else if err := requireInternal(lib); err != nil {
 		return nil, err
 	} else if !extract.SupportedWith(name, lib.OCR != nil) {
 		if extract.IsImage(name) {
