@@ -713,3 +713,39 @@ func TestStripeWebhookMalformedAndUnpaid(t *testing.T) {
 		t.Fatalf("async payment: %d %s", st, planName())
 	}
 }
+
+func TestPublicPageStaysEditableAfterDowngrade(t *testing.T) {
+	e, _ := newBillingEnv(t, "")
+	ops, _ := e.signUp(t, "ops@example.com")
+	owner, orbit := e.signUp(t, "ann@example.com")
+	orbitID := orbit[strings.LastIndex(orbit, "/")+1:]
+	llm := fakeOpenAI(t)
+	_, body := e.do(t, "POST", orbit+"/providers", owner, map[string]string{"kind": "openai_compatible", "base_url": llm.URL, "api_key": "sk-test-000000"})
+	cred := body["provider"].(map[string]any)["id"].(string)
+	_, body = e.do(t, "POST", orbit+"/assistants", owner, map[string]string{"name": "A"})
+	asst := orbit + "/assistants/" + body["id"].(string)
+	e.do(t, "PUT", asst, owner, map[string]any{"name": "A", "config": map[string]any{"prompt": "hi", "credential_id": cred, "model": "tiny"}})
+	e.do(t, "POST", asst+"/publish", owner, map[string]string{})
+	_, on := e.do(t, "PUT", asst+"/public", owner, map[string]any{"enabled": true})
+	oldCode := on["public"].(map[string]any)["code"].(string)
+
+	// Downgrade to a plan without public pages.
+	free := e.makePlan(t, ops, map[string]any{"name": "NoPages", "public_pages": false})
+	e.do(t, "PUT", "/api/v1/operator/orbits/"+orbitID+"/plan", ops, map[string]string{"plan_id": free})
+
+	// The page is already on: keeping it on and rotating its link is allowed.
+	resp, rot := e.do(t, "PUT", asst+"/public", owner, map[string]any{"enabled": true, "new_link": true})
+	if resp.StatusCode != 200 {
+		t.Fatalf("rotate after downgrade: %d %v", resp.StatusCode, rot)
+	}
+	if code := rot["public"].(map[string]any)["code"].(string); code == oldCode || code == "" {
+		t.Fatalf("link not rotated: %q", code)
+	}
+	// Once it is off, turning it on again is a new page and the plan decides.
+	if resp, _ := e.do(t, "PUT", asst+"/public", owner, map[string]any{"enabled": false}); resp.StatusCode != 200 {
+		t.Fatalf("off: %d", resp.StatusCode)
+	}
+	if resp, body := e.do(t, "PUT", asst+"/public", owner, map[string]any{"enabled": true}); resp.StatusCode != 402 || errBody(body)["limit"] != "public_pages" {
+		t.Fatalf("turn on under a plan without pages: %d %v", resp.StatusCode, body)
+	}
+}

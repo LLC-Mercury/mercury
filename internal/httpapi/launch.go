@@ -258,7 +258,11 @@ func (s *Server) setFlowPublic(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
-	if in.Enabled && !s.planGate(w, r, r.PathValue("orbitID"), billing.LimitPublicPages, 1) {
+	wasOn := false
+	if cur, err := s.d.Flows.Get(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("flowID")); err == nil {
+		wasOn = cur.Public.Enabled
+	}
+	if in.Enabled && !wasOn && !s.planGate(w, r, r.PathValue("orbitID"), billing.LimitPublicPages, 1) {
 		return
 	}
 	f, err := s.d.Flows.SetPublicLink(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("flowID"), in.Enabled, in.NewLink)
