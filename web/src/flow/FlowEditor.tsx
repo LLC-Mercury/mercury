@@ -26,17 +26,28 @@ import { ApiKeys, type KeyOps } from "../pages/Access";
 import { RunPanel, type RunView } from "./RunPanel";
 import { fieldLabel, useFlowText } from "./strings";
 import { FlowShare } from "../launch/FlowShare";
-import { useLaunchText } from "../launch/strings";
 import { Triggers } from "./Triggers";
-import { useTriggerText } from "./triggerStrings";
 import { deepEq } from "./collab/doc";
 import { saveDraft } from "./collab/net";
 import { PeerBar, RemoteCursors } from "./collab/Presence";
 import { CollabRoom, type PeerView, type RoomEvents } from "./collab/room";
 import { useCollabText } from "./collab/strings";
-import { useTitle } from "../router";
+import { navigate, orbitPath, useTitle } from "../router";
+import { NotFound } from "../router/NotFound";
+import { AppFrame, type AppNavProps, type AppSection } from "../shell/AppNav";
+import { useShellText } from "../shell/shellStrings";
+import { AppLogsPage, AppMetricsPage } from "../launch/AppInsights";
 
-type Props = { orbit: Orbit; flowId: string; providers: Provider[]; onClose: () => void };
+type Props = {
+  orbit: Orbit;
+  flowId: string;
+  providers: Provider[];
+  /** The section from the URL (runs, triggers, api, share, versions, logs, monitoring); absent: the editor. */
+  view?: string;
+  /** The orbit as the logs and metrics may see it; absent when the role has no access to them. */
+  insights?: Orbit;
+  onClose: () => void;
+};
 type SaveState = "idle" | "saving" | "saved" | "error" | "conflict";
 
 export default function FlowEditor(props: Props) {
@@ -59,11 +70,10 @@ function normalize(g?: FlowGraph): FlowGraph {
   return { nodes: g?.nodes ?? [], edges: g?.edges ?? [], notes: g?.notes ?? [] };
 }
 
-function Editor({ orbit, flowId, providers, onClose }: Props) {
+function Editor({ orbit, flowId, providers, view: section, insights, onClose }: Props) {
   const ft = useFlowText();
-  const lt = useLaunchText();
-  const tt = useTriggerText();
   const ct = useCollabText();
+  const st = useShellText();
   const { t } = useI18n();
   const rf = useReactFlow();
   const isEditor = orbit.role !== "viewer";
@@ -75,7 +85,31 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [graph, setGraph] = useState<FlowGraph>(emptyGraph);
   const [name, setName] = useState("");
-  useTitle(name);
+  // The canvas and the run history are the same screen; every other section is a page.
+  const sectionId = section ?? "editor";
+  const onCanvas = sectionId === "editor" || sectionId === "runs";
+  const base = orbitPath(orbit.id, "flows", flowId);
+  const sections: AppSection[] = [
+    { id: "editor", to: base, label: st.secEditor, icon: "flows" },
+    { id: "runs", to: `${base}/runs`, label: st.secRuns, icon: "history" },
+    { id: "triggers", to: `${base}/triggers`, label: st.secTriggers, icon: "bolt" },
+    { id: "api", to: `${base}/api`, label: st.secApi, icon: "code" },
+    { id: "share", to: `${base}/share`, label: st.secSite, icon: "site" },
+    { id: "versions", to: `${base}/versions`, label: st.secVersions, icon: "versions" },
+    ...(insights
+      ? [
+          { id: "logs", to: `${base}/logs`, label: st.secFlowLogs, icon: "chat" } as const,
+          { id: "monitoring", to: `${base}/monitoring`, label: st.secMetrics, icon: "pulse" } as const,
+        ]
+      : []),
+  ];
+  const current = sections.find((x) => x.id === sectionId);
+  useTitle(name && current ? `${current.label} — ${name}` : name);
+  // Keys and the canvas's own listeners must not act while another section is shown.
+  const onCanvasRef = useRef(onCanvas);
+  onCanvasRef.current = onCanvas;
+  // fitView on a hidden canvas fits to nothing: remember to do it when the canvas shows.
+  const fitPending = useRef(!onCanvas);
   const lastCommit = useRef<{ key: string; at: number } | null>(null);
   const [, setHistoryTick] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -87,7 +121,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
   useEffect(() => {
     api.meta().then((m) => setPython(!!m.python), () => {});
   }, []);
-  const [menu, setMenu] = useState<"add" | "check" | "versions" | "api" | "share" | "triggers" | null>(null);
+  const [menu, setMenu] = useState<"add" | "check" | null>(null);
   const [view, setView] = useState<RunView>({ nodes: [], live: false });
   const [publishing, setPublishing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -125,7 +159,8 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
         lastCommit.current = null;
         setSave("idle");
         dirty.current = false;
-        requestAnimationFrame(() => rf.fitView({ padding: 0.2, maxZoom: 1 }));
+        if (onCanvasRef.current) requestAnimationFrame(() => rf.fitView({ padding: 0.2, maxZoom: 1 }));
+        else fitPending.current = true;
         const r = new CollabRoom({
           orbitId: orbit.id,
           flowId,
@@ -279,6 +314,21 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
     window.addEventListener("pagehide", onHide);
     return () => window.removeEventListener("pagehide", onHide);
   }, [saveNow]);
+
+  // Leaving the canvas for another section saves like leaving the page does; the editor stays
+  // mounted (room, autosave, unsaved edits), so coming back finds everything as it was.
+  useEffect(() => {
+    if (onCanvas) {
+      if (fitPending.current) {
+        fitPending.current = false;
+        requestAnimationFrame(() => rf.fitView({ padding: 0.2, maxZoom: 1 }));
+      }
+      return;
+    }
+    void roomRef.current?.flushNow();
+    if (dirty.current) void saveNow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onCanvas]);
 
   // What the room tells us.
   const showRemote = (g: FlowGraph, n: string) => {
@@ -711,6 +761,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
   // ---- keys ----
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (!onCanvasRef.current) return;
       const el = e.target as HTMLElement;
       if (el.closest("input, textarea, select, [contenteditable]")) return;
       const mod = e.ctrlKey || e.metaKey;
@@ -746,7 +797,11 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
       latest.current.flow = f;
       setNotice(ft.published(f.live?.number ?? 1));
     } catch (e) {
-      if (e instanceof ApiError && e.code === "flow_invalid") setMenu("check");
+      if (e instanceof ApiError && e.code === "flow_invalid") {
+        setMenu("check");
+        // The checklist is on the canvas.
+        if (!onCanvasRef.current) navigate(base);
+      }
       setNotice(errorText(t, e));
     } finally {
       setPublishing(false);
@@ -775,17 +830,37 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
     return () => window.clearTimeout(id);
   }, [notice]);
 
+  const navFor = (f?: Flow | null): AppNavProps => ({
+    // Save the draft, then leave: the same as the old back button did.
+    back: { to: orbitPath(orbit.id, "flows"), label: st.backFlows, before: () => saveNow() },
+    glyph: "flows",
+    name: f ? name : undefined,
+    kind: f?.kind === "chat" ? st.kindChatFlow : st.kindFlow,
+    status: f ? { live: Boolean(f.live) && !f.changed, label: f.live ? (f.changed ? ft.liveChanged(f.live.number) : ft.live(f.live.number)) : ft.notLive } : undefined,
+    sections,
+    activeId: current?.id ?? "editor",
+    navLabel: st.appNavLabel,
+  });
+
   if (loadError) {
     return (
-      <main className="studio">
-        <p className="form-error studio-load-error">{loadError}</p>
-        <button className="btn btn-quiet" onClick={onClose}>
-          ← {ft.back}
-        </button>
-      </main>
+      <AppFrame nav={navFor()}>
+        <main className="studio">
+          <p className="form-error studio-load-error">{loadError}</p>
+          <button className="btn btn-quiet" onClick={onClose}>
+            ← {ft.back}
+          </button>
+        </main>
+      </AppFrame>
     );
   }
-  if (!flow) return <main className="studio" aria-busy="true" />;
+  if (!flow) {
+    return (
+      <AppFrame nav={navFor()}>
+        <main className="studio" aria-busy="true" />
+      </AppFrame>
+    );
+  }
 
   const one = selected.size === 1 ? graph.nodes.find((n) => selected.has(n.id)) : undefined;
   const status = flow.live ? (flow.changed ? ft.liveChanged(flow.live.number) : ft.live(flow.live.number)) : ft.notLive;
@@ -793,11 +868,9 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
   const groups = [...new Set(palette.map((k) => k.group))];
 
   return (
+    <AppFrame nav={navFor(flow)}>
     <main className="studio flow-studio">
       <header className="studio-head">
-        <button className="btn-text studio-back" onClick={() => saveNow().finally(onClose)}>
-          ← {ft.back}
-        </button>
         <input
           className="studio-name"
           aria-label={t.flows.name}
@@ -816,18 +889,6 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
         </span>
         <div className="publish-box">
           <PeerBar peers={peers} leader={room?.leader ?? false} />
-          <button className="btn-text" onClick={() => setMenu(menu === "share" ? null : "share")} aria-expanded={menu === "share"}>
-            {lt.share}
-          </button>
-          <button className="btn-text" onClick={() => setMenu(menu === "triggers" ? null : "triggers")} aria-expanded={menu === "triggers"}>
-            {tt.button}
-          </button>
-          <button className="btn-text" onClick={() => setMenu(menu === "api" ? null : "api")} aria-expanded={menu === "api"}>
-            {ft.apiButton}
-          </button>
-          <button className="btn-text" onClick={() => setMenu(menu === "versions" ? null : "versions")} aria-expanded={menu === "versions"}>
-            {ft.versions}
-          </button>
           <span className={`publish-status ${flow.live && !flow.changed ? "is-live" : ""}`}>
             <span className="publish-dot" aria-hidden="true" />
             {status}
@@ -859,7 +920,51 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
         </div>
       )}
 
-      <div className="flow-body">
+      {!onCanvas && notice && (
+        <div className="flow-banner" role="status">
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {!onCanvas && (
+        <div className="app-page flow-page">
+          {!current || ((sectionId === "logs" || sectionId === "monitoring") && !insights) ? (
+            <NotFound what="tab" back={base} />
+          ) : (
+            <>
+              <h2 className="app-page-title">{current.label}</h2>
+              {sectionId === "share" && (
+                <FlowShare orbitId={orbit.id} flow={flow} canEdit={canEdit} onChange={(pub) => setFlow((cur) => (cur ? { ...cur, public: pub } : cur))} />
+              )}
+              {sectionId === "triggers" && <Triggers orbitId={orbit.id} flow={flow} graph={graph} canEdit={canEdit} />}
+              {sectionId === "api" && <FlowApi orbitId={orbit.id} flow={flow} graph={graph} canEdit={canEdit} />}
+              {sectionId === "versions" && (
+                <Versions
+                  orbitId={orbit.id}
+                  flowId={flowId}
+                  canEdit={canEdit}
+                  draft={graph}
+                  onRestore={(f) => {
+                    const g = normalize(f.graph);
+                    roomRef.current?.stopCapturing();
+                    put(g);
+                    setFlow({ ...f, graph: undefined });
+                    latest.current.flow = f;
+                    baseGraph.current = g;
+                    dirty.current = false;
+                    setHistoryTick((x) => x + 1);
+                  }}
+                />
+              )}
+              {sectionId === "logs" && insights && <AppLogsPage orbit={insights} appId={flow.id} />}
+              {sectionId === "monitoring" && insights && <AppMetricsPage orbit={insights} appId={flow.id} />}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Kept mounted while another section is open: the shared document, autosave and the run state live here. */}
+      <div className="flow-body" hidden={!onCanvas}>
         <section
           className="flow-canvas"
           onMouseMove={(e) => {
@@ -886,7 +991,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
             }}
             nodesConnectable={canEdit}
             elementsSelectable
-            deleteKeyCode={canEdit ? ["Delete", "Backspace"] : null}
+            deleteKeyCode={canEdit && onCanvas ? ["Delete", "Backspace"] : null}
             multiSelectionKeyCode="Shift"
             minZoom={0.2}
             maxZoom={1.8}
@@ -1004,22 +1109,6 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
                 )}
               </m.div>
             )}
-            {menu === "share" && (
-              <FlowShare orbitId={orbit.id} flow={flow} canEdit={canEdit} onChange={(pub) => setFlow((cur) => (cur ? { ...cur, public: pub } : cur))} />
-            )}
-            {menu === "triggers" && <Triggers orbitId={orbit.id} flow={flow} graph={graph} canEdit={canEdit} />}
-            {menu === "api" && <FlowApi orbitId={orbit.id} flow={flow} graph={graph} canEdit={canEdit} />}
-            {menu === "versions" && <Versions orbitId={orbit.id} flowId={flowId} canEdit={canEdit} draft={graph} onRestore={(f) => {
-              setMenu(null);
-              const g = normalize(f.graph);
-              roomRef.current?.stopCapturing();
-              put(g);
-              setFlow({ ...f, graph: undefined });
-              latest.current.flow = f;
-              baseGraph.current = g;
-              dirty.current = false;
-              setHistoryTick((x) => x + 1);
-            }} />}
           </AnimatePresence>
 
           <AnimatePresence>
@@ -1079,6 +1168,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
         </aside>
       </div>
     </main>
+    </AppFrame>
   );
 }
 
