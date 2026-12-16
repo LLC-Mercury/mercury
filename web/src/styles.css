@@ -4765,3 +4765,22 @@ button.insight-tile:hover {
   display: grid;
   gap: 6px;
 }
+
+.plugin-card ul {
+  margin: 2px 0 6px;
+  padding-left: 18px;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.plugin-card .field {
+  margin-top: 8px;
+}
+
+.plugin-host {
+  display: inline-block;
+  margin: 0 6px 4px 0;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
