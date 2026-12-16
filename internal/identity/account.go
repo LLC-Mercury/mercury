@@ -61,13 +61,14 @@ func (s *Service) ChangePassword(ctx context.Context, accountID, keepSession, cu
 	if err != nil {
 		return err
 	}
-	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+	var ended []string
+	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
 		ms := s.now().UnixMilli()
 		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET password_hash = ? WHERE id = ?`, newHash, accountID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = ?
-			WHERE account_id = ? AND revoked_at IS NULL AND family_id <> ?`, ms, accountID, keepSession); err != nil {
+		var err error
+		if ended, err = revokeFamilies(ctx, tx, ms, `account_id = ? AND family_id <> ?`, accountID, keepSession); err != nil {
 			return err
 		}
 		action := "account.password"
@@ -76,6 +77,10 @@ func (s *Service) ChangePassword(ctx context.Context, accountID, keepSession, cu
 		}
 		return audit(ctx, tx, "", accountID, action, accountID, ms)
 	})
+	if err == nil {
+		s.markRevoked(ended...)
+	}
+	return err
 }
 
 // SessionInfo is one signed-in browser or device: a refresh-token family.
@@ -120,31 +125,37 @@ func (s *Service) Sessions(ctx context.Context, accountID, current string) ([]Se
 // RevokeSession ends one session of the account; ErrNotFound when it is not
 // an active session of theirs.
 func (s *Service) RevokeSession(ctx context.Context, accountID, sessionID string) error {
-	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+	var ended []string
+	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		ms := s.now().UnixMilli()
-		res, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = ?
-			WHERE account_id = ? AND family_id = ? AND revoked_at IS NULL`, ms, accountID, sessionID)
+		var err error
+		ended, err = revokeFamilies(ctx, tx, ms, `account_id = ? AND family_id = ?`, accountID, sessionID)
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		if len(ended) == 0 {
 			return ErrNotFound
 		}
 		return audit(ctx, tx, "", accountID, "session.revoke", sessionID, ms)
 	})
+	if err == nil {
+		s.markRevoked(ended...)
+	}
+	return err
 }
 
 // RevokeOtherSessions ends every session except keep, and returns how many.
 func (s *Service) RevokeOtherSessions(ctx context.Context, accountID, keep string) (int, error) {
 	var n int
+	var ended []string
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		ms := s.now().UnixMilli()
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT family_id) FROM refresh_tokens
 			WHERE account_id = ? AND revoked_at IS NULL AND used_at IS NULL AND expires_at > ? AND family_id <> ?`, accountID, ms, keep).Scan(&n); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = ?
-			WHERE account_id = ? AND revoked_at IS NULL AND family_id <> ?`, ms, accountID, keep); err != nil {
+		var err error
+		if ended, err = revokeFamilies(ctx, tx, ms, `account_id = ? AND family_id <> ?`, accountID, keep); err != nil {
 			return err
 		}
 		if n == 0 {
@@ -152,6 +163,9 @@ func (s *Service) RevokeOtherSessions(ctx context.Context, accountID, keep strin
 		}
 		return audit(ctx, tx, "", accountID, "session.revoke_others", keep, ms)
 	})
+	if err == nil {
+		s.markRevoked(ended...)
+	}
 	return n, err
 }
 

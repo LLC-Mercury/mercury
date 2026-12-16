@@ -220,6 +220,7 @@ func (s *Service) UploadPlugin(ctx context.Context, orbitID, actor string, wasm 
 	}
 	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
+	var info pluginResult
 	if m == nil {
 		// Ask the module: describe runs with the default limits and no permissions.
 		res, err := s.plug.run(ctx, &pluginRun{wasm: data, sha: sha, export: "describe", input: []byte("{}"),
@@ -231,11 +232,18 @@ func (s *Service) UploadPlugin(ctx context.Context, orbitID, actor string, wasm 
 			}
 			return nil, validation("file", "invalid", "the plugin could not be loaded: "+Describe(err))
 		}
+		if res.toolErr != "" {
+			return nil, validation("manifest", "describe_failed", "the plugin's describe function failed: "+short(res.toolErr, 200))
+		}
+		info = res
 		if m, err = ParsePluginManifest(res.output); err != nil {
 			return nil, err
 		}
-	} else if err := s.plug.check(ctx, data); err != nil {
+	} else if info, err = s.plug.check(ctx, data); err != nil {
 		return nil, validation("file", "invalid", "the plugin could not be loaded: "+Describe(err))
+	}
+	if err := extismToolsExist(info, m); err != nil {
+		return nil, err
 	}
 	dst := s.pluginPath(sha)
 	if _, err := os.Stat(dst); err != nil {
@@ -315,12 +323,26 @@ func (s *Service) uploadedBy(orbitID, sha string) bool {
 	return err == nil && n > 0
 }
 
-// check compiles a module so a broken file is refused at upload.
-func (rt *pluginRT) check(ctx context.Context, wasm []byte) error {
+// check compiles a module so a broken file is refused at upload; the result
+// tells whether it is an Extism plugin and which functions it exports.
+func (rt *pluginRT) check(ctx context.Context, wasm []byte) (pluginResult, error) {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	_, err := rt.run(cctx, &pluginRun{wasm: wasm, export: "", input: nil, pages: defaultPluginPages, timeout: 30 * time.Second, compileOnly: true})
-	return err
+	return rt.run(cctx, &pluginRun{wasm: wasm, export: "", input: nil, pages: defaultPluginPages, timeout: 30 * time.Second, compileOnly: true})
+}
+
+// extismToolsExist makes sure that every tool of an Extism plugin's manifest
+// names an exported function; other plugins need nothing.
+func extismToolsExist(info pluginResult, m *PluginManifest) error {
+	if !info.extism {
+		return nil
+	}
+	for _, t := range m.Tools {
+		if !contains(info.exports, t.Name) {
+			return validation("manifest", "unknown_function", "the tool "+short(t.Name, 40)+" is not a function the plugin exports (a function takes no arguments and returns an i32)")
+		}
+	}
+	return nil
 }
 
 // gcPlugin removes a stored module no connector uses any more.
@@ -390,6 +412,12 @@ func (s *Service) applyPlugin(c *Connector, cfg *Config, in Input, prevSecret st
 		return err
 	}
 	cfg.PluginSHA, cfg.PluginSize = sha, int64(len(wasm))
+	cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer ccancel()
+	info, err := s.plug.check(cctx, wasm)
+	if err != nil {
+		return validation("plugin_sha", "invalid", "the plugin could not be loaded: "+Describe(err))
+	}
 	// The manifest comes with the request (as the upload returned it) or stays.
 	if spec := strings.TrimSpace(in.Spec); spec != "" {
 		m, err := ParsePluginManifest([]byte(spec))
@@ -403,6 +431,9 @@ func (s *Service) applyPlugin(c *Connector, cfg *Config, in Input, prevSecret st
 		defer cancel()
 		res, err := s.plug.run(ctx, &pluginRun{wasm: wasm, sha: sha, export: "describe", input: []byte("{}"),
 			pages: defaultPluginPages, timeout: defaultPluginTimeout, client: s.plugClient})
+		if err == nil && res.toolErr != "" {
+			err = errors.New(res.toolErr)
+		}
 		if err != nil {
 			return validation("manifest", "required", "send the plugin's manifest: "+Describe(err))
 		}
@@ -415,6 +446,9 @@ func (s *Service) applyPlugin(c *Connector, cfg *Config, in Input, prevSecret st
 	}
 	m, err := pluginManifest(c)
 	if err != nil {
+		return err
+	}
+	if err := extismToolsExist(info, m); err != nil {
 		return err
 	}
 	c.Plugin = m
@@ -474,7 +508,11 @@ func (s *Service) checkPlugin(ctx context.Context, c *Connector) ([]Tool, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.plug.check(ctx, wasm); err != nil {
+	info, err := s.plug.check(ctx, wasm)
+	if err != nil {
+		return nil, &Failure{Code: "plugin_invalid", Detail: Describe(err)}
+	}
+	if err := extismToolsExist(info, m); err != nil {
 		return nil, &Failure{Code: "plugin_invalid", Detail: Describe(err)}
 	}
 	tools := make([]Tool, len(m.Tools))
@@ -505,12 +543,24 @@ func (s *Service) callPlugin(ctx context.Context, c *Connector, tool string, arg
 	}
 	res, err := s.plug.run(ctx, &pluginRun{
 		wasm: wasm, sha: c.Config.PluginSHA, export: "call", input: input,
+		tool: tool, toolInput: args, config: vals,
 		pages:   m.Permissions.MaxMemoryPages,
 		timeout: time.Duration(m.Permissions.TimeoutMS) * time.Millisecond,
 		hosts:   m.Permissions.Hosts, client: s.plugClient,
 	})
 	if err != nil {
 		return Output{Logs: res.logs}, err
+	}
+	if res.extism {
+		// The function's output is the tool's text (JSON or not).
+		out := Output{Text: string(res.output), Logs: res.logs}
+		if res.toolErr != "" {
+			out = Output{Text: res.toolErr, IsError: true, Logs: res.logs}
+			if out.Logs != "" {
+				out.Text += "\n[plugin log]\n" + out.Logs
+			}
+		}
+		return out, nil
 	}
 	var reply struct {
 		Content json.RawMessage `json:"content"`

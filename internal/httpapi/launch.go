@@ -336,7 +336,7 @@ func (s *Server) page(h pageHandler) http.HandlerFunc {
 		}
 		account := ""
 		if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && token != "" {
-			account, _ = s.d.Identity.VerifyAccess(token)
+			account, _, _ = s.d.Identity.CheckAccess(r.Context(), token)
 		}
 		if err := s.d.Launch.Admit(r.Context(), p, account); err != nil {
 			s.launchError(w, r, err)

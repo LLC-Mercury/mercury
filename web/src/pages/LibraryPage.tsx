@@ -37,6 +37,7 @@ import {
 } from "./LibraryStructure";
 import { RerankBadge, RerankNote, RerankSettingsEditor, RerankToggle, reranks } from "./LibrarySearchSettings";
 import { DocMetadata, MetadataFilterEditor, useMetadataKeys } from "./MetadataFilter";
+import { useTitle } from "../router";
 import { EmbeddingFallbackPicker, fallbackOf, fallbackToSend } from "./EmbeddingFallback";
 import { OCRPicker, ocrFormatsNote, ocrOf, ocrToSend } from "./LibraryOCR";
 import { LibrarySources, SourceBadge, SourceFileBadge, isSourced } from "./LibrarySources";
@@ -57,6 +58,7 @@ export function LibraryPage(props: {
   const [docs, setDocs] = useState<LibraryDocument[]>([]);
   const [pane, setPane] = useState<Pane>("documents");
   const [loadError, setLoadError] = useState<string | null>(null);
+  useTitle(library?.name);
   const refetch = useRef<number | undefined>(undefined);
 
   const loadLibrary = () =>

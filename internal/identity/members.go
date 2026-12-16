@@ -254,7 +254,7 @@ func (s *Service) ChangeRole(ctx context.Context, orbitID, actorID, targetID, ro
 			return ErrForbidden
 		}
 		ms := s.now().UnixMilli()
-		if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET role = ?, custom_role_id = NULL WHERE orbit_id = ? AND account_id = ?`, role, orbitID, targetID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET role = ?, custom_role_id = NULL, role_before_custom = NULL WHERE orbit_id = ? AND account_id = ?`, role, orbitID, targetID); err != nil {
 			return err
 		}
 		if rank[role] < rank[RoleAdmin] {

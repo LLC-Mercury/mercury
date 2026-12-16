@@ -74,6 +74,9 @@ func TestSSOLinkKillsPreHijackedPasswordAndSessions(t *testing.T) {
 	if _, err := s.Refresh(ctx, attacker.RefreshToken, ClientMeta{}); !errors.Is(err, ErrRefreshInvalid) {
 		t.Fatalf("attacker refresh token must fail, got %v", err)
 	}
+	if _, _, err := s.CheckAccess(ctx, attacker.AccessToken); !errors.Is(err, ErrSessionRevoked) {
+		t.Fatalf("attacker access token must die at once, got %v", err)
+	}
 	var n int
 	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_log WHERE action = 'account.password.disabled' AND actor_id = ?`, attacker.Account.ID).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("audit entry: %d %v", n, err)

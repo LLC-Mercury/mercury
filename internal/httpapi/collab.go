@@ -93,6 +93,9 @@ func (s *Server) collabStream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-heartbeat.C:
+			if !s.stillAuthed(r) {
+				return
+			}
 			fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
 		case ev, ok := <-j.Sub.C:

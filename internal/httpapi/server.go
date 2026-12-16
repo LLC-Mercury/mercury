@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -308,14 +309,33 @@ func (s *Server) authed(h http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing access token")
 			return
 		}
-		id, session, err := s.d.Identity.VerifyAccessSession(token)
-		if err != nil {
+		id, session, err := s.d.Identity.CheckAccess(r.Context(), token)
+		switch {
+		case errors.Is(err, identity.ErrSessionRevoked):
+			writeError(w, http.StatusUnauthorized, "session_revoked", "this session was ended; sign in again")
+			return
+		case errors.Is(err, identity.ErrAccountDisabled):
+			writeError(w, http.StatusUnauthorized, "account_disabled", "this account is disabled")
+			return
+		case errors.Is(err, identity.ErrInvalidToken):
 			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired access token")
+			return
+		case err != nil:
+			s.d.Log.Error("session check failed", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "internal error")
 			return
 		}
 		ctx := context.WithValue(r.Context(), accountKey, id)
 		h(w, r.WithContext(context.WithValue(ctx, sessionKey, session)))
 	}
+}
+
+// stillAuthed re-checks the caller's session; long-lived streams call it on
+// their heartbeat and close when it ends (logout, "sign out this device", a
+// password change, a disabled account). A database error keeps the stream.
+func (s *Server) stillAuthed(r *http.Request) bool {
+	err := s.d.Identity.SessionLive(r.Context(), accountID(r), sessionID(r))
+	return !errors.Is(err, identity.ErrSessionRevoked) && !errors.Is(err, identity.ErrAccountDisabled)
 }
 
 func accountID(r *http.Request) string {
