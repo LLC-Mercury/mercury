@@ -166,10 +166,19 @@ func (s *startNode) cleanInputs(in map[string]any) (map[string]any, error) {
 	out := map[string]any{}
 	for _, f := range s.Inputs {
 		v, present := in[f.Name]
-		if f.Default != "" && f.Type != "checkbox" && (!present || v == nil || isEmpty(v)) {
-			v, present = f.Default, true
+		// An empty list or object is a real value of a JSON field: it must
+		// neither fall back to the default nor count as "not filled in".
+		blank := isEmpty(v)
+		if f.Type == "json" && v != nil {
+			switch v.(type) {
+			case []any, map[string]any:
+				blank = false
+			}
 		}
-		if !present || v == nil || (f.Type != "checkbox" && isEmpty(v)) {
+		if f.Default != "" && f.Type != "checkbox" && (!present || v == nil || blank) {
+			v, present, blank = f.Default, true, false
+		}
+		if !present || v == nil || (f.Type != "checkbox" && blank) {
 			if f.Required {
 				return nil, &InputError{f.Name, "required"}
 			}
