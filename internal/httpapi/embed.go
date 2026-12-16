@@ -2,7 +2,7 @@ package httpapi
 
 import (
 	"net/http"
-	"strings"
+	"regexp"
 )
 
 // embedJS puts a chat button on any website. It is plain JavaScript and CSS
@@ -86,5 +86,9 @@ func (s *Server) embedScript(w http.ResponseWriter, r *http.Request) {
 
 // framable reports pages other sites may show in a frame: public app pages.
 func framable(path string) bool {
-	return strings.HasPrefix(path, "/c/")
+	return framablePath.MatchString(path)
 }
+
+// Only the page itself: /c/<code>. Anything deeper falls through to the
+// console, which must never be framed.
+var framablePath = regexp.MustCompile(`^/c/[A-Za-z0-9_-]+/?$`)

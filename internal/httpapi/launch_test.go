@@ -274,9 +274,19 @@ func TestEmbedAndFraming(t *testing.T) {
 	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors *") || resp.Header.Get("X-Frame-Options") != "" {
 		t.Fatalf("public page must be framable: %q", csp)
 	}
-	resp, _ = e.client.Get(e.srv.URL + "/")
-	if resp.Header.Get("X-Frame-Options") != "DENY" {
-		t.Fatal("the console must never be framed")
+	for _, path := range []string{"/", "/c/a/b", "/c/a/b/c", "/c/", "/c/a%2Fb"} {
+		resp, _ = e.client.Get(e.srv.URL + path)
+		if resp.Header.Get("X-Frame-Options") != "DENY" || strings.Contains(resp.Header.Get("Content-Security-Policy"), "frame-ancestors *") {
+			t.Fatalf("%s must never be framed", path)
+		}
+	}
+}
+
+func TestFramablePaths(t *testing.T) {
+	for path, want := range map[string]bool{"/c/abc": true, "/c/abc/": true, "/c/A_b-9": true, "/c/a/b": false, "/c/": false, "/c": false, "/cx/abc": false, "/": false} {
+		if framable(path) != want {
+			t.Errorf("framable(%q) = %v", path, !want)
+		}
 	}
 }
 
