@@ -35,9 +35,10 @@ const (
 // Builtin lists the built-in keys.
 var Builtin = []string{KeyDocumentName, KeyUploadedAt, KeyDocumentID}
 
-// Reserved keys are written by sources (a crawled page's address and title).
+// Reserved keys are written by sources (a crawled page's address and title)
+// and by indexing (ocr, ocr_model: the text came from a vision model).
 // People may filter on them but do not edit them.
-var Reserved = []string{"source", "url", "title"}
+var Reserved = []string{"source", "url", "title", "ocr", "ocr_model"}
 
 // ValidKey reports whether k may name a metadata value.
 func ValidKey(k string) bool { return keyRe.MatchString(k) }
@@ -48,7 +49,9 @@ func IsBuiltin(k string) bool {
 }
 
 // IsReserved reports whether k is kept for sources.
-func IsReserved(k string) bool { return k == "source" || k == "url" || k == "title" }
+func IsReserved(k string) bool {
+	return k == "source" || k == "url" || k == "title" || k == "ocr" || k == "ocr_model"
+}
 
 func invalid(field, reason, msg string) error {
 	return &identity.ValidationError{Field: field, Reason: reason, Message: msg}

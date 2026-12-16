@@ -23,6 +23,10 @@ type Doc struct {
 	Pages []Page
 	// Empty counts pages with no text layer (scans, pictures).
 	Empty int
+	// Pictures, if set, gives the pictures a text-less page is made of, so
+	// a vision model can read it. It may be called from several goroutines.
+	// No pictures (or an error) means the page cannot be recognized.
+	Pictures func(page int) ([]Picture, error)
 }
 
 // Text joins all pages.
@@ -80,6 +84,8 @@ func File(name string, data []byte) (*Doc, error) {
 		d, err = htmlText(Decode(data))
 	case ".csv":
 		d, err = csvText(Decode(data))
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		d, err = imageDoc(data)
 	case ".md", ".markdown", ".txt":
 		d = &Doc{Pages: []Page{{Number: 1, Text: Decode(data)}}}
 	default:
@@ -89,6 +95,16 @@ func File(name string, data []byte) (*Doc, error) {
 		return nil, err
 	}
 	return limit(d)
+}
+
+// imageDoc is a picture file: one page with no text, whose picture is the file.
+func imageDoc(data []byte) (*Doc, error) {
+	pic, err := PreparePicture(data)
+	if err != nil {
+		return nil, err
+	}
+	return &Doc{Pages: []Page{{Number: 1}}, Empty: 1,
+		Pictures: func(int) ([]Picture, error) { return []Picture{pic}, nil }}, nil
 }
 
 func limit(d *Doc) (*Doc, error) {

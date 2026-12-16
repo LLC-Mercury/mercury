@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 )
@@ -67,6 +68,14 @@ func anthropicMessages(in []Message) []map[string]any {
 				blocks = append(blocks, map[string]any{"type": "tool_use", "id": c.ID, "name": c.Name, "input": c.args()})
 			}
 			out = append(out, map[string]any{"role": "assistant", "content": blocks})
+		case len(m.Images) > 0:
+			var blocks []map[string]any
+			for _, im := range m.Images {
+				blocks = append(blocks, map[string]any{"type": "image",
+					"source": map[string]string{"type": "base64", "media_type": im.MIME, "data": base64.StdEncoding.EncodeToString(im.Data)}})
+			}
+			blocks = append(blocks, map[string]any{"type": "text", "text": m.Content})
+			out = append(out, map[string]any{"role": m.Role, "content": blocks})
 		default:
 			out = append(out, map[string]any{"role": m.Role, "content": m.Content})
 		}

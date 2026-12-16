@@ -114,10 +114,20 @@ func Info(kind Kind) (ProviderInfo, bool) {
 	return ProviderInfo{}, false
 }
 
+// Image is a picture sent with a user turn to a model that can see.
+// MIME is image/png, image/jpeg, image/webp or image/gif.
+type Image struct {
+	MIME string
+	Data []byte
+}
+
 // Message is one chat turn. Role is "user", "assistant" or "tool".
 type Message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	// Images ride with a user turn. They are never serialised: a stored or
+	// logged conversation does not carry picture bytes.
+	Images []Image `json:"-"`
 	// ToolCalls are the tools an assistant turn asked for.
 	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
 	// A tool turn carries one result: the call it answers, the tool's name
