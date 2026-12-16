@@ -12,6 +12,7 @@ import {
 import { useTitle } from "../router";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
+import { VarEditor, specsOf, variablesOf } from "../components/VarEditor";
 import { Access } from "./Access";
 import { SitePanel } from "../launch/SitePanel";
 import { useLaunchText } from "../launch/strings";
@@ -28,11 +29,6 @@ type SaveState =
   | { kind: "saved" }
   | { kind: "error"; text: string; field?: string };
 
-const variableRe = /\{\{\s*([\p{L}_][\p{L}\p{N}_]{0,39})\s*\}\}/gu;
-
-function variablesOf(prompt: string): string[] {
-  return [...new Set([...prompt.matchAll(variableRe)].map((m) => m[1]))];
-}
 
 /** Full-screen editor for one assistant: settings on the left, a live chat on the right. */
 export function AssistantStudio(props: {
@@ -300,14 +296,7 @@ export function AssistantStudio(props: {
                   />
                   <span className="field-hint">{t.instructionsHint}</span>
                 </label>
-                {variablesOf(c.prompt).length > 0 && (
-                  <p className="variable-chips">
-                    <span className="field-label">{t.variables}:</span>
-                    {variablesOf(c.prompt).map((v) => (
-                      <code key={v}>{v}</code>
-                    ))}
-                  </p>
-                )}
+                <VarEditor prompt={c.prompt} value={c.variables} disabled={!canEdit} onChange={(variables) => setConfig({ variables })} />
 
                 <KnowledgePicker
                   orbitId={orbit.id}
@@ -473,6 +462,7 @@ export function AssistantStudio(props: {
               providers={providers}
               current={{ credentialId: c.credential_id, model: c.model }}
               variables={variablesOf(c.prompt)}
+              specs={specsOf(c.prompt, c.variables)}
               canEdit={canEdit}
               beforeSend={flush}
               onUseModel={(credential_id, model) =>
@@ -487,6 +477,7 @@ export function AssistantStudio(props: {
               details
               greeting={c.greeting}
               variables={variablesOf(c.prompt)}
+              specs={specsOf(c.prompt, c.variables)}
               ready={ready}
               beforeSend={flush}
             />

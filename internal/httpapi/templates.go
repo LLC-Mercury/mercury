@@ -17,6 +17,7 @@ import (
 	"mercury/internal/identity"
 	"mercury/internal/library"
 	"mercury/internal/studio"
+	"mercury/internal/varspec"
 )
 
 // The template gallery: built-in blueprints and, when MERCURY_TEMPLATES_URL
@@ -27,6 +28,11 @@ func (s *Server) registerTemplates(api routeMux) {
 	api.HandleFunc("GET /api/v1/templates", s.authed(s.listTemplates))
 	api.HandleFunc("GET /api/v1/templates/{id}", s.authed(s.getTemplate))
 	api.HandleFunc("POST /api/v1/orbits/{orbitID}/templates/{id}/use", s.authed(s.useTemplate))
+	// The templates people publish: this orbit's and the server's.
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/templates", s.authed(s.listUserTemplates))
+	api.HandleFunc("GET /api/v1/orbits/{orbitID}/templates/{id}", s.authed(s.getOrbitTemplate))
+	api.HandleFunc("DELETE /api/v1/orbits/{orbitID}/templates/{id}", s.authed(s.deleteUserTemplate))
+	api.HandleFunc("POST /api/v1/orbits/{orbitID}/apps/{appID}/template", s.authed(s.publishTemplate))
 }
 
 var (
@@ -141,6 +147,19 @@ func findTemplate(ctx context.Context, id string) (*blueprint.Template, error) {
 	return nil, nil
 }
 
+// findTemplateIn looks a template up as seen from an orbit: the ones people
+// published (this orbit's and the server's), then the built-in and remote ones.
+func (s *Server) findTemplateIn(ctx context.Context, orbitID, id string) (*blueprint.Template, error) {
+	if blueprint.IsUserID(id) {
+		t, err := s.d.Catalog.Get(ctx, orbitID, id)
+		if errors.Is(err, blueprint.ErrNoTemplate) {
+			return nil, nil
+		}
+		return t, err
+	}
+	return findTemplate(ctx, id)
+}
+
 func (s *Server) listTemplates(w http.ResponseWriter, r *http.Request) {
 	list, err := builtins()
 	if err != nil {
@@ -195,6 +214,8 @@ type useBody struct {
 	LibraryID             string `json:"library_id"`
 	Name                  string `json:"name"`
 	Lang                  string `json:"lang"`
+	// Inputs answer the questions the template asks (its inputs).
+	Inputs map[string]string `json:"inputs"`
 }
 
 // setupNote is something still to do after a template is used.
@@ -238,7 +259,7 @@ func (s *Server) useTemplate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
-	t, err := findTemplate(r.Context(), r.PathValue("id"))
+	t, err := s.findTemplateIn(r.Context(), orbitID, r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "the templates could not be loaded")
 		return
@@ -246,6 +267,13 @@ func (s *Server) useTemplate(w http.ResponseWriter, r *http.Request) {
 	if t == nil {
 		writeError(w, http.StatusNotFound, "not_found", "no such template")
 		return
+	}
+	var values map[string]string
+	if len(t.Inputs) > 0 {
+		if values, err = varspec.Resolve(t.Inputs, in.Inputs); err != nil {
+			s.studioError(w, r, err)
+			return
+		}
 	}
 	lang := templateLang(r, in.Lang)
 	items, err := s.orbitItems(r, orbitID)
@@ -272,7 +300,7 @@ func (s *Server) useTemplate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "embedding_required", "choose both an embedding provider and an embedding model")
 		return
 	}
-	text, err := t.Render(lang)
+	text, err := t.RenderWith(lang, values)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "the template could not be read")
 		return
@@ -292,10 +320,23 @@ func (s *Server) useTemplate(w http.ResponseWriter, r *http.Request) {
 
 	var setup []setupNote
 	if in.CredentialID == "" && t.Wants("chat_model") {
-		setup = append(setup, note(lang, "chat_model"))
+		// A published template names the provider it was made with: the note
+		// is needed only when this orbit has none like it.
+		unmatched := t.Source != "user"
+		for _, wn := range p.Warnings {
+			if wn.What == "provider" && wn.MatchedName == "" {
+				unmatched = true
+			}
+		}
+		if unmatched {
+			setup = append(setup, note(lang, "chat_model"))
+		}
 	}
 	var createdLibrary *library.Library
-	if t.Wants("knowledge_base") {
+	// A published template whose knowledge base this orbit already has (same
+	// name) is wired to it by the import; nothing to set up then.
+	wantsKB := t.Wants("knowledge_base") && !(t.Source == "user" && in.LibraryID == "" && len(blueprint.Libraries(p.Body)) > 0)
+	if wantsKB {
 		libID := ""
 		switch {
 		case in.LibraryID != "":
@@ -371,6 +412,11 @@ func (s *Server) useTemplate(w http.ResponseWriter, r *http.Request) {
 		setup = []setupNote{}
 	}
 	res := map[string]any{"kind": p.Kind, "id": id, "name": p.Name, "template": t.ID, "setup": setup}
+	warnings := p.Warnings
+	if warnings == nil {
+		warnings = []blueprint.Warning{}
+	}
+	res["warnings"] = warnings
 	if createdLibrary != nil {
 		res["library_id"] = createdLibrary.ID
 	}

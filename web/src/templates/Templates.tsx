@@ -1,6 +1,8 @@
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { api, type Orbit, type Provider } from "../api";
+import { checkVars, initialValues, VarForm, varError } from "../components/VarForm";
+import { useVarText } from "../components/varStrings";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { ModelPicker } from "../pages/ModelPicker";
@@ -23,6 +25,8 @@ export function TemplateGallery({ orbit, providers, onClose, onOpen, onCreated }
   const x = useTemplateText();
   const { t, lang } = useI18n();
   const [list, setList] = useState<TemplateList | null>(null);
+  const [own, setOwn] = useState<TemplateCard[]>([]);
+  const [reload, setReload] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [category, setCategory] = useState("");
   const [query, setQuery] = useState("");
@@ -31,6 +35,14 @@ export function TemplateGallery({ orbit, providers, onClose, onOpen, onCreated }
   useEffect(() => {
     templatesApi.list().then(setList, () => setError(x.loadFailed));
   }, [x.loadFailed]);
+
+  // What people published: this orbit's own and the server's.
+  useEffect(() => {
+    templatesApi.mine(orbit.id).then(
+      (r) => setOwn(r.data),
+      () => setOwn([]),
+    );
+  }, [orbit.id, reload]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -43,17 +55,18 @@ export function TemplateGallery({ orbit, providers, onClose, onOpen, onCreated }
     return () => window.removeEventListener("keydown", onKey);
   }, [picked, onClose]);
 
+  const all = useMemo(() => [...(list?.data ?? []), ...own], [list, own]);
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return (list?.data ?? []).filter((c) => {
+    return all.filter((c) => {
       if (category && c.category !== category) return false;
       if (!q) return true;
       const hay = [c.title.ru, c.title.en, c.description.ru, c.description.en, ...c.tags.flatMap((g) => [g.ru, g.en]), x.kinds[c.kind]].join(" ").toLowerCase();
       return hay.includes(q);
     });
-  }, [list, category, query, x.kinds]);
+  }, [all, category, query, x.kinds]);
 
-  const present = new Set((list?.data ?? []).map((c) => c.category));
+  const present = new Set(all.map((c) => c.category));
   const text = (v: { ru: string; en: string }) => (lang === "ru" ? v.ru : v.en) || v.ru;
 
   return (
@@ -114,33 +127,50 @@ export function TemplateGallery({ orbit, providers, onClose, onOpen, onCreated }
         )}
 
         {list && shown.length === 0 && <p className="muted empty-line">{x.empty}</p>}
-        <ul className="tpl-grid">
-          {shown.map((c) => (
-            <li key={c.id}>
-              <button className="tpl-card" data-on={picked === c.id || undefined} onClick={() => setPicked(c.id)}>
-                <span className="tpl-card-top">
-                  <span className="tpl-kind" data-kind={c.kind}>
-                    {x.kinds[c.kind]}
-                  </span>
-                  <span className="muted tpl-cat">{x.categories[c.category] ?? c.category}</span>
-                </span>
-                <span className="tpl-card-title">{text(c.title)}</span>
-                <span className="tpl-card-text">{text(c.description)}</span>
-                <span className="tpl-needs">
-                  {c.needs.length === 0 ? (
-                    <span className="tpl-need">{x.needsNone}</span>
-                  ) : (
-                    c.needs.map((n) => (
-                      <span key={n} className="tpl-need">
-                        {x.needs[n] ?? n}
+        {(["orbit", "instance", "builtin"] as const).map((scope) => {
+          const cards = shown.filter((c) => (scope === "builtin" ? c.scope !== "orbit" && c.scope !== "instance" : c.scope === scope));
+          if (cards.length === 0) return null;
+          return (
+            <section key={scope} className="tpl-section" aria-label={x.sections[scope]}>
+              <h3 className="tpl-section-title">
+                {x.sections[scope]}
+                <span className="muted tpl-section-count">{cards.length}</span>
+              </h3>
+              {x.sectionHints[scope] && <p className="muted tpl-section-hint">{x.sectionHints[scope]}</p>}
+              <ul className="tpl-grid">
+                {cards.map((c) => (
+                  <li key={c.id}>
+                    <button className="tpl-card" data-on={picked === c.id || undefined} onClick={() => setPicked(c.id)}>
+                      <span className="tpl-card-top">
+                        <span className="tpl-kind" data-kind={c.kind}>
+                          {x.kinds[c.kind]}
+                        </span>
+                        <span className="muted tpl-cat">{x.categories[c.category] ?? c.category}</span>
                       </span>
-                    ))
-                  )}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+                      <span className="tpl-card-title">
+                        {c.icon && <span aria-hidden="true">{c.icon} </span>}
+                        {text(c.title)}
+                      </span>
+                      <span className="tpl-card-text">{text(c.description)}</span>
+                      {c.author && <span className="muted tpl-card-by">{x.by(c.author.name, c.version ?? 1)}</span>}
+                      <span className="tpl-needs">
+                        {c.needs.length === 0 ? (
+                          <span className="tpl-need">{x.needsNone}</span>
+                        ) : (
+                          c.needs.map((n) => (
+                            <span key={n} className="tpl-need">
+                              {x.needs[n] ?? n}
+                            </span>
+                          ))
+                        )}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          );
+        })}
 
       </m.div>
       <AnimatePresence>
@@ -154,6 +184,10 @@ export function TemplateGallery({ orbit, providers, onClose, onOpen, onCreated }
             onClose={() => setPicked(null)}
             onOpen={onOpen}
             onCreated={onCreated}
+            onDeleted={() => {
+              setPicked(null);
+              setReload((n) => n + 1);
+            }}
             errorFor={(e) => errorText(t, e)}
           />
         )}
@@ -170,9 +204,13 @@ function Drawer(props: {
   onClose: () => void;
   onOpen: Props["onOpen"];
   onCreated: () => void;
+  onDeleted: () => void;
   errorFor: (e: unknown) => string;
 }) {
-  const { id, orbit, providers, x, onClose, onOpen, onCreated, errorFor } = props;
+  const { id, orbit, providers, x, onClose, onOpen, onCreated, onDeleted, errorFor } = props;
+  const vx = useVarText();
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [varErrors, setVarErrors] = useState<Record<string, string>>({});
   const { lang } = useI18n();
   const [d, setD] = useState<TemplateDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -186,7 +224,7 @@ function Drawer(props: {
 
   useEffect(() => {
     let live = true;
-    templatesApi.get(id, lang).then(
+    templatesApi.getIn(orbit.id, id, lang).then(
       (v) => live && setD(v),
       (e) => live && setError(errorFor(e)),
     );
@@ -216,8 +254,27 @@ function Drawer(props: {
   const needsEmb = d?.needs.includes("embedding_model") ?? false;
   const ready = d !== null && canUse && (!needsChat || (cred !== "" && model !== ""));
 
+  const asks = d?.inputs ?? [];
+  const values = { ...initialValues(asks), ...typed };
+
+  async function remove() {
+    if (!d || !window.confirm(x.confirmDelete)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await templatesApi.remove(orbit.id, d.id);
+      onDeleted();
+    } catch (e) {
+      setError(errorFor(e));
+      setBusy(false);
+    }
+  }
+
   async function use() {
     if (!d) return;
+    const problems = checkVars(asks, values, vx);
+    setVarErrors(problems);
+    if (Object.keys(problems).length > 0) return;
     setBusy(true);
     setError(null);
     try {
@@ -227,13 +284,16 @@ function Drawer(props: {
         embedding_credential_id: embModel ? embCred || undefined : undefined,
         embedding_model: embCred && embModel ? embModel : undefined,
         name: name.trim() || undefined,
+        inputs: asks.length > 0 ? values : undefined,
         lang,
       });
       onCreated();
-      if (r.setup.length === 0) onOpen(r.kind, r.id);
+      if (r.setup.length === 0 && !(r.warnings ?? []).length) onOpen(r.kind, r.id);
       else setResult(r);
     } catch (e) {
-      setError(errorFor(e));
+      const bad = varError(e, vx);
+      if (bad) setVarErrors({ [bad.field]: bad.text });
+      else setError(errorFor(e));
     } finally {
       setBusy(false);
     }
@@ -261,8 +321,12 @@ function Drawer(props: {
       {!d && !error && <p className="muted">…</p>}
       {d && (
         <div className="tpl-drawer-body">
-          <h3>{text(d.title)}</h3>
+          <h3>
+            {d.icon && <span aria-hidden="true">{d.icon} </span>}
+            {text(d.title)}
+          </h3>
           <p>{text(d.description)}</p>
+          {d.author && <p className="muted">{x.by(d.author.name, d.version ?? 1)}</p>}
           {tags.length > 0 && (
             <p className="tpl-tags">
               {tags.map((g) => (
@@ -325,6 +389,16 @@ function Drawer(props: {
                   <li key={i}>{s.message}</li>
                 ))}
               </ul>
+              {(result.warnings ?? []).length > 0 && (
+                <>
+                  <p className="muted">{x.notMatched}</p>
+                  <ul className="tpl-list">
+                    {(result.warnings ?? []).map((w, i) => (
+                      <li key={i}>{w.matched_name ? x.matchedInstead(w.name, w.matched_name) : w.message ? `${w.name}: ${w.message}` : w.name}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
               <button className="btn btn-primary" onClick={() => onOpen(result.kind, result.id)}>
                 {x.openIt}
               </button>
@@ -339,6 +413,20 @@ function Drawer(props: {
                 if (ready && !busy) use();
               }}
             >
+              {asks.length > 0 && (
+                <fieldset className="tpl-model">
+                  <legend className="field-label">{x.inputsTitle}</legend>
+                  <VarForm
+                    specs={asks}
+                    values={values}
+                    errors={varErrors}
+                    onChange={(v) => {
+                      setTyped(v);
+                      setVarErrors({});
+                    }}
+                  />
+                </fieldset>
+              )}
               <label className="field">
                 <span className="field-label">{x.name}</span>
                 <input value={name} maxLength={80} onChange={(e) => setName(e.target.value)} placeholder={x.namePlaceholder} />
@@ -375,6 +463,11 @@ function Drawer(props: {
                 {busy ? x.using : x.use}
               </button>
             </form>
+          )}
+          {d.can_delete && (
+            <button className="btn btn-quiet tpl-delete" disabled={busy} onClick={remove}>
+              {busy ? x.deleting : x.deleteIt}
+            </button>
           )}
           {error && (
             <p className="form-error" role="alert">

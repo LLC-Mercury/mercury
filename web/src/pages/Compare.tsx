@@ -10,6 +10,8 @@ import { api, type Citation, type CompareBody, type Provider } from "../api";
 import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { Sources } from "../components/Sources";
+import { checkVars, initialValues, plainSpecs, VarForm, type VarSpec } from "../components/VarForm";
+import { useVarText } from "../components/varStrings";
 import { ModelPicker } from "./ModelPicker";
 
 type Turn = {
@@ -44,6 +46,8 @@ export function Compare(props: {
   providers: Provider[];
   current: { credentialId: string; model: string };
   variables: string[];
+  /** The variables with their declarations; wins over `variables`. */
+  specs?: VarSpec[];
   canEdit: boolean;
   beforeSend: () => Promise<void>;
   onUseModel: (credentialId: string, model: string) => void;
@@ -54,6 +58,7 @@ export function Compare(props: {
     providers,
     current,
     variables,
+    specs,
     canEdit,
     beforeSend,
     onUseModel,
@@ -68,7 +73,11 @@ export function Compare(props: {
     },
     { id: nextId++, credentialId: "", model: "", turns: [] },
   ]);
-  const [inputs, setInputs] = useState<Record<string, string>>({});
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [varErrors, setVarErrors] = useState<Record<string, string>>({});
+  const vx = useVarText();
+  const varSpecs = specs ?? plainSpecs(variables);
+  const inputs = { ...initialValues(varSpecs), ...typed };
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const ctrls = useRef(new Map<number, AbortController>());
@@ -98,6 +107,9 @@ export function Compare(props: {
     const query = text.trim();
     if (!query || busy || ready.length === 0) return;
     setError(null);
+    const problems = checkVars(varSpecs, inputs, vx);
+    setVarErrors(problems);
+    if (Object.keys(problems).length > 0) return;
     await beforeSend();
     setText("");
     setBusy(true);
@@ -338,19 +350,16 @@ export function Compare(props: {
           {error}
         </p>
       )}
-      {variables.length > 0 && (
-        <div className="chat-inputs">
-          {variables.map((v) => (
-            <label key={v} className="field">
-              <span className="field-label">{v}</span>
-              <input
-                value={inputs[v] ?? ""}
-                maxLength={2000}
-                onChange={(e) => setInputs({ ...inputs, [v]: e.target.value })}
-              />
-            </label>
-          ))}
-        </div>
+      {varSpecs.length > 0 && (
+        <VarForm
+          specs={varSpecs}
+          values={inputs}
+          errors={varErrors}
+          onChange={(v) => {
+            setTyped(v);
+            setVarErrors({});
+          }}
+        />
       )}
       <form className="chat-compose" onSubmit={send}>
         <textarea

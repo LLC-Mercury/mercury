@@ -96,6 +96,8 @@ type InputField struct {
 	Required  bool     `json:"required"`
 	Options   []string `json:"options,omitempty"`
 	MaxLength int      `json:"max_length,omitempty"`
+	// Default fills a field the caller leaves out (any type but checkbox).
+	Default string `json:"default,omitempty"`
 }
 
 type startNode struct {
@@ -163,6 +165,9 @@ func (s *startNode) cleanInputs(in map[string]any) (map[string]any, error) {
 	out := map[string]any{}
 	for _, f := range s.Inputs {
 		v, present := in[f.Name]
+		if f.Default != "" && f.Type != "checkbox" && (!present || v == nil || isEmpty(v)) {
+			v, present = f.Default, true
+		}
 		if !present || v == nil || (f.Type != "checkbox" && isEmpty(v)) {
 			if f.Required {
 				return nil, &InputError{f.Name, "required"}

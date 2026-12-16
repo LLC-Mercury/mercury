@@ -4831,3 +4831,45 @@ a.topbar-brand {
   justify-items: start;
   padding: 24px 0;
 }
+
+/* Variable declarations in the assistant editor, and the form before the first message. */
+.var-editor,
+.var-form {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.var-editor {
+  display: grid;
+  gap: 10px;
+}
+.var-editor legend {
+  padding: 0;
+}
+.var-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.var-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.var-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+}
+.var-card-wide {
+  grid-column: 1 / -1;
+}
+.var-form-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+}

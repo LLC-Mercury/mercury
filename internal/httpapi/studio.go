@@ -11,6 +11,7 @@ import (
 	"mercury/internal/billing"
 	"mercury/internal/llm"
 	"mercury/internal/studio"
+	"mercury/internal/varspec"
 )
 
 func (s *Server) registerStudio(api routeMux) {
@@ -38,8 +39,11 @@ func (s *Server) registerStudio(api routeMux) {
 // studioError adds the studio's own errors on top of the identity mapping.
 func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) {
 	var pf *studio.ProviderFailure
+	var vf *varspec.Error
 	switch {
 	case s.writePlanLimit(w, r, err):
+	case errors.As(err, &vf):
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]apiError{"error": {Code: vf.Code, Field: vf.Field, Message: vf.Field + " " + vf.Reason}})
 	case errors.As(err, &pf):
 		status := http.StatusBadGateway
 		switch pf.Code {

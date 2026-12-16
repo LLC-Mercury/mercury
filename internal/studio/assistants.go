@@ -10,6 +10,7 @@ import (
 
 	"mercury/internal/identity"
 	"mercury/internal/llm"
+	"mercury/internal/varspec"
 )
 
 // Config is everything that shapes an assistant's answers.
@@ -17,6 +18,10 @@ type Config struct {
 	// Prompt is the system instruction. {{name}} placeholders become fields
 	// the person fills in before the first message.
 	Prompt string `json:"prompt"`
+	// Variables declare the prompt's {{placeholders}}: a label, a type, whether
+	// the field is required, a default, the options of a choice. A placeholder
+	// with no declaration is optional text. Only names found in the prompt are kept.
+	Variables []varspec.Spec `json:"variables,omitempty"`
 	// Greeting is shown before the first message; it is not sent to the model.
 	Greeting     string     `json:"greeting"`
 	CredentialID string     `json:"credential_id"`
@@ -38,13 +43,15 @@ func (c Config) hasFallback() bool { return c.FallbackCredentialID != "" && c.Fa
 
 // Assistant is a configured chat assistant.
 type Assistant struct {
-	ID        string    `json:"id"`
-	OrbitID   string    `json:"orbit_id"`
-	Name      string    `json:"name"`
-	Config    Config    `json:"config"`
-	Variables []string  `json:"variables"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID        string   `json:"id"`
+	OrbitID   string   `json:"orbit_id"`
+	Name      string   `json:"name"`
+	Config    Config   `json:"config"`
+	Variables []string `json:"variables"`
+	// VariableSpecs is Variables with their declarations, in the same order.
+	VariableSpecs []varspec.Spec `json:"variable_specs"`
+	CreatedAt     time.Time      `json:"created_at"`
+	UpdatedAt     time.Time      `json:"updated_at"`
 
 	// Live is the published version people outside the console talk to.
 	Live *VersionInfo `json:"live,omitempty"`
@@ -141,6 +148,7 @@ func scanAssistant(r scanner) (*Assistant, error) {
 		return nil, err
 	}
 	a.Variables = Variables(a.Config.Prompt)
+	a.VariableSpecs = varspec.Merge(a.Variables, a.Config.Variables)
 	a.CreatedAt, a.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
 	return &a, nil
 }
@@ -187,7 +195,7 @@ func (s *Service) CreateAssistant(ctx context.Context, orbitID, actor, name stri
 		}
 	}
 	now := s.now()
-	a := &Assistant{ID: newID(), OrbitID: orbitID, Name: name, Config: cfg, Variables: []string{}, CreatedAt: now, UpdatedAt: now, Changed: true}
+	a := &Assistant{ID: newID(), OrbitID: orbitID, Name: name, Config: cfg, Variables: []string{}, VariableSpecs: []varspec.Spec{}, CreatedAt: now, UpdatedAt: now, Changed: true}
 	body, _ := json.Marshal(cfg)
 	_, err = s.db.W.ExecContext(ctx, `INSERT INTO assistants(id, orbit_id, name, config_json, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, a.ID, orbitID, a.Name, string(body), actor, now.UnixMilli(), now.UnixMilli())
@@ -226,6 +234,9 @@ func (s *Service) validateConfig(ctx context.Context, orbitID string, c *Config)
 	var err error
 	if c.Prompt, err = cleanText("prompt", c.Prompt, 0, 20000); err != nil {
 		return err
+	}
+	if c.Variables, err = varspec.Normalize(c.Variables, Variables(c.Prompt)); err != nil {
+		return variableFailure(err)
 	}
 	if c.Greeting, err = cleanText("greeting", c.Greeting, 0, 2000); err != nil {
 		return err
@@ -278,4 +289,13 @@ func (s *Service) DeleteAssistant(ctx context.Context, orbitID, actor, id string
 		return identity.ErrNotFound
 	}
 	return nil
+}
+
+// variableFailure turns a bad declaration into a validation error on the config.
+func variableFailure(err error) error {
+	var ve *varspec.Error
+	if errors.As(err, &ve) {
+		return validation("variables."+ve.Field, "invalid", ve.Reason)
+	}
+	return err
 }

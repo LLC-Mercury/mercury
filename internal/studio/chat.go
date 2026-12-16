@@ -11,6 +11,7 @@ import (
 
 	"mercury/internal/identity"
 	"mercury/internal/llm"
+	"mercury/internal/varspec"
 )
 
 // Conversation is one chat thread with an assistant.
@@ -94,7 +95,7 @@ type runtime struct {
 	orbitID     string
 	assistantID string
 	config      Config
-	variables   []string
+	specs       []varspec.Spec
 }
 
 // ListConversations returns the actor's own console conversations with an assistant.
@@ -292,7 +293,7 @@ func (s *Service) Chat(ctx context.Context, orbitID, actor, assistantID string, 
 	if err != nil {
 		return nil, err
 	}
-	rt := runtime{orbitID: orbitID, assistantID: a.ID, config: a.Config, variables: a.Variables}
+	rt := runtime{orbitID: orbitID, assistantID: a.ID, config: a.Config, specs: a.VariableSpecs}
 	return s.run(ctx, rt, owner{accountID: actor, source: "console"}, in, onStart, onDelta)
 }
 
@@ -312,13 +313,9 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 			return nil, err
 		}
 	} else {
-		inputs := map[string]string{}
-		for _, v := range rt.variables {
-			val, err := cleanText(v, in.Inputs[v], 0, 2000)
-			if err != nil {
-				return nil, err
-			}
-			inputs[v] = val
+		inputs, err := varspec.Resolve(rt.specs, in.Inputs)
+		if err != nil {
+			return nil, err
 		}
 		now := s.now()
 		conv = &Conversation{ID: newID(), Title: truncateRunes(strings.Join(strings.Fields(query), " "), 60), Inputs: inputs, CreatedAt: now, UpdatedAt: now}

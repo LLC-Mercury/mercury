@@ -233,6 +233,13 @@ var orbitRules = map[string]rule{
 	"GET /apps/{appID}/blueprint": byVerb(aAssistants, aFlows),
 	"POST /blueprints":            asEdit(aAssistants, aFlows).creating(aAssistants, aFlows, aLibraries),
 	"POST /templates/{id}/use":    asEdit(aAssistants, aFlows, aLibraries, aTools).creating(aAssistants, aFlows, aLibraries),
+	// Templates people publish: seeing and using them is for members; publishing
+	// and deleting change what the gallery offers (the base role and the
+	// server's operator list decide who).
+	"GET /templates":              anyView(aAssistants, aFlows),
+	"GET /templates/{id}":         anyView(aAssistants, aFlows),
+	"DELETE /templates/{id}":      asEdit(aAssistants, aFlows),
+	"POST /apps/{appID}/template": asEdit(aAssistants, aFlows),
 }
 
 // orbitExempt are registered patterns that mention {orbitID} but are not

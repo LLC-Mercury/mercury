@@ -10,6 +10,7 @@ import {
   type Conversation,
   type FlowRunResult,
 } from "../api";
+import type { VarSpec } from "../components/VarForm";
 
 export type Accent = "mercury" | "ocean" | "forest" | "amber" | "rose" | "violet" | "graphite";
 export const accents: Accent[] = ["mercury", "ocean", "forest", "amber", "rose", "violet", "graphite"];
@@ -65,6 +66,8 @@ export type PageInfo = {
   site: Site;
   greeting?: string;
   variables?: string[];
+  /** The variables with their declarations: required, type, default, options. */
+  variable_specs?: VarSpec[];
   inputs?: InputField[];
   /** Which speech models the page has; the models themselves stay private. */
   voice?: { tts: boolean; stt: boolean };
