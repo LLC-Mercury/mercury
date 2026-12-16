@@ -618,16 +618,24 @@ func TestConcurrentSearchesCountHits(t *testing.T) {
 	if total.Load() == 0 {
 		t.Fatal("no hits")
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	// Counts are kept in memory and written once a second; flush now.
+	e.s.flushHits()
 	var got int64
-	for time.Now().Before(deadline) {
-		if err := e.db.R.QueryRow(`SELECT COALESCE(SUM(hits), 0) FROM passages WHERE library_id = ?`, lib.ID).Scan(&got); err != nil {
-			t.Fatal(err)
-		}
-		if got == total.Load() {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
+	if err := e.db.R.QueryRow(`SELECT COALESCE(SUM(hits), 0) FROM passages WHERE library_id = ?`, lib.ID).Scan(&got); err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("passages count %d hits, searches returned %d", got, total.Load())
+	if got != total.Load() {
+		t.Fatalf("passages count %d hits, searches returned %d", got, total.Load())
+	}
+	// Close writes what is pending and the flush timer is gone.
+	if _, err := e.s.Search(ctx, e.orbit, "viewer", []string{lib.ID}, Query{Text: "доставка"}); err != nil {
+		t.Fatal(err)
+	}
+	e.s.Close()
+	if err := e.db.R.QueryRow(`SELECT COALESCE(SUM(hits), 0) FROM passages WHERE library_id = ?`, lib.ID).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got <= total.Load() {
+		t.Fatalf("Close did not write the pending hits: %d", got)
+	}
 }

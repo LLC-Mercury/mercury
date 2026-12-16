@@ -141,6 +141,7 @@ func run(args []string) error {
 			bus.Publish("orbit:"+orbitID, typ, data)
 		},
 	})
+	defer librarySvc.Close() // writes pending passage hit counts before the database closes
 	studioSvc.SetRetriever(libraryRetriever(librarySvc))
 	// Website and Notion sources: every request goes through the egress client.
 	librarySvc.EnableSources(library.SourceOptions{Keys: keys, NotionURL: cfg.NotionAPIURL,
