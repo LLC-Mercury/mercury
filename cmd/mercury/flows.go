@@ -156,7 +156,9 @@ func (r *flowRunner) Run(ctx context.Context, orbitID, flowID, caller string, in
 	case "succeeded":
 		return res.Outputs, nil
 	case "waiting":
-		// The flow got a human step after the tool was checked.
+		// The flow got a human step after the tool was checked. Nobody will
+		// see the answer, so the run does not wait for it.
+		_ = r.flows.StopAsApp(flowID, caller, res.RunID)
 		return nil, &connector.Failure{Code: "flow_waits_for_person", Detail: "the flow waits for a person; a tool must answer right away"}
 	case "stopped":
 		if ctx.Err() != nil {

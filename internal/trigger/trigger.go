@@ -762,10 +762,19 @@ func (s *Service) firstUse(sig string) bool {
 	return true
 }
 
+// forget drops a recorded signature, so a call whose run never started can
+// be retried as-is.
+func (s *Service) forget(sig string) {
+	key := strings.ToLower(strings.TrimSpace(sig))
+	s.seenMu.Lock()
+	delete(s.seen, key)
+	s.seenMu.Unlock()
+}
+
 // Fire answers a webhook call: it checks the token and the signature, maps
 // the body's keys onto the start form and starts a run. It returns once the
 // run is recorded, with its ID; the run goes on in the background.
-func (s *Service) Fire(ctx context.Context, token, signature, timestamp string, body []byte) (string, error) {
+func (s *Service) Fire(ctx context.Context, token, signature, timestamp string, body []byte) (_ string, fireErr error) {
 	if !strings.HasPrefix(token, TokenPrefix) || len(token) > 100 {
 		return "", ErrUnknownHook
 	}
@@ -795,9 +804,16 @@ func (s *Service) Fire(ctx context.Context, token, signature, timestamp string, 
 		if !s.fresh(timestamp) {
 			return "", ErrStale
 		}
+		// Reserved before the start, so concurrent duplicates are refused;
+		// released if no run started, so the caller can retry (503 busy).
 		if !s.firstUse(signature) {
 			return "", ErrReplay
 		}
+		defer func() {
+			if fireErr != nil {
+				s.forget(signature)
+			}
+		}()
 	}
 	payload := map[string]any{}
 	if trimmed := strings.TrimSpace(string(body)); trimmed != "" {

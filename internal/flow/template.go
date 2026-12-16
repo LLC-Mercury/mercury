@@ -28,6 +28,8 @@ const (
 	maxTemplateDepth  = 32
 )
 
+var errTemplateTooLarge = errors.New("the template produced more than 1 MB of text")
+
 // TemplateError points at the problem in a template.
 type TemplateError struct {
 	Line    int
@@ -659,7 +661,7 @@ func (r *trender) lookup(name string) any {
 
 func (r *trender) write(s string) error {
 	if r.out.Len()+len(s) > maxTemplateOutput {
-		return errors.New("the template produced more than 1 MB of text")
+		return errTemplateTooLarge
 	}
 	r.out.WriteString(s)
 	return nil
@@ -988,7 +990,14 @@ func init() {
 			if len(args) < 2 {
 				return nil, errors.New("replace needs two arguments")
 			}
-			return strings.ReplaceAll(toText(v), toText(args[0]), toText(args[1])), nil
+			s, from, to := toText(v), toText(args[0]), toText(args[1])
+			// Sized before it is built: replacing "" with a big text would
+			// allocate gigabytes before write could refuse it.
+			if n := strings.Count(s, from); n > 0 && len(to) > len(from) &&
+				len(s)+n*(len(to)-len(from)) > maxTemplateOutput {
+				return nil, errTemplateTooLarge
+			}
+			return strings.ReplaceAll(s, from, to), nil
 		},
 		"split": func(v any, args []any) (any, error) {
 			sep := argText(args, 0, "")

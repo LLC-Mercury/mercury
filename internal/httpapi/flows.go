@@ -373,7 +373,7 @@ func (s *Server) flowRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) stopFlowRun(w http.ResponseWriter, r *http.Request) {
-	if err := s.d.Flows.Stop(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("runID")); err != nil {
+	if err := s.d.Flows.Stop(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("flowID"), r.PathValue("runID")); err != nil {
 		s.flowError(w, r, err)
 		return
 	}

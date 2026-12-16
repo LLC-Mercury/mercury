@@ -640,7 +640,7 @@ func TestStop(t *testing.T) {
 	}()
 	run := <-started
 	time.Sleep(50 * time.Millisecond)
-	if err := s.Stop(ctx, "o1", "vw", run); err != nil {
+	if err := stopOf(s, "o1", "vw", run); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -660,4 +660,175 @@ func TestInterruptedOnStart(t *testing.T) {
 	if st != "interrupted" {
 		t.Fatalf("status %q", st)
 	}
+}
+
+// NaN and infinities are not numbers: JSON cannot carry them, so a run
+// holding one could not be saved.
+func TestNumberInputNotFinite(t *testing.T) {
+	s, _, _ := setup(t)
+	g := &Graph{
+		Nodes: []Node{
+			node("start", "start", startNode{Inputs: []InputField{{Name: "n", Type: "number"}}}),
+			node("end", "end", endNode{Outputs: []NamedValue{{Name: "n", Value: "{{start.n}}"}}}),
+		},
+		Edges: []Edge{edge("start", "", "end")},
+	}
+	id := create(t, s, "flow", g)
+	for _, v := range []string{"NaN", "nan", "Inf", "-Inf", "+Infinity", "infinity"} {
+		_, err := s.Run(context.Background(), "o1", "vw", id, RunInput{Inputs: map[string]any{"n": v}}, nil, nil)
+		var ve *identity.ValidationError
+		if !errors.As(err, &ve) || ve.Reason != "not_a_number" {
+			t.Fatalf("%q: %v", v, err)
+		}
+	}
+	if _, ok := toNumber(json.Number("NaN")); ok {
+		t.Fatal("json.Number NaN")
+	}
+	res, err := s.Run(context.Background(), "o1", "vw", id, RunInput{Inputs: map[string]any{"n": "1,5"}}, nil, nil)
+	if err != nil || res.Outputs["n"] != 1.5 {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// slowRun starts a run whose model step blocks until release is closed. It
+// returns the run's ID once the step is running.
+func slowRun(t *testing.T, s *Service, f *fakeServices, db *store.DB) (runID string, release chan struct{}, done chan *RunResult) {
+	t.Helper()
+	release, done = make(chan struct{}), make(chan *RunResult, 1)
+	entered := make(chan struct{}, 1)
+	f.generate = func(llm.Request) (string, error) { entered <- struct{}{}; <-release; return "ok", nil }
+	id := create(t, s, "flow", &Graph{
+		Nodes: []Node{
+			node("start", "start", startNode{}),
+			node("llm", "llm", llmNode{CredentialID: "c", Model: "m", Prompt: "hi", Output: "text"}),
+			node("end", "end", endNode{Outputs: []NamedValue{{Name: "t", Value: "{{llm.text}}"}}}),
+		},
+		Edges: []Edge{edge("start", "", "llm"), edge("llm", "", "end")},
+	})
+	go func() {
+		res, _ := s.Run(context.Background(), "o1", "vw", id, RunInput{}, nil, nil)
+		done <- res
+	}()
+	<-entered
+	if err := db.R.QueryRow(`SELECT id FROM flow_runs WHERE flow_id = ?`, id).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	return runID, release, done
+}
+
+// Several processes share the database: one that starts, or sweeps, does
+// not interrupt a run another one is running.
+func TestRunLeaseOtherProcess(t *testing.T) {
+	s1, f, db := setup(t)
+	runID, release, done := slowRun(t, s1, f, db)
+	s2 := New(db, roles{"vw": identity.RoleViewer}, f, Options{})
+	s2.TickWaits(context.Background())
+	if st := runStatus(t, db, runID); st != "running" {
+		t.Fatalf("a live run of another process is %s", st)
+	}
+	close(release)
+	if res := <-done; res.Status != "succeeded" || runStatus(t, db, runID) != "succeeded" {
+		t.Fatalf("result %+v, stored %s", res, runStatus(t, db, runID))
+	}
+}
+
+// A run whose lease ran out (its process is gone) is interrupted by the
+// wait loop of another process; if the run turns out to be alive after all,
+// its end does not overwrite that.
+func TestRunLeaseExpired(t *testing.T) {
+	clock := &fakeClock{t: time.Now()}
+	s1, f, db := setupWith(t, Options{Now: clock.Now})
+	runID, release, done := slowRun(t, s1, f, db)
+
+	clock2 := &fakeClock{t: clock.Now()}
+	s2 := New(db, roles{"vw": identity.RoleViewer}, f, Options{Now: clock2.Now})
+	var gone ends
+	s2.OnFinish(gone.add)
+	s2.TickWaits(context.Background())
+	if st := runStatus(t, db, runID); st != "running" {
+		t.Fatalf("status %s before the lease ran out", st)
+	}
+	clock2.Add(3 * time.Minute)
+	s2.TickWaits(context.Background())
+	if st := runStatus(t, db, runID); st != "interrupted" {
+		t.Fatalf("status %s after the lease ran out", st)
+	}
+	if last := gone.last(t); last.Status != "interrupted" || last.RunID != runID {
+		t.Fatalf("run end %+v", last)
+	}
+	close(release)
+	<-done
+	if st := runStatus(t, db, runID); st != "interrupted" {
+		t.Fatalf("the late end overwrote interrupted with %s", st)
+	}
+}
+
+// At start a process interrupts runs whose lease ran out, or that have none
+// (left by a version without leases), and leaves the others to their owners.
+func TestRunLeaseOnStart(t *testing.T) {
+	s, _, db := setup(t)
+	id := create(t, s, "flow", starter(CreateInput{Kind: "flow"}))
+	now := time.Now().UnixMilli()
+	for run, lease := range map[string]any{"old": now - 1000, "none": nil, "live": now + 60_000} {
+		if _, err := db.W.Exec(`INSERT INTO flow_runs(id, flow_id, orbit_id, source, status, query, inputs_json, created_at, lease_until)
+			VALUES (?, ?, 'o1', 'console', 'running', '', '{}', 0, ?)`, run, id, lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	New(db, roles{}, nil, Options{})
+	for run, want := range map[string]string{"old": "interrupted", "none": "interrupted", "live": "running"} {
+		if st := runStatus(t, db, run); st != want {
+			t.Errorf("%s: %s, want %s", run, st, want)
+		}
+	}
+}
+
+// stopOf stops a run through the flow it belongs to.
+func stopOf(s *Service, orbitID, actor, runID string) error {
+	var flowID string
+	s.db.R.QueryRow(`SELECT flow_id FROM flow_runs WHERE id = ?`, runID).Scan(&flowID)
+	return s.Stop(context.Background(), orbitID, actor, flowID, runID)
+}
+
+// A viewer stops only their own runs; an editor stops any run of the orbit;
+// the flow in the path must be the run's flow.
+func TestStopPermissions(t *testing.T) {
+	s, f, db := setup(t)
+	f.honorCtx = true
+	runID, release, done := slowRun(t, s, f, db) // started by "vw"
+	var flowID string
+	db.R.QueryRow(`SELECT flow_id FROM flow_runs WHERE id = ?`, runID).Scan(&flowID)
+	ctx := context.Background()
+
+	other := create(t, s, "flow", starter(CreateInput{Kind: "flow"}))
+	if err := s.Stop(ctx, "o1", "ed", other, runID); !errors.Is(err, identity.ErrNotFound) {
+		t.Fatalf("stop through another flow: %v", err)
+	}
+	if st := runStatus(t, db, runID); st != "running" {
+		t.Fatalf("status %s", st)
+	}
+	db.W.Exec(`INSERT INTO accounts(id, email, password_hash, name, created_at) VALUES ('vw2', 'vw2@x.test', 'h', 'n', 0)`)
+	s.roles.(roles)["vw2"] = identity.RoleViewer
+	if err := s.Stop(ctx, "o1", "vw2", flowID, runID); !errors.Is(err, identity.ErrForbidden) {
+		t.Fatalf("a viewer stopped another's run: %v", err)
+	}
+	if st := runStatus(t, db, runID); st != "running" {
+		t.Fatalf("status %s", st)
+	}
+	if err := s.Stop(ctx, "o1", "ed", flowID, runID); err != nil {
+		t.Fatalf("editor: %v", err)
+	}
+	close(release)
+	<-done
+}
+
+func TestStopOwnRunAsViewer(t *testing.T) {
+	s, f, db := setup(t)
+	f.honorCtx = true
+	runID, release, done := slowRun(t, s, f, db)
+	if err := stopOf(s, "o1", "vw", runID); err != nil {
+		t.Fatalf("viewer stopping own run: %v", err)
+	}
+	close(release)
+	<-done
 }

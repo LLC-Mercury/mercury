@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -229,5 +230,29 @@ func TestFlowToolRecursion(t *testing.T) {
 	}
 	if n := e.flows.Active.Load(); n != 0 {
 		t.Fatalf("runs still active: %d", n)
+	}
+}
+
+// A flow tool whose flow got a human step after the tool was checked fails,
+// and its run does not stay waiting for a person nobody asked.
+func TestFlowToolThatWaitsIsStopped(t *testing.T) {
+	e := newFlowEnv(t)
+	ctx := context.Background()
+	h := e.create(t, "Approval", "flow")
+	e.publish(t, h, chain(
+		node("start", "start", nameInput()),
+		node("ask", "human", map[string]any{"fields": []any{map[string]any{"name": "ok", "type": "checkbox"}}}),
+	))
+	_, err := (&flowRunner{flows: e.flows}).Run(ctx, "o1", h, "agent:c1", map[string]any{"name": "Ann"})
+	var f *connector.Failure
+	if !errors.As(err, &f) || f.Code != "flow_waits_for_person" {
+		t.Fatalf("run: %v", err)
+	}
+	var status string
+	var open int
+	e.db.R.QueryRow(`SELECT status FROM flow_runs WHERE flow_id = ?`, h).Scan(&status)
+	e.db.R.QueryRow(`SELECT COUNT(*) FROM flow_waits WHERE flow_id = ? AND status = 'waiting'`, h).Scan(&open)
+	if status != "stopped" || open != 0 {
+		t.Fatalf("run %s, open waits %d", status, open)
 	}
 }

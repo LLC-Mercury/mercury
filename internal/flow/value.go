@@ -168,8 +168,18 @@ func formatNumber(f float64) string {
 	return strconv.FormatFloat(f, 'g', -1, 64)
 }
 
-// toNumber reads a number from a number, a numeric string or a bool.
+// toNumber reads a number from a number, a numeric string or a bool. NaN and
+// infinities are not numbers here: JSON cannot carry them, so a run holding
+// one could not be saved.
 func toNumber(v any) (float64, bool) {
+	f, ok := anyNumber(v)
+	if !ok || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return f, true
+}
+
+func anyNumber(v any) (float64, bool) {
 	switch v := v.(type) {
 	case float64:
 		return v, true

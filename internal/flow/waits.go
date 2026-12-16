@@ -126,8 +126,9 @@ func hashWaitToken(tok string) []byte {
 func (s *Service) link(token string) string { return s.publicURL + "/w/" + token }
 
 // pause saves a run that waits for a person: its state, the new waits and
-// the status "waiting", in one transaction. Then it sends notifications.
-func (s *Service) pause(m *runMeta, rs *runState, sch *sched, root *scope, res *RunResult) ([]WaitInfo, error) {
+// the status "waiting", in one transaction. It returns the notifications to
+// send: the caller sends them unless the run was stopped meanwhile.
+func (s *Service) pause(m *runMeta, rs *runState, sch *sched, root *scope, res *RunResult) ([]WaitInfo, []Notification, error) {
 	snap := snapshot{Values: map[string]map[string]any{}, Edges: map[string]int{}, Ready: []string{}, Waits: sch.waits,
 		Outputs: rs.outputs, Usage: rs.usage, Cost: rs.cost, Unpriced: rs.unpriced, Steps: rs.steps.Load(), Seq: rs.seq.Load(),
 		ActiveMS: res.ElapsedMS}
@@ -145,7 +146,7 @@ func (s *Service) pause(m *runMeta, rs *runState, sch *sched, root *scope, res *
 	}
 	state, err := json.Marshal(snap)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var graph any
 	if m.versionID == "" {
@@ -197,22 +198,29 @@ func (s *Service) pause(m *runMeta, rs *runState, sch *sched, root *scope, res *
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	infos := make([]WaitInfo, len(list))
+	var notes []Notification
 	for i, x := range list {
 		infos[i] = x.info
 		if s.notifier != nil && (len(x.w.emails) > 0 || x.w.telegram != "") {
-			n := Notification{OrbitID: m.orbitID, FlowID: m.flowID, FlowName: m.flowName, RunID: m.runID, WaitID: x.w.id,
-				Title: x.w.title, Text: x.w.message, Link: x.info.Link, Email: x.w.emails, TelegramChat: x.w.telegram, ExpiresAt: x.info.ExpiresAt}
-			s.bg.Add(1)
-			go func() {
-				defer s.bg.Done()
-				s.notify(n)
-			}()
+			notes = append(notes, Notification{OrbitID: m.orbitID, FlowID: m.flowID, FlowName: m.flowName, RunID: m.runID, WaitID: x.w.id,
+				Title: x.w.title, Text: x.w.message, Link: x.info.Link, Email: x.w.emails, TelegramChat: x.w.telegram, ExpiresAt: x.info.ExpiresAt})
 		}
 	}
-	return infos, nil
+	return infos, notes, nil
+}
+
+// sendNotes sends notifications in the background.
+func (s *Service) sendNotes(notes []Notification) {
+	for _, n := range notes {
+		s.bg.Add(1)
+		go func() {
+			defer s.bg.Done()
+			s.notify(n)
+		}()
+	}
 }
 
 // notify sends one notification. A failure is logged and shown on the wait;
@@ -339,14 +347,21 @@ func (s *Service) resume(runID string) error {
 	}
 	defer func() { <-s.sem }()
 	ctx := context.Background()
+	// The run is stoppable from the moment it is running again, before its
+	// steps start: a Stop then cancels runCtx.
+	runCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	entry := &activeRun{cancel: func() { cancel(errStopRequested) }}
+	defer s.deregister(runID, entry)
 
 	m := &runMeta{runID: runID, hadWaits: true}
 	var feed []*answered
 	var stateJSON string
 	var graphJSON, versionID, endUser sql.NullString
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
-		r, err := tx.ExecContext(ctx, `UPDATE flow_runs SET status = 'running' WHERE id = ? AND status = 'waiting'
-			AND EXISTS (SELECT 1 FROM flow_waits WHERE run_id = ? AND status IN ('answered', 'expired') AND resumed_at IS NULL)`, runID, runID)
+		r, err := tx.ExecContext(ctx, `UPDATE flow_runs SET status = 'running', lease_until = ? WHERE id = ? AND status = 'waiting'
+			AND EXISTS (SELECT 1 FROM flow_waits WHERE run_id = ? AND status IN ('answered', 'expired') AND resumed_at IS NULL)`,
+			s.now().Add(runLease).UnixMilli(), runID, runID)
 		if err != nil {
 			return err
 		}
@@ -356,9 +371,16 @@ func (s *Service) resume(runID string) error {
 		if feed, err = claimAnswersTx(ctx, tx, runID, s.now()); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(ctx, `SELECT r.flow_id, r.orbit_id, r.version_id, r.source, r.end_user, f.name, f.kind, st.state_json, st.graph_json
+		if err := tx.QueryRowContext(ctx, `SELECT r.flow_id, r.orbit_id, r.version_id, r.source, r.end_user, f.name, f.kind, st.state_json, st.graph_json
 			FROM flow_runs r JOIN flows f ON f.id = r.flow_id JOIN flow_run_state st ON st.run_id = r.id WHERE r.id = ?`, runID).
-			Scan(&m.flowID, &m.orbitID, &versionID, &m.source, &endUser, &m.flowName, &m.kind, &stateJSON, &graphJSON)
+			Scan(&m.flowID, &m.orbitID, &versionID, &m.source, &endUser, &m.flowName, &m.kind, &stateJSON, &graphJSON); err != nil {
+			return err
+		}
+		// Registered before the commit: a Stop that finds the run running
+		// finds it active too.
+		entry.orbitID, entry.flowID, entry.endUser = m.orbitID, m.flowID, endUser.String
+		s.register(runID, entry)
+		return nil
 	})
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -369,7 +391,7 @@ func (s *Service) resume(runID string) error {
 	}
 	m.versionID, m.endUser = versionID.String, endUser.String
 
-	res := s.resumeParts(ctx, m, stateJSON, graphJSON.String, feed)
+	res := s.resumeParts(runCtx, m, stateJSON, graphJSON.String, feed)
 	s.ended(m, res)
 	return nil
 }
@@ -388,7 +410,8 @@ func (s *Service) resumeParts(ctx context.Context, m *runMeta, stateJSON, graphJ
 	}
 	raw := graphJSON
 	if m.versionID != "" {
-		if err := s.db.R.QueryRowContext(ctx, `SELECT graph_json FROM flow_versions WHERE id = ?`, m.versionID).Scan(&raw); err != nil {
+		// Not ctx: a run stopped while resuming ends stopped, not failed.
+		if err := s.db.R.QueryRowContext(context.WithoutCancel(ctx), `SELECT graph_json FROM flow_versions WHERE id = ?`, m.versionID).Scan(&raw); err != nil {
 			return fail("the version of the flow this run used is gone")
 		}
 	} else {
@@ -644,10 +667,12 @@ func (s *Service) Waits(ctx context.Context, orbitID, actor, flowID, status stri
 // waits for a person. match checks the run's orbit, flow and end user
 // against the caller.
 func (s *Service) stopRun(ctx context.Context, runID string, match func(orbitID, flowID, endUser string) bool) error {
+	// The cancel happens under the lock: a run that deregisters after
+	// pausing then either sees it or is found waiting by stopWaiting.
 	cancelActive := func() bool {
 		s.mu.Lock()
+		defer s.mu.Unlock()
 		a, ok := s.active[runID]
-		s.mu.Unlock()
 		if ok && match(a.orbitID, a.flowID, a.endUser) {
 			a.cancel()
 			return true
@@ -668,6 +693,16 @@ func (s *Service) stopRun(ctx context.Context, runID string, match func(orbitID,
 // cancelled and it gets the status "stopped". match checks the run's orbit,
 // flow and end user against the caller.
 func (s *Service) stopWaiting(ctx context.Context, runID string, match func(orbitID, flowID, endUser string) bool) error {
+	m, res, err := s.endWaiting(ctx, runID, match)
+	if err != nil {
+		return err
+	}
+	s.ended(m, res)
+	return nil
+}
+
+// endWaiting is stopWaiting without telling OnFinish.
+func (s *Service) endWaiting(ctx context.Context, runID string, match func(orbitID, flowID, endUser string) bool) (*runMeta, *RunResult, error) {
 	m := &runMeta{runID: runID}
 	var endUser sql.NullString
 	var outputs string
@@ -698,14 +733,13 @@ func (s *Service) stopWaiting(ctx context.Context, runID string, match func(orbi
 		return err
 	})
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	_ = json.Unmarshal([]byte(outputs), &res.Outputs)
 	if res.Outputs == nil {
 		res.Outputs = map[string]any{}
 	}
-	s.ended(m, res)
-	return nil
+	return m, res, nil
 }
 
 // ---- the wait loop ----
@@ -728,8 +762,10 @@ func (s *Service) RunWaits(ctx context.Context) {
 
 // TickWaits does one round of RunWaits. Several replicas may call it: a
 // compare-and-set on a wait's status lets exactly one of them expire it,
-// and one on the run's status lets exactly one resume it.
+// and one on the run's status lets exactly one resume it. It also marks runs
+// whose lease ran out as interrupted.
 func (s *Service) TickWaits(ctx context.Context) {
+	s.interruptLost(ctx)
 	now := s.now().UnixMilli()
 	rows, err := s.db.R.QueryContext(ctx, `SELECT id FROM flow_waits WHERE status = 'waiting' AND expires_at <= ? ORDER BY expires_at LIMIT 200`, now)
 	if err != nil {

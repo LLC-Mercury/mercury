@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -73,5 +74,29 @@ func TestScopeValues(t *testing.T) {
 	}
 	if _, ok := root.get("loop"); ok {
 		t.Fatal("an inner value leaked out")
+	}
+}
+
+// replace fails before it builds a result over the output cap: replacing ""
+// with a big text inserts it between every rune.
+func TestTemplateReplaceTooLarge(t *testing.T) {
+	tpl, err := ParseTemplate("{{ s | replace('', big) }}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars := map[string]any{"s": strings.Repeat("a", 100_000), "big": strings.Repeat("b", 100_000)}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err = tpl.Render(vars)
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.Contains(err.Error(), "1 MB") {
+		t.Fatalf("err %v", err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 64<<20 {
+		t.Fatalf("allocated %d MB before failing", grew>>20)
+	}
+	tpl, _ = ParseTemplate("{{ s | replace('a', 'bc') }}")
+	if got, err := tpl.Render(map[string]any{"s": "aXa"}); err != nil || got != "bcXbc" {
+		t.Fatalf("%q %v", got, err)
 	}
 }

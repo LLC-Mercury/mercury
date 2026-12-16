@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -450,10 +451,10 @@ func TestHumanStopWhileWaiting(t *testing.T) {
 	if err != nil || res.Status != "waiting" {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if err := s.Stop(ctx, "o2", "vw", res.RunID); !errors.Is(err, identity.ErrNotFound) {
+	if err := stopOf(s, "o2", "vw", res.RunID); !errors.Is(err, identity.ErrNotFound) {
 		t.Fatalf("stop from another orbit: %v", err)
 	}
-	if err := s.Stop(ctx, "o1", "vw", res.RunID); err != nil {
+	if err := stopOf(s, "o1", "vw", res.RunID); err != nil {
 		t.Fatal(err)
 	}
 	if got := runStatus(t, db, res.RunID); got != "stopped" {
@@ -469,7 +470,7 @@ func TestHumanStopWhileWaiting(t *testing.T) {
 	if err := s.AnswerByToken(ctx, tok, map[string]any{"comment": "x"}); !errors.Is(err, ErrWaitClosed) {
 		t.Fatalf("answer after stop: %v", err)
 	}
-	if err := s.Stop(ctx, "o1", "vw", res.RunID); !errors.Is(err, identity.ErrNotFound) {
+	if err := stopOf(s, "o1", "vw", res.RunID); !errors.Is(err, identity.ErrNotFound) {
 		t.Fatalf("second stop: %v", err)
 	}
 	tr, _ := s.RunTrace(ctx, "o1", "vw", id, res.RunID)
@@ -808,5 +809,128 @@ func TestHumanAnswerWhileRunning(t *testing.T) {
 	s.bg.Wait()
 	if last := done.last(t); last.Status != "succeeded" || last.Outputs["slow"] != "checked" || last.Outputs["money"] != true {
 		t.Fatalf("%+v", last)
+	}
+}
+
+// A title rendered with line breaks becomes one line: notifications refuse a
+// subject of several lines, and the console shows the same title.
+func TestHumanTitleOneLine(t *testing.T) {
+	notes := &fakeNotifier{}
+	s, _, _ := setupWith(t, Options{Notifier: notes, PublicURL: "https://m.test/"})
+	ctx := context.Background()
+	g := reviewGraph("")
+	for i := range g.Nodes {
+		if g.Nodes[i].ID == "review" {
+			g.Nodes[i] = humanStep("review", humanNode{Title: "Review\r\n {{start.topic}}\t!", Fields: reviewFields(),
+				Notify: HumanNotify{Email: "boss@x.test"}})
+		}
+	}
+	id := create(t, s, "flow", g)
+	res, err := s.Run(ctx, "o1", "vw", id, RunInput{Inputs: map[string]any{"topic": "big\ncats"}}, nil, nil)
+	if err != nil || res.Status != "waiting" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if res.Waits[0].Title != "Review big cats !" {
+		t.Fatalf("title %q", res.Waits[0].Title)
+	}
+	s.bg.Wait()
+	if sent := notes.sent(); len(sent) != 1 || sent[0].Title != "Review big cats !" {
+		t.Fatalf("sent %+v", sent)
+	}
+	list, err := s.Waits(ctx, "o1", "vw", id, "")
+	if err != nil || len(list) != 1 || list[0].Title != "Review big cats !" {
+		t.Fatalf("console %+v %v", list, err)
+	}
+}
+
+// A Stop that lands after the steps ended but before the pause is saved
+// wins: the run ends stopped, its waits closed, and nobody is notified.
+func TestHumanStopWhilePausing(t *testing.T) {
+	var (
+		s       *Service
+		runID   atomic.Value
+		armed   atomic.Bool
+		once    sync.Once
+		stopErr = errors.New("Stop was not called")
+	)
+	now := func() time.Time {
+		if armed.Load() {
+			once.Do(func() { stopErr = stopOf(s, "o1", "vw", runID.Load().(string)) })
+		}
+		return time.Now()
+	}
+	notes := &fakeNotifier{}
+	s, _, db := setupWith(t, Options{Now: now, Notifier: notes})
+	id := create(t, s, "flow", reviewGraph(""))
+	res, err := s.Run(context.Background(), "o1", "vw", id, RunInput{Inputs: map[string]any{"topic": "x"}},
+		func(r, _ string) error { runID.Store(r); return nil },
+		func(e Event) {
+			if e.Type == "node" && e.Node.Status == "waiting" {
+				armed.Store(true) // the steps are done; the next clock read is while the run is being saved
+			}
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.bg.Wait()
+	if stopErr != nil || res.Status != "stopped" || len(res.Waits) != 0 {
+		t.Fatalf("stop %v, result %+v", stopErr, res)
+	}
+	var open, states int
+	db.R.QueryRow(`SELECT COUNT(*) FROM flow_waits WHERE run_id = ? AND status = 'waiting'`, res.RunID).Scan(&open)
+	db.R.QueryRow(`SELECT COUNT(*) FROM flow_run_state WHERE run_id = ?`, res.RunID).Scan(&states)
+	if st := runStatus(t, db, res.RunID); st != "stopped" || open != 0 || states != 0 || len(notes.sent()) != 0 {
+		t.Fatalf("status %s, open waits %d, states %d, notified %d", st, open, states, len(notes.sent()))
+	}
+}
+
+// A Stop that lands while an answer resumes the run (it is running again but
+// its steps have not started) stops it.
+func TestHumanStopWhileResuming(t *testing.T) {
+	var (
+		s       *Service
+		db      *store.DB
+		runID   atomic.Value
+		armed   atomic.Bool
+		once    sync.Once
+		stopErr = errors.New("Stop was not called")
+	)
+	now := func() time.Time {
+		if armed.Load() {
+			var st string
+			db.R.QueryRow(`SELECT status FROM flow_runs WHERE id = ?`, runID.Load().(string)).Scan(&st)
+			if st == "running" { // the resume is saved; its steps have not run yet
+				once.Do(func() { stopErr = stopOf(s, "o1", "ed", runID.Load().(string)) })
+			}
+		}
+		return time.Now()
+	}
+	s, _, db = setupWith(t, Options{Now: now})
+	var done ends
+	s.OnFinish(done.add)
+	ctx := context.Background()
+	id := create(t, s, "flow", reviewGraph(""))
+	if _, err := s.Publish(ctx, "o1", "ed", id, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The published version: resuming reads it from the database.
+	res, err := s.RunAsApp(ctx, "o1", id, "web", "v:abc", RunInput{Inputs: map[string]any{"topic": "x"}}, nil, nil)
+	if err != nil || res.Status != "waiting" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	runID.Store(res.RunID)
+	armed.Store(true)
+	if err := s.AnswerByToken(ctx, tokenOf(t, res.Waits[0]), map[string]any{"approved": true, "comment": "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	s.bg.Wait()
+	if stopErr != nil {
+		t.Fatalf("stop: %v", stopErr)
+	}
+	if st := runStatus(t, db, res.RunID); st != "stopped" {
+		t.Fatalf("status %s", st)
+	}
+	if last := done.last(t); last.Status != "stopped" {
+		t.Fatalf("run end %+v", last)
 	}
 }

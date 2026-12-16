@@ -452,3 +452,42 @@ type fakeConn struct {
 }
 
 func (c fakeConn) RemoteAddr() net.Addr { return c.remote }
+
+// A long non-ASCII subject is folded into encoded-words on several lines:
+// RFC 5322 caps a line at 998 characters, and a whole rune stays in one word.
+func TestEmailLongSubjectFolded(t *testing.T) {
+	from, to := &mail.Address{Name: "Mercury", Address: "bot@example.com"}, &mail.Address{Address: "a@example.com"}
+	for _, subject := range []string{
+		strings.Repeat("Ж", maxSubjectRunes),
+		strings.Repeat("ok 😀 Привет, ", 20)[:maxSubjectRunes],
+		"plain ascii subject",
+	} {
+		subject = strings.ToValidUTF8(subject, "")
+		raw, err := buildEmail(from, to, Message{Subject: subject, Text: "x", Button: "Open"}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		head, _, _ := strings.Cut(string(raw), "\r\n\r\n")
+		for _, line := range strings.Split(head, "\r\n") {
+			if len(line) > 998 {
+				t.Fatalf("header line of %d characters", len(line))
+			}
+			if strings.HasPrefix(line, " ") && len(line) > 78 {
+				t.Fatalf("folded line of %d characters: %q", len(line), line)
+			}
+		}
+		msg, err := mail.ReadMessage(strings.NewReader(string(raw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range strings.Fields(msg.Header.Get("Subject")) {
+			if strings.HasPrefix(w, "=?") && len(w) > 75 {
+				t.Fatalf("encoded-word of %d characters", len(w))
+			}
+		}
+		got, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+		if err != nil || got != subject {
+			t.Fatalf("decoded %q (%v), want %q", got, err, subject)
+		}
+	}
+}
