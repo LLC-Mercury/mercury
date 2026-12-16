@@ -1,8 +1,10 @@
 import { AnimatePresence, m } from "motion/react";
-import { useState, type FormEvent } from "react";
-import { api, type Account, type Invite, type Member, type Orbit, type Role } from "../api";
+import { useEffect, useState, type FormEvent } from "react";
+import { api, type Account, type CustomRole, type Invite, type Member, type Orbit, type Role, type ScopedArea } from "../api";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
+import { Roles } from "./Roles";
+import { useRolesText } from "./rolesStrings";
 
 const rank: Record<Role, number> = { viewer: 1, editor: 2, admin: 3, owner: 4 };
 const assignable: Role[] = ["admin", "editor", "viewer"];
@@ -18,14 +20,31 @@ export function Members(props: {
   account: Account;
   members: Member[];
   invites: Invite[];
+  /** Assistants, flows and libraries, for the "only these" lists of a role. */
+  items: Record<ScopedArea, { id: string; name: string }[]>;
+  /** The member may manage custom roles (an admin or owner with edit access to members). */
+  canEditRoles: boolean;
   onChanged: () => void;
   onLeft: () => void;
 }) {
-  const { orbit, account, members, invites, onChanged, onLeft } = props;
+  const { orbit, account, members, invites, items, canEditRoles, onChanged, onLeft } = props;
   const { t, lang } = useI18n();
+  const rt = useRolesText();
   const [error, setError] = useState<string | null>(null);
+  const [custom, setCustom] = useState<CustomRole[]>([]);
   const my = orbit.role;
   const roles = grantable(my);
+  const loadCustom = () => {
+    if (!canEditRoles) return setCustom([]);
+    api
+      .roles(orbit.id)
+      .then(setCustom)
+      .catch(() => setCustom([]));
+  };
+  // The member list is reloaded after any role change, here or in another console.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(loadCustom, [members, canEditRoles, orbit.id]);
+  const assignable = custom.filter((r) => rank[r.base_role] < rank[my]);
   const dateFmt = new Intl.DateTimeFormat(lang, { day: "numeric", month: "long" });
 
   const run = async (fn: () => Promise<unknown>) => {
@@ -64,6 +83,7 @@ export function Members(props: {
                 <span className="member-name">
                   {mb.name}
                   <span className="muted"> {mb.email}</span>
+                  {mb.custom_role && <span className="role-chip">{mb.custom_role}</span>}
                 </span>
                 <span className="member-actions">
                   {canManage ? (
@@ -79,6 +99,20 @@ export function Members(props: {
                           </option>
                         ))}
                       </select>
+                      {assignable.length > 0 && (
+                        <select
+                          aria-label={`${rt.assignFor}: ${mb.name}`}
+                          value={mb.custom_role_id ?? ""}
+                          onChange={(e) => run(() => api.assignRole(orbit.id, mb.account_id, e.target.value))}
+                        >
+                          <option value="">{rt.plain}</option>
+                          {assignable.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                       <button className="btn-text" onClick={() => run(() => api.removeMember(orbit.id, mb.account_id))}>
                         {t.remove}
                       </button>
@@ -94,6 +128,8 @@ export function Members(props: {
       </ul>
 
       {roles.length > 0 && <InviteForm orbitId={orbit.id} roles={roles} onCreated={onChanged} />}
+
+      {canEditRoles && <Roles orbit={orbit} roles={custom} items={items} onChanged={onChanged} />}
 
       {invites.length > 0 && (
         <>

@@ -4765,3 +4765,12 @@ button.insight-tile:hover {
   display: grid;
   gap: 6px;
 }
+
+.role-chip {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 0.75rem;
+  color: var(--muted);
+}
