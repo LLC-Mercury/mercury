@@ -251,6 +251,18 @@
   color: #3b8fa8;
 }
 
+.source-file-badge[data-ext="gdrive"] {
+  border-color: #1a8f5c;
+  color: #1a8f5c;
+}
+
+/* The pasted key is not shown in the clear on screen. */
+.secret-area {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8125rem;
+  -webkit-text-security: disc;
+}
+
 .source-file-badge[data-ext="notion"] {
   border-color: var(--ink);
   color: var(--ink);

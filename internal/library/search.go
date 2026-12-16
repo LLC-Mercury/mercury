@@ -318,21 +318,14 @@ func (s *Service) queryVector(ctx context.Context, lib *Library, text string) ([
 	if err := s.models.CheckBudget(ctx, lib.orbitID); err != nil {
 		return nil, 0, err
 	}
-	emb, err := s.models.Embedder(ctx, lib.orbitID, lib.CredentialID)
-	if err != nil {
-		return nil, 0, err
-	}
 	ectx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	vecs, usage, err := emb.Embed(ectx, lib.EmbeddingModel, []string{text}, llm.ForQuery)
+	vecs, usage, _, err := s.embedTexts(ectx, lib, []string{text}, llm.ForQuery, lib.Dims)
 	if err != nil {
 		return nil, 0, err
 	}
 	if len(vecs) != 1 {
 		return nil, 0, fmt.Errorf("no embedding returned")
-	}
-	if err := s.models.ChargeEmbedding(context.WithoutCancel(ctx), lib.orbitID, lib.ID, lib.CredentialID, lib.EmbeddingModel, usage.InputTokens); err != nil {
-		s.opt.Log.Error("charge embeddings", "library", lib.ID, "err", err)
 	}
 	v := normalize(vecs[0])
 	s.rememberQuery(key, v)

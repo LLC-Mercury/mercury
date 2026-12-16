@@ -123,6 +123,7 @@ func run(args []string) error {
 	studioSvc.SetRetriever(libraryRetriever(librarySvc))
 	// Website and Notion sources: every request goes through the egress client.
 	librarySvc.EnableSources(library.SourceOptions{Keys: keys, NotionURL: cfg.NotionAPIURL,
+		GDriveURL: cfg.GDriveAPIURL, GoogleTokenURL: cfg.GoogleTokenURL,
 		Client: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots})})
 	flowTools := &flowRunner{} // flows are set up below; they call connectors too
 	connectorSvc := connector.New(db, keys, ids,

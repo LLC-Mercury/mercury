@@ -36,6 +36,7 @@ import {
 } from "./LibraryStructure";
 import { RerankBadge, RerankNote, RerankSettingsEditor, RerankToggle, reranks } from "./LibrarySearchSettings";
 import { DocMetadata, MetadataFilterEditor, useMetadataKeys } from "./MetadataFilter";
+import { EmbeddingFallbackPicker, fallbackOf, fallbackToSend } from "./EmbeddingFallback";
 import { LibrarySources, SourceBadge, SourceFileBadge, isSourced } from "./LibrarySources";
 
 const ACCEPT = ".pdf,.docx,.pptx,.xlsx,.html,.htm,.md,.markdown,.txt,.csv";
@@ -888,6 +889,7 @@ function Settings(props: {
     credential_id: library.credential_id,
     embedding_model: library.embedding_model,
   });
+  const [fallback, setFallback] = useState(fallbackOf(library));
   const [chunks, setChunks] = useState<ChunkSettings>(library.chunks);
   const [search, setSearch] = useState<SearchSettings>(library.search);
   const [state, setState] = useState<{ kind: "idle" | "saving" | "saved" } | { kind: "error"; text: string }>({
@@ -910,6 +912,7 @@ function Settings(props: {
           name,
           description,
           ...emb,
+          embedding_fallback: fallbackToSend(fallback, Boolean(emb.credential_id)),
           chunks,
           search: semantic ? search : { ...search, mode: "keyword" },
         }),
@@ -951,6 +954,13 @@ function Settings(props: {
           catalog={catalog}
           value={emb}
           onChange={setEmb}
+        />
+        <EmbeddingFallbackPicker
+          providers={embedders(providers, catalog)}
+          catalog={catalog}
+          primary={emb}
+          value={fallback}
+          onChange={setFallback}
         />
         {library.dims > 0 && !reindex && (
           <p className="field-hint">{t.lib.dims(library.dims)}</p>

@@ -8,7 +8,7 @@ import (
 	"mercury/internal/library"
 )
 
-// registerLibrarySources adds the website and Notion sources of a library.
+// registerLibrarySources adds the website, Notion and Google Drive sources of a library.
 // Previews, syncs and new sources reach other servers: a small budget per
 // orbit keeps a script from crawling through Mercury.
 func (s *Server) registerLibrarySources(api *http.ServeMux) {
@@ -36,7 +36,7 @@ func (s *Server) sourceBudget(limit *rateLimiter, h http.HandlerFunc) http.Handl
 		}
 		if !limit.allow("sources:" + r.PathValue("orbitID")) {
 			w.Header().Set("Retry-After", "60")
-			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many site and Notion requests, try again in a minute")
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many site, Notion and Drive requests, try again in a minute")
 			return
 		}
 		h(w, r)
@@ -52,9 +52,9 @@ func (s *Server) sourceError(w http.ResponseWriter, r *http.Request, err error) 
 			status = http.StatusConflict
 		case "sources_off":
 			status = http.StatusServiceUnavailable
-		case "notion_rate_limited":
+		case "notion_rate_limited", "gdrive_rate_limited":
 			status = http.StatusTooManyRequests
-		case "fetch_failed", "notion_unreachable", "notion_unavailable":
+		case "fetch_failed", "notion_unreachable", "notion_unavailable", "gdrive_unreachable", "gdrive_unavailable":
 			status = http.StatusBadGateway
 		}
 		writeError(w, status, se.Code, se.Message)

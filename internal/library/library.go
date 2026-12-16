@@ -165,20 +165,23 @@ func (s SearchSettings) normalized() SearchSettings {
 
 // Library is a knowledge base.
 type Library struct {
-	ID             string         `json:"id"`
-	Name           string         `json:"name"`
-	Description    string         `json:"description"`
-	CredentialID   string         `json:"credential_id"`
-	EmbeddingModel string         `json:"embedding_model"`
-	Dims           int            `json:"dims"`
-	Chunks         ChunkSettings  `json:"chunks"`
-	Search         SearchSettings `json:"search"`
-	Documents      int            `json:"documents"`
-	Passages       int            `json:"passages"`
-	Size           int64          `json:"size"`
-	Pending        int            `json:"pending"`
-	CreatedAt      time.Time      `json:"created_at"`
-	UpdatedAt      time.Time      `json:"updated_at"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Description    string `json:"description"`
+	CredentialID   string `json:"credential_id"`
+	EmbeddingModel string `json:"embedding_model"`
+	Dims           int    `json:"dims"`
+	// EmbeddingFallback is the provider and model that embed when the
+	// primary one is down; nil when none is set.
+	EmbeddingFallback *EmbeddingFallback `json:"embedding_fallback"`
+	Chunks            ChunkSettings      `json:"chunks"`
+	Search            SearchSettings     `json:"search"`
+	Documents         int                `json:"documents"`
+	Passages          int                `json:"passages"`
+	Size              int64              `json:"size"`
+	Pending           int                `json:"pending"`
+	CreatedAt         time.Time          `json:"created_at"`
+	UpdatedAt         time.Time          `json:"updated_at"`
 
 	orbitID      string
 	indexVersion int64
@@ -189,16 +192,19 @@ func (l *Library) Semantic() bool { return l.CredentialID != "" && l.EmbeddingMo
 
 // LibraryInput creates or changes a library.
 type LibraryInput struct {
-	Name           string          `json:"name"`
-	Description    string          `json:"description"`
-	CredentialID   string          `json:"credential_id"`
-	EmbeddingModel string          `json:"embedding_model"`
-	Chunks         *ChunkSettings  `json:"chunks"`
-	Search         *SearchSettings `json:"search"`
+	Name           string `json:"name"`
+	Description    string `json:"description"`
+	CredentialID   string `json:"credential_id"`
+	EmbeddingModel string `json:"embedding_model"`
+	// EmbeddingFallback: nil keeps the current fallback; an empty
+	// credential_id and model remove it.
+	EmbeddingFallback *EmbeddingFallback `json:"embedding_fallback"`
+	Chunks            *ChunkSettings     `json:"chunks"`
+	Search            *SearchSettings    `json:"search"`
 }
 
 const librarySelect = `SELECT l.id, l.orbit_id, l.name, l.description, COALESCE(l.credential_id, ''), l.embedding_model, l.dims,
-	l.chunk_json, l.search_json, l.index_version, l.created_at, l.updated_at,
+	l.chunk_json, l.search_json, l.index_version, l.created_at, l.updated_at, l.embedding_fallback_json,
 	(SELECT COUNT(*) FROM documents d WHERE d.library_id = l.id),
 	(SELECT COALESCE(SUM(d.passages), 0) FROM documents d WHERE d.library_id = l.id AND d.status = 'ready'),
 	(SELECT COALESCE(SUM(d.size), 0) FROM documents d WHERE d.library_id = l.id),
@@ -207,12 +213,18 @@ const librarySelect = `SELECT l.id, l.orbit_id, l.name, l.description, COALESCE(
 
 func scanLibrary(row interface{ Scan(...any) error }) (*Library, error) {
 	var l Library
-	var chunks, search string
+	var chunks, search, fallback string
 	var created, updated int64
 	err := row.Scan(&l.ID, &l.orbitID, &l.Name, &l.Description, &l.CredentialID, &l.EmbeddingModel, &l.Dims,
-		&chunks, &search, &l.indexVersion, &created, &updated, &l.Documents, &l.Passages, &l.Size, &l.Pending)
+		&chunks, &search, &l.indexVersion, &created, &updated, &fallback, &l.Documents, &l.Passages, &l.Size, &l.Pending)
 	if err != nil {
 		return nil, err
+	}
+	if fallback != "" {
+		var fb EmbeddingFallback
+		if json.Unmarshal([]byte(fallback), &fb) == nil && fb.CredentialID != "" && fb.Model != "" {
+			l.EmbeddingFallback = &fb
+		}
 	}
 	l.Chunks = DefaultChunks
 	_ = json.Unmarshal([]byte(chunks), &l.Chunks)
@@ -287,6 +299,9 @@ func (s *Service) checkInput(ctx context.Context, orbitID string, in *LibraryInp
 			return validation("credential_id", "not_found", "provider not found")
 		}
 	}
+	if err := s.checkFallback(ctx, orbitID, in); err != nil {
+		return err
+	}
 	if in.Chunks != nil && in.Chunks.Separator != "" && utf8.RuneCountInString(in.Chunks.Separator) > 20 {
 		return validation("separator", "too_long", "separator is longer than 20 characters")
 	}
@@ -320,9 +335,9 @@ func (s *Service) CreateLibrary(ctx context.Context, orbitID, actor string, in L
 	sj, _ := json.Marshal(search)
 	id := uuid.Must(uuid.NewV7()).String()
 	now := s.opt.Now().UnixMilli()
-	_, err := s.db.W.ExecContext(ctx, `INSERT INTO libraries(id, orbit_id, name, description, credential_id, embedding_model, chunk_json, search_json, created_by, created_at, updated_at)
-		VALUES (?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?)`,
-		id, orbitID, in.Name, in.Description, in.CredentialID, in.EmbeddingModel, string(cj), string(sj), actor, now, now)
+	_, err := s.db.W.ExecContext(ctx, `INSERT INTO libraries(id, orbit_id, name, description, credential_id, embedding_model, chunk_json, search_json, embedding_fallback_json, created_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?)`,
+		id, orbitID, in.Name, in.Description, in.CredentialID, in.EmbeddingModel, string(cj), string(sj), fallbackJSON(in.EmbeddingFallback), actor, now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -355,6 +370,15 @@ func (s *Service) UpdateLibrary(ctx context.Context, orbitID, id, actor string, 
 		}
 	}
 	modelChanged := in.CredentialID != old.CredentialID || in.EmbeddingModel != old.EmbeddingModel
+	// The compatibility of a fallback was declared against the old primary
+	// model: a new primary drops it unless the client sends a fallback again.
+	fallback := fallbackJSON(old.EmbeddingFallback)
+	switch {
+	case in.EmbeddingFallback != nil:
+		fallback = fallbackJSON(in.EmbeddingFallback)
+	case modelChanged:
+		fallback = ""
+	}
 	reindex := modelChanged || chunks != old.Chunks
 	cj, _ := json.Marshal(chunks)
 	sj, _ := json.Marshal(search)
@@ -366,8 +390,8 @@ func (s *Service) UpdateLibrary(ctx context.Context, orbitID, id, actor string, 
 			dims = "0"
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE libraries SET name = ?, description = ?, credential_id = NULLIF(?, ''), embedding_model = ?,
-			chunk_json = ?, search_json = ?, dims = `+dims+`, updated_at = ? WHERE id = ?`,
-			in.Name, in.Description, in.CredentialID, in.EmbeddingModel, string(cj), string(sj), now, id); err != nil {
+			chunk_json = ?, search_json = ?, embedding_fallback_json = ?, dims = `+dims+`, updated_at = ? WHERE id = ?`,
+			in.Name, in.Description, in.CredentialID, in.EmbeddingModel, string(cj), string(sj), fallback, now, id); err != nil {
 			return err
 		}
 		if !reindex {

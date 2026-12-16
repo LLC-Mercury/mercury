@@ -172,6 +172,8 @@ export type Library = {
   description: string;
   credential_id: string;
   embedding_model: string;
+  /** Provider and model that embed while the primary one is down; the server also needs `compatible`. */
+  embedding_fallback?: { credential_id: string; model: string; compatible: boolean } | null;
   dims: number;
   chunks: ChunkSettings;
   search: SearchSettings;
@@ -187,6 +189,7 @@ export type LibraryInput = {
   description?: string;
   credential_id: string;
   embedding_model: string;
+  embedding_fallback?: { credential_id: string; model: string; compatible: boolean };
   chunks?: ChunkSettings;
   search?: SearchSettings;
 };
