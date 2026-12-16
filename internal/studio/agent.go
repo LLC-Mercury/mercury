@@ -18,6 +18,11 @@ type Agent struct {
 	Tools []ToolRef `json:"tools"`
 	// MaxSteps bounds the rounds of tool calls in one answer.
 	MaxSteps int `json:"max_steps,omitempty"`
+	// Strategy is how the tool loop talks to the model: function_calling
+	// (the default) or react. See strategy.go.
+	Strategy string `json:"strategy,omitempty"`
+	// Skills are the orbit's skills (by id) the agent may load on demand.
+	Skills []string `json:"skills,omitempty"`
 }
 
 // ToolRef picks a connector's tools; no names means all of them.
@@ -78,12 +83,21 @@ type Step struct {
 }
 
 func (c Config) agentic() bool {
-	return len(c.Agent.Tools) > 0 || (c.Knowledge.AsTool && len(c.Knowledge.Libraries) > 0)
+	return len(c.Agent.Tools) > 0 || len(c.Agent.Skills) > 0 || (c.Knowledge.AsTool && len(c.Knowledge.Libraries) > 0)
 }
 
 func (s *Service) validateAgent(ctx context.Context, orbitID string, a *Agent) error {
 	if a.MaxSteps < 0 || a.MaxSteps > maxAgentSteps {
 		return validation("max_steps", "invalid", fmt.Sprintf("must be between 1 and %d", maxAgentSteps))
+	}
+	if _, ok := StrategyByID(a.Strategy); !ok {
+		return validation("strategy", "invalid", "unknown agent strategy")
+	}
+	if a.Strategy == StrategyFunctionCalling {
+		a.Strategy = ""
+	}
+	if len(a.Skills) > maxAgentSkills {
+		return validation("skills", "too_many", fmt.Sprintf("an agent can use up to %d skills", maxAgentSkills))
 	}
 	seen := map[string]bool{}
 	refs := a.Tools[:0:0]
@@ -131,6 +145,9 @@ func (s *Service) agentTools(ctx context.Context, rt runtime, kb *knowledgeTool)
 			return nil, err
 		}
 		tools = bound
+	}
+	if len(rt.skills) > 0 {
+		tools = append([]AgentTool{loadSkillTool(rt.skills)}, tools...)
 	}
 	if kb != nil {
 		tools = append([]AgentTool{kb.tool()}, tools...)
@@ -221,6 +238,7 @@ type agentRun struct {
 	rt       runtime
 	provider llm.Provider
 	native   bool
+	strategy Strategy
 	tools    []AgentTool
 	byName   map[string]*AgentTool
 	onDelta  func(string) error
@@ -236,8 +254,13 @@ type agentRun struct {
 // reported as thought steps, so the client moves it out of the answer.
 func (s *Service) agent(ctx context.Context, rt runtime, p llm.Provider, kind llm.Kind, req llm.Request, tools []AgentTool,
 	onDelta func(string) error, onStep func(Step) error) (*agentRun, error) {
-	a := &agentRun{s: s, rt: rt, provider: p, native: llm.SupportsTools(kind), tools: tools, onDelta: onDelta, onStep: onStep,
+	strat, ok := StrategyByID(rt.config.Agent.Strategy)
+	if !ok {
+		strat, _ = StrategyByID("")
+	}
+	a := &agentRun{s: s, rt: rt, provider: p, native: strat.Native(kind), strategy: strat, tools: tools, onDelta: onDelta, onStep: onStep,
 		byName: map[string]*AgentTool{}}
+	proto := strat.Text()
 	if a.onStep == nil {
 		a.onStep = func(Step) error { return nil }
 	}
@@ -264,7 +287,7 @@ func (s *Service) agent(ctx context.Context, rt runtime, p llm.Provider, kind ll
 		last := round >= limit
 		sys := system
 		if !a.native {
-			sys += reactPrompt(tools)
+			sys += proto.Prompt(tools)
 		}
 		if last {
 			sys += "\n\nYou have used all your tool steps. Answer now with what you already know; do not call tools."
@@ -274,23 +297,24 @@ func (s *Service) agent(ctx context.Context, rt runtime, p llm.Provider, kind ll
 			r.Tools = defs
 		}
 		var text strings.Builder
-		var filter *reactFilter
+		var filter StreamFilter
 		if !a.native {
-			filter = &reactFilter{out: a.emit}
+			filter = proto.Filter(a.emit)
 		}
 		reply, err := p.Chat(ctx, r, func(d string) error {
 			text.WriteString(d)
 			if filter != nil {
-				return filter.write(d)
+				return filter.Write(d)
 			}
 			return a.emit(d)
 		})
 		if filter != nil && err == nil {
-			err = filter.flush()
+			err = filter.Flush()
 		}
 		a.usage = addUsage(a.usage, roundUsage(reply, text.String(), sys, msgs, err == nil))
 		// A model that rejects tool definitions gets the text protocol instead.
 		if err != nil && a.native && round == 0 && text.Len() == 0 && llm.ToolsUnsupported(err) && ctx.Err() == nil {
+			// Only a native strategy falls back: it keeps its own text protocol.
 			a.native = false
 			round--
 			continue
@@ -298,7 +322,7 @@ func (s *Service) agent(ctx context.Context, rt runtime, p llm.Provider, kind ll
 		calls := reply.ToolCalls
 		visible := text.String()
 		if !a.native {
-			visible, calls = parseReact(visible)
+			visible, calls = proto.Parse(visible)
 		}
 		if err != nil {
 			a.answer = visible
@@ -323,9 +347,9 @@ func (s *Service) agent(ctx context.Context, rt runtime, p llm.Provider, kind ll
 		if a.native {
 			msgs = append(msgs, llm.Message{Role: "assistant", Content: text.String(), ToolCalls: calls})
 		} else {
-			msgs = append(msgs, llm.Message{Role: "assistant", Content: text.String()})
+			msgs = append(msgs, llm.Message{Role: "assistant", Content: proto.History(text.String())})
 		}
-		var results strings.Builder
+		var results []string
 		for i, call := range calls {
 			out, failed := "", false
 			if i >= callsPerRound {
@@ -339,15 +363,11 @@ func (s *Service) agent(ctx context.Context, rt runtime, p llm.Provider, kind ll
 			if a.native {
 				msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: call.ID, ToolName: call.Name, Content: out, IsError: failed})
 			} else {
-				status := "ok"
-				if failed {
-					status = "error"
-				}
-				fmt.Fprintf(&results, "<tool_result name=%q status=%q>\n%s\n</tool_result>\n", call.Name, status, out)
+				results = append(results, proto.Result(call, out, failed))
 			}
 		}
 		if !a.native {
-			msgs = append(msgs, llm.Message{Role: "user", Content: strings.TrimSpace(results.String())})
+			msgs = append(msgs, llm.Message{Role: "user", Content: strings.Join(results, "\n")})
 		}
 	}
 }
