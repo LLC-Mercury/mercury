@@ -85,6 +85,50 @@ const paths: Record<string, ReactNode> = {
       <circle cx="10" cy="10" r="1.8" />
     </>
   ),
+  back: <path d="M16 10H4.5M9 5.5 4.5 10 9 14.5" />,
+  key: (
+    <>
+      <circle cx="7" cy="12" r="3" />
+      <path d="M9.2 9.8 16 3M13.5 6.5l2 2M11.5 8.5l1.5 1.5" />
+    </>
+  ),
+  site: (
+    <>
+      <rect x="3" y="4" width="14" height="12" rx="2" />
+      <path d="M3 8h14M5.7 6h.01M8 6h.01" />
+    </>
+  ),
+  chat: <path d="M4 4.5h12M4 8.5h12M4 12.5h7M4 16.5h4" />,
+  pulse: <path d="M2.5 10h3l2-5 3.5 10 2-5h4.5" />,
+  history: (
+    <>
+      <circle cx="10" cy="10" r="6.5" />
+      <path d="M10 6.5V10l2.5 1.5" />
+    </>
+  ),
+  bolt: <path d="M11 2.5 4.5 11H10l-1 6.5L15.5 9H10z" />,
+  code: <path d="M7 6 3 10l4 4M13 6l4 4-4 4M11.2 4.5 8.8 15.5" />,
+  versions: <path d="M10 3 3 6.5 10 10l7-3.5zM3 10l7 3.5 7-3.5M3 13.5 10 17l7-3.5" />,
+  file: (
+    <>
+      <path d="M5.5 3h6L15 6.5V16a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" />
+      <path d="M11 3v4h4M7 11h6M7 14h4" />
+    </>
+  ),
+  search: (
+    <>
+      <circle cx="9" cy="9" r="5" />
+      <path d="m13 13 3.5 3.5" />
+    </>
+  ),
+  templates: (
+    <>
+      <rect x="3.5" y="3.5" width="5.5" height="5.5" rx="1.2" />
+      <rect x="11" y="3.5" width="5.5" height="5.5" rx="1.2" />
+      <rect x="3.5" y="11" width="5.5" height="5.5" rx="1.2" />
+      <path d="M13.8 11v5.5M11 13.8h5.5" />
+    </>
+  ),
   drop: <path d="M10 2.5C12.5 6 15.5 8.5 15.5 12a5.5 5.5 0 0 1-11 0C4.5 8.5 7.5 6 10 2.5z" />,
 };
 

@@ -23,7 +23,7 @@ export type ShellUser = {
 
 const narrowQuery = "(max-width: 899px)";
 
-function useNarrow() {
+export function useNarrow() {
   return useSyncExternalStore(
     (cb) => {
       if (typeof matchMedia !== "function") return () => {};
