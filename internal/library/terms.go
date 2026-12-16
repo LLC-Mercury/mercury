@@ -66,18 +66,31 @@ func libraryTerm(libraryID string) string {
 	return "lib" + strings.ReplaceAll(libraryID, "-", "")
 }
 
-// matchQuery builds an FTS5 query: any of the query's stems, inside the given libraries.
-func matchQuery(query string, libraryIDs []string) string {
+// queryStems returns the distinct stems of a query that can help a search.
+func queryStems(query string) []string {
 	seen := map[string]bool{}
-	var words []string
+	var out []string
 	for _, t := range terms(query) {
 		if !seen[t] && !stopWords[t] {
 			seen[t] = true
-			words = append(words, `"`+t+`"`)
+			out = append(out, t)
 		}
 	}
-	if len(words) == 0 {
+	return out
+}
+
+// matchQuery builds an FTS5 query: any of the query's stems, inside the given libraries.
+func matchQuery(query string, libraryIDs []string) string {
+	return matchStems(queryStems(query), libraryIDs)
+}
+
+func matchStems(stems []string, libraryIDs []string) string {
+	if len(stems) == 0 {
 		return ""
+	}
+	words := make([]string, len(stems))
+	for i, t := range stems {
+		words[i] = `"` + t + `"`
 	}
 	libs := make([]string, len(libraryIDs))
 	for i, id := range libraryIDs {
@@ -98,16 +111,16 @@ func (s *Service) ftsInsertSQL() string {
 // matchTSQuery is matchQuery for PostgreSQL: a tsquery of the library markers
 // and the query's stems, and a tsquery of the stems alone (for ranking).
 func matchTSQuery(query string, libraryIDs []string) (match, words string) {
-	seen := map[string]bool{}
-	var ws []string
-	for _, t := range terms(query) {
-		if !seen[t] && !stopWords[t] {
-			seen[t] = true
-			ws = append(ws, "'"+strings.ReplaceAll(t, "'", "''")+"'")
-		}
-	}
-	if len(ws) == 0 {
+	return matchTSStems(queryStems(query), libraryIDs)
+}
+
+func matchTSStems(stems []string, libraryIDs []string) (match, words string) {
+	if len(stems) == 0 {
 		return "", ""
+	}
+	ws := make([]string, len(stems))
+	for i, t := range stems {
+		ws[i] = "'" + strings.ReplaceAll(t, "'", "''") + "'"
 	}
 	libs := make([]string, len(libraryIDs))
 	for i, id := range libraryIDs {

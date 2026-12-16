@@ -177,7 +177,7 @@ func TestFilterRestrictsCandidates(t *testing.T) {
 		t.Fatalf("meaning candidates include kept documents (%d)", len(ids))
 	}
 	cands := map[int64]*Hit{}
-	e.s.wordCandidates(ctx, []string{lib.ID}, "доставка", candidatesPer, cands, nil)
+	e.s.wordCandidates(ctx, []string{lib.ID}, "доставка", candidatesPer, cands, nil, 0)
 	var wordIDs []int64
 	for id := range cands {
 		wordIDs = append(wordIDs, id)

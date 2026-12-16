@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -30,14 +31,38 @@ func (s *Service) dropIndex(libraryID string) {
 	s.mu.Unlock()
 }
 
-// index returns the library's in-memory index, rebuilding it when the
-// stored version moved (any process may have changed the passages).
+// memIndex returns the library's in-memory index, rebuilding it when the
+// stored version moved (any process may have changed the passages). One
+// rebuild runs at a time per library: searches that arrive meanwhile wait for
+// it and share the result, instead of each reading every passage again (with
+// 1M passages that was 32 parallel scans and 1.4 GB of memory after a restart).
 func (s *Service) memIndex(ctx context.Context, lib *Library) (*memIndex, error) {
 	s.mu.Lock()
 	ix := s.indexes[lib.ID]
 	s.mu.Unlock()
-	if ix != nil && ix.version == lib.indexVersion {
+	if ix != nil && ix.version >= lib.indexVersion {
 		return ix, nil
+	}
+	s.mu.Lock()
+	lock := s.indexLoads[lib.ID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		if s.indexLoads == nil {
+			s.indexLoads = map[string]*sync.Mutex{}
+		}
+		s.indexLoads[lib.ID] = lock
+	}
+	s.mu.Unlock()
+	lock.Lock()
+	defer lock.Unlock()
+	s.mu.Lock()
+	ix = s.indexes[lib.ID]
+	s.mu.Unlock()
+	if ix != nil && ix.version >= lib.indexVersion {
+		return ix, nil // another search built it while this one waited
+	}
+	if s.beforeIndexLoad != nil {
+		s.beforeIndexLoad()
 	}
 	rows, err := s.db.R.QueryContext(ctx, `SELECT p.id, p.bits FROM passages p JOIN documents d ON d.id = p.document_id
 		WHERE p.library_id = ? AND p.enabled = 1 AND d.enabled = 1 AND p.bits IS NOT NULL`, lib.ID)
@@ -321,7 +346,7 @@ func (s *Service) retrieveInternal(ctx context.Context, libs []*Library, q Query
 	}
 
 	if set.Mode != "vector" || len(queryVecs) == 0 {
-		if err := s.wordCandidates(ctx, libraryIDsOf(libs), q.Text, max(candidatesPer, set.TopK*4), cands, sc); err != nil {
+		if err := s.wordCandidates(ctx, libraryIDsOf(libs), q.Text, max(candidatesPer, set.TopK*4), cands, sc, totalPassages(libs)); err != nil {
 			return nil, err
 		}
 	}
@@ -420,16 +445,77 @@ func (s *Service) rememberQuery(key string, v []float32) {
 	s.queries.Store(key, v)
 }
 
+func totalPassages(libs []*Library) int {
+	n := 0
+	for _, l := range libs {
+		n += l.Passages
+	}
+	return n
+}
+
+// wordScanBudget is how many word-index entries a search may score. The word
+// index scores every passage that has any of the query's stems, so a query
+// with common words costs time in proportion to the library (a million
+// passages: half a second for three common words, whatever the limit). In a
+// library bigger than this, stems are kept from the rarest up while their
+// entries add up to the budget; the rarest stem is always kept. A stem that
+// is in a large share of passages says little about relevance anyway.
+var wordScanBudget = 50000
+
+// dropCommonStems applies wordScanBudget to a query's stems. total is the
+// number of passages in the searched libraries (0 when not known: no change).
+func (s *Service) dropCommonStems(ctx context.Context, stems []string, total int) []string {
+	if len(stems) < 2 || total <= wordScanBudget {
+		return stems
+	}
+	type counted struct {
+		i, n int
+	}
+	list := make([]counted, len(stems))
+	for i, st := range stems {
+		var n int
+		var err error
+		if s.db.PG() {
+			_, w := matchTSStems([]string{st}, nil)
+			err = s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM passages_fts WHERE terms @@ to_tsquery('simple', ?)`, w).Scan(&n)
+		} else {
+			err = s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM passages_fts WHERE passages_fts MATCH ?`, `"`+st+`"`).Scan(&n)
+		}
+		if err != nil {
+			return stems // the search still works, only slower
+		}
+		list[i] = counted{i, n}
+	}
+	sort.SliceStable(list, func(a, b int) bool { return list[a].n < list[b].n })
+	keep := make([]bool, len(stems))
+	sum := 0
+	for k, c := range list {
+		if k > 0 && sum+c.n > wordScanBudget {
+			break
+		}
+		keep[c.i] = true
+		sum += c.n
+	}
+	out := make([]string, 0, len(stems))
+	for i, st := range stems {
+		if keep[i] {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
 // wordCandidates adds passages matching the query's words, scored by BM25
 // relative to the best match.
-func (s *Service) wordCandidates(ctx context.Context, libraryIDs []string, text string, limit int, cands map[int64]*Hit, sc *scope) error {
+func (s *Service) wordCandidates(ctx context.Context, libraryIDs []string, text string, limit int, cands map[int64]*Hit, sc *scope, total int) error {
+	stems := s.dropCommonStems(ctx, queryStems(text), total)
 	within, args := sc.wordClause()
 	var rows *sql.Rows
 	var err error
 	if s.db.PG() {
 		// ts_rank (negated, so the best match is the lowest as with bm25) of the
 		// words alone: the library marker is in every row of the library.
-		match, words := matchTSQuery(text, libraryIDs)
+		match, words := matchTSStems(stems, libraryIDs)
 		if match == "" {
 			return nil
 		}
@@ -437,12 +523,20 @@ func (s *Service) wordCandidates(ctx context.Context, libraryIDs []string, text 
 			WHERE terms @@ to_tsquery('simple', ?)`+within+` ORDER BY r LIMIT ?`,
 			append(append([]any{words, match}, args...), limit)...)
 	} else {
-		match := matchQuery(text, libraryIDs)
+		match := matchStems(stems, libraryIDs)
 		if match == "" {
 			return nil
 		}
-		rows, err = s.db.R.QueryContext(ctx, `SELECT rowid, bm25(passages_fts) AS r FROM passages_fts WHERE passages_fts MATCH ?`+within+` ORDER BY r LIMIT ?`,
-			append(append([]any{match}, args...), limit)...)
+		if sc == nil {
+			rows, err = s.db.R.QueryContext(ctx, `SELECT rowid, bm25(passages_fts) AS r FROM passages_fts WHERE passages_fts MATCH ? ORDER BY r LIMIT ?`, match, limit)
+		} else {
+			// A filter joins the passages instead of testing "rowid IN (subquery)"
+			// per match: on a million passages the subquery form took 10 s and
+			// more per search, the join half a second.
+			rows, err = s.db.R.QueryContext(ctx, `SELECT passages_fts.rowid, bm25(passages_fts) AS r FROM passages_fts
+				JOIN passages p ON p.id = passages_fts.rowid
+				WHERE passages_fts MATCH ? AND p.document_id IN (SELECT value FROM json_each(?)) ORDER BY r LIMIT ?`, match, sc.docsJSON, limit)
+		}
 	}
 	if err != nil {
 		return err
