@@ -34,6 +34,7 @@ const (
 	KindMCPStdio  = "mcp-stdio"
 	KindWebSearch = "web_search"
 	KindFlow      = "flow"
+	// KindPlugin is declared in plugin.go.
 	// Builtin is the ID of the always-present set of built-in tools.
 	Builtin = "builtin"
 )
@@ -92,6 +93,11 @@ type Config struct {
 	Command  string   `json:"command,omitempty"`
 	Args     []string `json:"args,omitempty"`
 	EnvNames []string `json:"env_names,omitempty"`
+	// PluginSHA is the sha256 of the plugin's .wasm file, PluginSize its size;
+	// ConfigKeys names the plugin settings that have a value (the values are sealed).
+	PluginSHA  string   `json:"plugin_sha,omitempty"`
+	PluginSize int64    `json:"plugin_size,omitempty"`
+	ConfigKeys []string `json:"config_keys,omitempty"`
 }
 
 // Connector is a stored connector as people see it.
@@ -104,6 +110,8 @@ type Connector struct {
 	HasSecret   bool   `json:"has_secret"`
 	SecretHint  string `json:"secret_hint,omitempty"`
 	Tools       []Tool `json:"tools"`
+	// Plugin is the manifest of a plugin connector.
+	Plugin *PluginManifest `json:"plugin,omitempty"`
 	// OAuth is the sign-in state of an MCP server that signs in with OAuth.
 	OAuth     *OAuthStatus `json:"oauth,omitempty"`
 	Error     string       `json:"error,omitempty"`
@@ -170,6 +178,8 @@ type Options struct {
 	PublicURL string
 	// Stdio turns on local MCP servers (processes); see StdioOptions.
 	Stdio StdioOptions
+	// Plugins turns on WASM plugins; see PluginOptions.
+	Plugins PluginOptions
 }
 
 // Service stores connectors and runs their tools.
@@ -185,6 +195,10 @@ type Service struct {
 	stdio  *stdioPool
 	flows  FlowRunner
 
+	plug       *pluginRT
+	plugDir    string
+	plugClient *http.Client
+
 	publicURL string
 }
 
@@ -199,14 +213,24 @@ func New(db *store.DB, keys *secrets.Keyring, roles Roles, client *http.Client, 
 	if opt.Public == nil {
 		opt.Public = egress.NewClient(egress.Options{})
 	}
-	return &Service{db: db, keys: keys, roles: roles, client: client, public: opt.Public, log: opt.Log, now: opt.Now, mcp: newMCPPool(),
+	svc := &Service{db: db, keys: keys, roles: roles, client: client, public: opt.Public, log: opt.Log, now: opt.Now, mcp: newMCPPool(),
 		flows: opt.Flows, publicURL: opt.PublicURL, stdio: newStdioPool(opt.Stdio, opt.Log)}
+	if opt.Plugins.Dir != "" {
+		svc.plug, svc.plugDir, svc.plugClient = newPluginRT(opt.Plugins.Concurrency), opt.Plugins.Dir, opt.Plugins.Client
+		if svc.plugClient == nil {
+			svc.plugClient = opt.Public
+		}
+	}
+	return svc
 }
 
 // Close ends open MCP sessions and stops local MCP servers.
 func (s *Service) Close() {
 	s.mcp.closeAll()
 	s.stdio.closeAll()
+	if s.plug != nil {
+		s.plug.close(context.Background())
+	}
 }
 
 // dropClient forgets the open session or process of a connector.
@@ -304,6 +328,9 @@ func scan(r scanner) (*Connector, error) {
 		c.secret = string(enc) // still sealed; see open
 	}
 	c.OAuth = c.oauthStatus()
+	if c.Kind == KindPlugin && c.spec != "" {
+		c.Plugin, _ = ParsePluginManifest([]byte(c.spec))
+	}
 	c.CheckedAt = time.UnixMilli(checked)
 	c.CreatedAt = time.UnixMilli(created)
 	c.UpdatedAt = time.UnixMilli(updated)
@@ -469,6 +496,9 @@ func (s *Service) Update(ctx context.Context, orbitID, actor, id string, in Inpu
 		return nil, err
 	}
 	s.dropClient(c.ID)
+	if before.PluginSHA != "" && before.PluginSHA != c.Config.PluginSHA {
+		s.gcPlugin(ctx, before.PluginSHA)
+	}
 	c.OAuth = c.oauthStatus()
 	return c, nil
 }
@@ -530,6 +560,10 @@ func (s *Service) Delete(ctx context.Context, orbitID, actor, id string) error {
 	if err := s.require(ctx, orbitID, actor, identity.RoleAdmin); err != nil {
 		return err
 	}
+	var sha string
+	if old, err := s.load(ctx, orbitID, id); err == nil && old.Kind == KindPlugin {
+		sha = old.Config.PluginSHA
+	}
 	res, err := s.db.W.ExecContext(ctx, `DELETE FROM connectors WHERE id = ? AND orbit_id = ?`, id, orbitID)
 	if err != nil {
 		return err
@@ -537,6 +571,7 @@ func (s *Service) Delete(ctx context.Context, orbitID, actor, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return identity.ErrNotFound
 	}
+	s.gcPlugin(ctx, sha)
 	s.dropClient(id)
 	return nil
 }
@@ -574,7 +609,7 @@ func (s *Service) seal(ctx context.Context, c *Connector) ([]byte, error) {
 		return nil, err
 	}
 	c.HasSecret, c.SecretHint = true, hint(c.secret)
-	if c.Config.Auth == "oauth" || c.Kind == KindMCPStdio {
+	if c.Config.Auth == "oauth" || c.Kind == KindMCPStdio || c.Kind == KindPlugin {
 		c.SecretHint = "" // a JSON document: its last characters say nothing useful
 	}
 	return enc, nil
@@ -615,6 +650,12 @@ func (s *Service) apply(c *Connector, in Input, creating bool) error {
 		// A local server has no address and no sign-in; its secrets are the
 		// environment variables, handled below.
 		cfg.URL, cfg.SpecURL, cfg.Auth, cfg.AuthName, cfg.Username = "", "", "none", "", ""
+		c.secret = prevSecret
+	}
+	if c.Kind == KindPlugin {
+		// A plugin has no address and no sign-in; its settings are sealed
+		// with the connector (see applyPlugin).
+		cfg = Config{Auth: "none", PluginSHA: cfg.PluginSHA}
 		c.secret = prevSecret
 	}
 	cfg.URL = strings.TrimSpace(cfg.URL)
@@ -677,6 +718,10 @@ func (s *Service) apply(c *Connector, in Input, creating bool) error {
 		if err := s.applyStdio(c, &cfg, in, prevSecret); err != nil {
 			return err
 		}
+	case KindPlugin:
+		if err := s.applyPlugin(c, &cfg, in, prevSecret, creating); err != nil {
+			return err
+		}
 	case KindOpenAPI:
 		spec := strings.TrimSpace(in.Spec)
 		if spec != "" || creating {
@@ -703,7 +748,7 @@ func (s *Service) apply(c *Connector, in Input, creating bool) error {
 			return validation("flow_id", "required", "choose a flow")
 		}
 	default:
-		return validation("kind", "invalid", "kind is openapi, mcp, mcp-stdio, web_search or flow")
+		return validation("kind", "invalid", "kind is openapi, mcp, mcp-stdio, web_search, flow or plugin")
 	}
 	c.Config = cfg
 	if in.Off != nil {
@@ -740,6 +785,8 @@ func (s *Service) check(ctx context.Context, c *Connector) error {
 		tools, err = s.mcpTools(ctx, c)
 	case KindWebSearch:
 		tools, err = s.checkSearch(ctx, c)
+	case KindPlugin:
+		tools, err = s.checkPlugin(ctx, c)
 	case KindFlow:
 		tools, err = s.checkFlow(ctx, c)
 		if err == nil && len(off) > 0 {

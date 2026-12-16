@@ -132,7 +132,8 @@ func run(args []string) error {
 		egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
 		connector.Options{Log: log, Public: egress.NewClient(egress.Options{RootCAs: roots}), Flows: flowTools, PublicURL: cfg.PublicURL,
 			Stdio: connector.StdioOptions{Enabled: cfg.MCPStdio, Commands: cfg.MCPStdioCommands, Max: cfg.MCPStdioMax,
-				Dir: filepath.Join(cfg.DataDir, "mcp-stdio")}})
+				Dir: filepath.Join(cfg.DataDir, "mcp-stdio")},
+			Plugins: connector.PluginOptions{Dir: filepath.Join(cfg.DataDir, "plugins")}})
 	if cfg.MCPStdio {
 		log.Warn("local MCP servers are on: allowed commands run with this server's permissions", "commands", cfg.MCPStdioCommands)
 	}
