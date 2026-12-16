@@ -87,6 +87,8 @@ export type AssistantConfig = {
   fallback_model?: string;
   knowledge?: Knowledge;
   agent?: AgentConfig;
+  /** Declarations of the prompt's {{variables}}; one with no declaration is optional text. */
+  variables?: import("./components/VarForm").VarSpec[];
 };
 export type Knowledge = {
   libraries: string[];
@@ -325,6 +327,8 @@ export type Assistant = {
   name: string;
   config: AssistantConfig;
   variables: string[];
+  /** `variables` with their declarations, in the same order. */
+  variable_specs?: import("./components/VarForm").VarSpec[];
   created_at: string;
   updated_at: string;
   live?: { id: string; number: number; published_at: string };

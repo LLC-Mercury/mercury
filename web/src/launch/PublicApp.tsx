@@ -2,6 +2,8 @@ import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError, refresh, type FlowRunResult } from "../api";
 import { Droplet } from "../components/Droplet";
+import { checkVars, initialValues, plainSpecs, VarForm, varError, type VarSpec } from "../components/VarForm";
+import { useVarText } from "../components/varStrings";
 import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { Chat, type Extras } from "../pages/Chat";
@@ -95,7 +97,7 @@ export function PublicApp({ code, embed }: { code: string; embed: boolean }) {
       {page.kind === "flow" ? (
         <FlowForm client={client} fields={page.inputs ?? []} site={site} tts={tts} />
       ) : writer ? (
-        <Writer client={client} variables={page.variables ?? []} site={site} tts={tts} />
+        <Writer client={client} specs={page.variable_specs ?? plainSpecs(page.variables ?? [])} site={site} tts={tts} />
       ) : (
         <Chat
           backend={page.kind === "chat_flow" ? client.flowChat : client.chat}
@@ -103,6 +105,7 @@ export function PublicApp({ code, embed }: { code: string; embed: boolean }) {
           title=""
           greeting={page.greeting ?? ""}
           variables={page.kind === "assistant" ? (page.variables ?? []) : (page.inputs ?? []).map((f) => f.name)}
+          specs={page.kind === "assistant" ? page.variable_specs : undefined}
           ready
           extras={extras}
         />
@@ -186,11 +189,15 @@ function Tabs({ mode, onMode }: { mode: "one" | "batch"; onMode: (m: "one" | "ba
 type Written = { id: string; text: string; status: "streaming" | "done" | "stopped" | "error"; error?: string; rating?: number; annotated?: boolean };
 
 /** Writer: a form and one finished text per request. Every request starts afresh. */
-function Writer({ client, variables, site, tts }: { client: PageClient; variables: string[]; site: Site; tts: boolean }) {
+function Writer({ client, specs, site, tts }: { client: PageClient; specs: VarSpec[]; site: Site; tts: boolean }) {
   const lt = useLaunchText();
   const { t } = useI18n();
+  const vx = useVarText();
+  const variables = specs.map((s) => s.name);
   const [mode, setMode] = useState<"one" | "batch">("one");
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [varErrors, setVarErrors] = useState<Record<string, string>>({});
+  const values = { ...initialValues(specs), ...typed };
   const [request, setRequest] = useState("");
   const [out, setOut] = useState<Written | null>(null);
   const [ctrl, setCtrl] = useState<AbortController | null>(null);
@@ -216,6 +223,9 @@ function Writer({ client, variables, site, tts }: { client: PageClient; variable
   async function submit(e?: FormEvent) {
     e?.preventDefault();
     if (!request.trim() || ctrl) return;
+    const problems = checkVars(specs, values, vx);
+    setVarErrors(problems);
+    if (Object.keys(problems).length > 0) return;
     const c = new AbortController();
     setCtrl(c);
     setError(null);
@@ -226,7 +236,9 @@ function Writer({ client, variables, site, tts }: { client: PageClient; variable
       if (c.signal.aborted) setOut((o) => (o ? { ...o, status: "stopped" } : o));
       else {
         setOut(null);
-        setError(errorText(t, err));
+        const bad = varError(err, vx);
+        if (bad) setVarErrors({ [bad.field]: bad.text });
+        else setError(errorText(t, err));
       }
     } finally {
       setCtrl(null);
@@ -240,12 +252,17 @@ function Writer({ client, variables, site, tts }: { client: PageClient; variable
       {mode === "one" ? (
         <div className="public-split">
           <form className="public-fields" onSubmit={submit}>
-            {variables.map((v) => (
-              <label key={v} className="field">
-                <span className="field-label">{v}</span>
-                <input value={values[v] ?? ""} maxLength={2000} onChange={(e) => setValues({ ...values, [v]: e.target.value })} />
-              </label>
-            ))}
+            {specs.length > 0 && (
+              <VarForm
+                specs={specs}
+                values={values}
+                errors={varErrors}
+                onChange={(v) => {
+                  setTyped(v);
+                  setVarErrors({});
+                }}
+              />
+            )}
             <label className="field">
               <span className="field-label">{lt.request}</span>
               <textarea
@@ -302,9 +319,9 @@ function Writer({ client, variables, site, tts }: { client: PageClient; variable
       ) : (
         <Batch
           columns={columns}
-          required={["query"]}
+          required={["query", ...specs.filter((s) => s.required && !s.default).map((s) => s.name.toLowerCase())]}
           run={async (row, signal) => {
-            const inputs = Object.fromEntries(variables.map((v) => [v, row[v.toLowerCase()] ?? ""]));
+            const inputs = Object.fromEntries(variables.map((v) => [v, row[v.toLowerCase()] || (specs.find((s) => s.name === v)?.default ?? "")]));
             const w = await write(row.query ?? "", inputs, signal, () => undefined);
             return { status: w.status === "done" ? "succeeded" : w.status === "stopped" ? "stopped" : "failed", values: { answer: w.text, error: w.error ?? "" } };
           }}
