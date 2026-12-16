@@ -52,8 +52,22 @@ func (s *Server) registerSSO(api *http.ServeMux) {
 	if s.d.SSO == nil {
 		return
 	}
-	api.HandleFunc("GET "+ssoPath+"/start", s.limited(s.ssoStart))
-	api.HandleFunc("GET "+ssoPath+"/callback", s.limited(s.ssoCallback))
+	s.ssoLimit = newRateLimiter(120, time.Minute, 40)
+	api.HandleFunc("GET "+ssoPath+"/start", s.ssoLimited(s.ssoStart))
+	api.HandleFunc("GET "+ssoPath+"/callback", s.ssoLimited(s.ssoCallback))
+}
+
+// ssoLimited rate-limits by IP. There is no password to guess here, so the
+// bucket is wide; it only stops floods of discovery and token requests.
+func (s *Server) ssoLimited(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.ssoLimit.allow(s.clientIP(r)) {
+			w.Header().Set("Retry-After", "60")
+			ssoFail(w, r, "unavailable")
+			return
+		}
+		h(w, r)
+	}
 }
 
 // ssoMeta adds the sign-in options to the public /meta answer.

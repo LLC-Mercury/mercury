@@ -621,7 +621,16 @@ export const api = {
     call<LibraryDocument>("PATCH", libDoc(orbitId, id, docId), b),
   metadataKeys: (orbitId: string, id: string) =>
     call<{ data: MetadataKey[] }>("GET", `${lib(orbitId, id)}/metadata-keys`).then((r) => r.data),
-  meta: () => call<{ name: string; version: string; allow_signup: boolean; max_upload_mb?: number }>("GET", "/api/v1/meta"),
+  meta: () =>
+    call<{
+      name: string;
+      version: string;
+      allow_signup: boolean;
+      max_upload_mb?: number;
+      /** Single sign-on, when the server has it: the button label and where it leads. */
+      sso?: { name: string; url: string };
+      password_login?: boolean;
+    }>("GET", "/api/v1/meta"),
   register: (b: { email: string; password: string; name: string; locale: string }) => startSession("/api/v1/auth/register", b),
   login: (b: { email: string; password: string }) => startSession("/api/v1/auth/login", b),
   logout: async () => {

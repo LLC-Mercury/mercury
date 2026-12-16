@@ -66,6 +66,7 @@ type Server struct {
 	publicHost string
 
 	notifyLimit *rateLimiter // test sends and Telegram lookups per orbit
+	ssoLimit    *rateLimiter // single sign-on steps per IP; looser than passwords, since a company shares one address
 }
 
 // New builds the root handler.
