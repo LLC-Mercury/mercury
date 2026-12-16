@@ -110,6 +110,7 @@ func (s *Server) deleteLibrary(w http.ResponseWriter, r *http.Request) {
 		s.libraryError(w, r, err)
 		return
 	}
+	s.audit(r, orbitID, "library.delete", id, nil)
 	s.publishOrbit(orbitID, "library.deleted", map[string]string{"id": id})
 	w.WriteHeader(http.StatusNoContent)
 }

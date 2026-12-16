@@ -59,6 +59,9 @@ type Config struct {
 	// proxy); empty means https://api.notion.com.
 	NotionAPIURL string
 
+	// OIDC is single sign-on; see MERCURY_OIDC_* in the README.
+	OIDC OIDC
+
 	// MasterKey is the 32-byte root key: it wraps per-orbit data keys and
 	// derives the JWT signing key. Never logged.
 	MasterKey []byte
@@ -122,6 +125,9 @@ func Load(args []string) (*Config, error) {
 	}
 	c.SecureCookies = u.Scheme == "https"
 	if c.SMTP, err = loadSMTP(); err != nil {
+		return nil, err
+	}
+	if c.OIDC, err = loadOIDC(); err != nil {
 		return nil, err
 	}
 	c.TelegramAPIURL = strings.TrimSpace(os.Getenv("MERCURY_TELEGRAM_API_URL"))

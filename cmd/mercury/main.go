@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"mercury/internal/memlimit"
 	"mercury/internal/metrics"
 	"mercury/internal/notify"
+	"mercury/internal/oidc"
 	"mercury/internal/sandbox"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
@@ -93,6 +95,18 @@ func run(args []string) error {
 		log.Info("extra root certificates loaded for providers", "file", cfg.ExtraCAFile)
 	}
 	studioSvc := studio.New(db, keys, ids, egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}), nil)
+	var sso *httpapi.SSOSettings
+	if cfg.OIDC.Enabled() {
+		// The issuer is admin-configured; its calls still go through the egress policy.
+		sso = &httpapi.SSOSettings{
+			Provider: oidc.New(oidc.Config{
+				Issuer: cfg.OIDC.Issuer, ClientID: cfg.OIDC.ClientID, ClientSecret: cfg.OIDC.ClientSecret,
+				RedirectURL: strings.TrimRight(cfg.PublicURL, "/") + "/api/v1/auth/sso/callback",
+			}, egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}), nil),
+			Name: cfg.OIDC.Name, AllowedDomains: cfg.OIDC.AllowedDomains, PasswordOff: !cfg.OIDC.PasswordLogin,
+		}
+		log.Info("single sign-on enabled", "issuer", cfg.OIDC.Issuer, "name", cfg.OIDC.Name, "password_login", cfg.OIDC.PasswordLogin)
+	}
 	bus := events.NewBus(1024)
 	reg := metrics.New()
 	queue := jobs.NewQueue(db, log)
@@ -174,7 +188,7 @@ func run(args []string) error {
 			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, Triggers: triggerSvc, Launch: launchSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(),
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken,
-			Notify: notifySvc,
+			Notify: notifySvc, SSO: sso,
 		})
 		srv = &http.Server{
 			Handler:           handler,

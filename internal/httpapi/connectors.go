@@ -67,6 +67,9 @@ func (s *Server) createConnector(w http.ResponseWriter, r *http.Request) {
 		s.connectorError(w, r, err, nil)
 		return
 	}
+	if in.Secret != nil && *in.Secret != "" {
+		s.audit(r, orbitID, "connector.secret", c.ID, map[string]any{"change": "set"})
+	}
 	s.publishOrbit(orbitID, "connector.updated", map[string]string{"id": c.ID})
 	writeJSON(w, http.StatusCreated, c)
 }
@@ -98,6 +101,13 @@ func (s *Server) updateConnector(w http.ResponseWriter, r *http.Request) {
 		s.connectorError(w, r, err, nil)
 		return
 	}
+	if in.Secret != nil {
+		change := "set"
+		if *in.Secret == "" {
+			change = "remove"
+		}
+		s.audit(r, orbitID, "connector.secret", c.ID, map[string]any{"change": change})
+	}
 	s.publishOrbit(orbitID, "connector.updated", map[string]string{"id": c.ID})
 	writeJSON(w, http.StatusOK, c)
 }
@@ -121,6 +131,7 @@ func (s *Server) deleteConnector(w http.ResponseWriter, r *http.Request) {
 		s.connectorError(w, r, err, nil)
 		return
 	}
+	s.audit(r, orbitID, "connector.delete", id, nil)
 	s.publishOrbit(orbitID, "connector.deleted", map[string]string{"id": id})
 	w.WriteHeader(http.StatusNoContent)
 }
