@@ -624,6 +624,10 @@ func (s *Service) Publish(ctx context.Context, orbitID, actor, id, notes string)
 	if utf8.RuneCountInString(notes) > 500 {
 		return nil, validation("notes", "too_long", "at most 500 characters")
 	}
+	if f.Live != nil && !f.Changed {
+		// The draft equals the live version: nothing new to publish.
+		return f, nil
+	}
 	raw, _ := json.Marshal(f.Graph)
 	vid, now := newID(), s.now().UnixMilli()
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {

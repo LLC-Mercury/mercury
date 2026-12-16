@@ -911,3 +911,26 @@ func TestRefsFiltersAndIndexes(t *testing.T) {
 		t.Errorf("refs %v", r)
 	}
 }
+
+func TestPublishUnchangedKeepsVersion(t *testing.T) {
+	s, _, _ := setup(t)
+	ctx := context.Background()
+	g := &Graph{Nodes: []Node{node("start", "start", startNode{}), node("end", "end", endNode{})},
+		Edges: []Edge{edge("start", "", "end")}}
+	id := create(t, s, "flow", g)
+	first, err := s.Publish(ctx, "o1", "ed", id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Publish(ctx, "o1", "ed", id, "again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Changed || second.Live.ID != first.Live.ID || second.Live.Number != first.Live.Number {
+		t.Fatalf("live %+v then %+v", first.Live, second.Live)
+	}
+	vs, _ := s.Versions(ctx, "o1", "ed", id)
+	if len(vs) != 1 {
+		t.Fatalf("%d versions, want 1", len(vs))
+	}
+}
