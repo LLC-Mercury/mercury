@@ -114,6 +114,7 @@ type Service struct {
 	dummyOnce sync.Once
 	dummyHash string
 	rolesVer  versions
+	sess      sessionState
 }
 
 // NewService wires the identity service. now may be nil (time.Now).
@@ -128,6 +129,7 @@ func NewService(db *store.DB, keys *secrets.Keyring, hasher *PasswordHasher, now
 		tokens: NewTokenIssuer(keys.DeriveKey("jwt-signing-v1"), now),
 		now:    now,
 	}
+	s.sess.ttl = DefaultSessionCacheTTL
 	return s, nil
 }
 
@@ -300,6 +302,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string, meta ClientM
 	}
 	var sess *Session
 	reused := false
+	var ended []string
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		var id, accountID, family string
 		var expires int64
@@ -318,7 +321,8 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string, meta ClientM
 		}
 		if used.Valid {
 			reused = true
-			_, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL`, now, family)
+			var err error
+			ended, err = revokeFamilies(ctx, tx, now, `family_id = ?`, family)
 			if err == nil {
 				err = audit(ctx, tx, "", accountID, "session.refresh_reuse", family, now)
 			}
@@ -340,6 +344,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string, meta ClientM
 		sess, err = s.issueSession(ctx, tx, *acc, family, meta)
 		return err
 	})
+	s.markRevoked(ended...)
 	if err != nil {
 		return nil, err
 	}
@@ -354,9 +359,15 @@ func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 	if refreshToken == "" {
 		return nil
 	}
-	_, err := s.db.W.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = ?
-		WHERE revoked_at IS NULL AND family_id = (SELECT family_id FROM refresh_tokens WHERE token_hash = ?)`,
-		s.now().UnixMilli(), hashToken(refreshToken))
+	var ids []string
+	err := s.db.Tx(ctx, func(tx *sql.Tx) (err error) {
+		ids, err = revokeFamilies(ctx, tx, s.now().UnixMilli(),
+			`family_id = (SELECT family_id FROM refresh_tokens WHERE token_hash = ?)`, hashToken(refreshToken))
+		return err
+	})
+	if err == nil {
+		s.markRevoked(ids...)
+	}
 	return err
 }
 

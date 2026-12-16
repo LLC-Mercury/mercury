@@ -170,3 +170,61 @@ func TestPasswordHashFormat(t *testing.T) {
 		t.Fatal("must not verify a different password")
 	}
 }
+
+func TestCheckAccessFollowsSessionAndAccountState(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestService(t)
+	s.SetSessionCacheTTL(0)
+	sess := register(t, s, "ann@example.com")
+	if _, _, err := s.CheckAccess(ctx, sess.AccessToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CheckAccess(ctx, "garbage"); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("garbage: %v", err)
+	}
+	if err := s.Logout(ctx, sess.RefreshToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CheckAccess(ctx, sess.AccessToken); !errors.Is(err, ErrSessionRevoked) {
+		t.Fatalf("after logout: %v", err)
+	}
+	// A revocation made by "another process" (straight in the database) is
+	// found by the lookup.
+	s2 := register(t, s, "bob@example.com")
+	if _, err := s.db.W.Exec(`UPDATE refresh_tokens SET revoked_at = 1 WHERE account_id = ?`, s2.Account.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CheckAccess(ctx, s2.AccessToken); !errors.Is(err, ErrSessionRevoked) {
+		t.Fatalf("db-side revoke: %v", err)
+	}
+	// Refresh-token reuse revokes the family and its access token.
+	s3 := register(t, s, "cy@example.com")
+	next, err := s.Refresh(ctx, s3.RefreshToken, ClientMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CheckAccess(ctx, next.AccessToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Refresh(ctx, s3.RefreshToken, ClientMeta{}); !errors.Is(err, ErrRefreshReused) {
+		t.Fatalf("reuse: %v", err)
+	}
+	if _, _, err := s.CheckAccess(ctx, next.AccessToken); !errors.Is(err, ErrSessionRevoked) {
+		t.Fatalf("after reuse: %v", err)
+	}
+	// A disabled account, and a token without a session.
+	s4 := register(t, s, "di@example.com")
+	legacy, _, _ := s.tokens.Issue(s4.Account.ID, "")
+	if _, _, err := s.CheckAccess(ctx, legacy); err != nil {
+		t.Fatalf("legacy token: %v", err)
+	}
+	if _, err := s.db.W.Exec(`UPDATE accounts SET status = 'disabled' WHERE id = ?`, s4.Account.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CheckAccess(ctx, s4.AccessToken); !errors.Is(err, ErrAccountDisabled) {
+		t.Fatalf("disabled: %v", err)
+	}
+	if _, _, err := s.CheckAccess(ctx, legacy); !errors.Is(err, ErrAccountDisabled) {
+		t.Fatalf("disabled legacy: %v", err)
+	}
+}

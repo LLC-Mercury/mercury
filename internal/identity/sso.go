@@ -71,6 +71,8 @@ func (s *Service) LoginSSO(ctx context.Context, p SSOProfile, pol SSOPolicy, met
 	}
 
 	var sess *Session
+	var linkEnded []string
+	defer func() { s.markRevoked(linkEnded...) }()
 	for attempt := 0; attempt < 2; attempt++ {
 		var accID string
 		var status string
@@ -127,9 +129,11 @@ func (s *Service) LoginSSO(ctx context.Context, p SSOProfile, pol SSOPolicy, met
 					if _, err := tx.ExecContext(ctx, `UPDATE accounts SET password_hash = '' WHERE id = ?`, accID); err != nil {
 						return err
 					}
-					if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL`, ms, accID); err != nil {
+					ended, err := revokeFamilies(ctx, tx, ms, `account_id = ?`, accID)
+					if err != nil {
 						return err
 					}
+					linkEnded = ended
 					if err := audit(ctx, tx, "", accID, "account.password.disabled", "sso_link:"+p.Issuer, ms); err != nil {
 						return err
 					}
