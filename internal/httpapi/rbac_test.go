@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -315,11 +316,15 @@ func TestInsightsHonourItemAllowList(t *testing.T) {
 	at := time.Now().UnixMilli()
 	for i, id := range ids {
 		conv := "conv-" + id
-		for _, q := range []string{
-			`INSERT INTO conversations(id, assistant_id, end_user, source, created_at, updated_at) VALUES (?1, ?2, 'v:x', 'web', ?3, ?3)`,
-			`INSERT INTO messages(id, conversation_id, query, answer, status, created_at) VALUES ('m-' || ?1, ?1, 'secret' || ?4, 'ans', 'done', ?3)`,
+		// PostgreSQL wants exactly the parameters a statement uses.
+		for _, st := range []struct {
+			q    string
+			args []any
+		}{
+			{`INSERT INTO conversations(id, assistant_id, end_user, source, created_at, updated_at) VALUES (?1, ?2, 'v:x', 'web', ?3, ?3)`, []any{conv, id, at}},
+			{`INSERT INTO messages(id, conversation_id, query, answer, status, created_at) VALUES ('m-' || ?1, ?1, 'secret' || ?2, 'ans', 'done', ?3)`, []any{conv, fmt.Sprint(i), at}},
 		} {
-			if _, err := e.db.W.Exec(q, conv, id, at, i); err != nil {
+			if _, err := e.db.W.Exec(st.q, st.args...); err != nil {
 				t.Fatal(err)
 			}
 		}

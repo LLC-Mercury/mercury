@@ -241,7 +241,7 @@ func (s *Service) appStats(ctx context.Context, orbitID string, since int64) ([]
 				COALESCE(r.cost_micros, 0), CASE WHEN r.status IN ('failed', 'interrupted') THEN 1 ELSE 0 END
 			FROM flow_runs r JOIN flows f ON f.id = r.flow_id
 			WHERE r.orbit_id = ?1 AND r.created_at >= ?2 AND r.source != 'console'
-		) GROUP BY app ORDER BY SUM(n) DESC LIMIT 50`, orbitID, since)
+		) GROUP BY app, kind, name ORDER BY SUM(n) DESC LIMIT 50`, orbitID, since)
 	if err != nil {
 		return nil, err
 	}

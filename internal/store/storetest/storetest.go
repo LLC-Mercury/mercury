@@ -27,6 +27,9 @@ func Open(ctx context.Context, t testing.TB, name string) (*store.DB, error) {
 		}
 		return db, err
 	}
+	// Create the test's temp directory first, as the SQLite branch does, so it
+	// is removed last (LIFO) and after cleanups that stop processes using it.
+	_ = t.TempDir()
 	db, err := store.OpenWith(ctx, PG(), store.Options{Schema: pgschema.New(t), MaxConns: 8})
 	if err == nil {
 		t.Cleanup(func() { db.Close() })
