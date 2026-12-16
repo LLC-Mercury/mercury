@@ -353,6 +353,10 @@ func (s *Service) StartBatch(ctx context.Context, v Visitor, fileName string, co
 	b := &BatchProgress{Batch: Batch{ID: id, Status: BatchRunning, FileName: truncateRunes(fileName, 200), Total: len(rows), Columns: columns, CreatedAt: now}}
 	pending := make([]int, 0, len(rows))
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		// The transaction may run again after a serialization conflict: start
+		// every attempt from nothing, or the counts and rows would double.
+		b.Done, b.Failed, b.Rows = 0, 0, nil
+		pending = pending[:0]
 		if _, err := tx.ExecContext(ctx, `INSERT INTO completion_batches(id, orbit_id, assistant_id, end_user, source, file_name, status, total, done, failed, columns_json, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`, id, rt.orbitID, rt.assistantID, o.endUser, o.source, b.FileName, BatchRunning, len(rows), string(colsJSON), now.UnixMilli()); err != nil {
 			return err

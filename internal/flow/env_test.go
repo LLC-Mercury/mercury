@@ -366,9 +366,18 @@ func TestSecretRedactedInErrorsAndLogs(t *testing.T) {
 		t.Fatalf("the error should show the mark: %s", all)
 	}
 	var text string
-	if err := db.R.QueryRow(`SELECT COALESCE(group_concat(inputs_json || outputs_json || logs || error), '') FROM node_runs WHERE run_id = ?`, res.RunID).Scan(&text); err != nil {
+	rows, err := db.R.Query(`SELECT inputs_json || outputs_json || logs || error FROM node_runs WHERE run_id = ?`, res.RunID)
+	if err != nil {
 		t.Fatal(err)
 	}
+	for rows.Next() {
+		var part string
+		if err := rows.Scan(&part); err != nil {
+			t.Fatal(err)
+		}
+		text += part
+	}
+	rows.Close()
 	var runErr string
 	db.R.QueryRow(`SELECT error FROM flow_runs WHERE id = ?`, res.RunID).Scan(&runErr)
 	if strings.Contains(text+runErr, testSecret) || !strings.Contains(text, redactMark) {
