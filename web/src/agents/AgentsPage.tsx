@@ -3,7 +3,9 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { api, apiCall, type Orbit, type Provider } from "../api";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
-import { Link, navigate } from "../router";
+import { Link, navigate, setQuery, useSearch } from "../router";
+import { TagChips, TagFilter, useOrbitTags } from "../tags/TagUi";
+import { formatIds, knownIds, matchesTags, parseIds, tagsOf } from "../tags/tagModel";
 import { AgentStudio } from "./AgentStudio";
 import { agentPath, agentsApi, type AgentApp } from "./agentsApi";
 import { useAgentText } from "./agentStrings";
@@ -70,6 +72,11 @@ function AgentList(props: { orbit: Orbit; accountId?: string; providers: Provide
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canEdit = orbit.role !== "viewer";
+  // The tag filter lives in the address (?tags=a,b), so a link repeats the view.
+  const search = useSearch();
+  const { tags, loaded: tagsLoaded } = useOrbitTags(orbit.id);
+  const asked = parseIds(search.get("tags"));
+  const chosenTags = tagsLoaded ? knownIds(asked, tags) : asked;
 
   useEffect(() => {
     agentsApi.list(orbit.id).then(setAgents, (e) => {
@@ -95,6 +102,7 @@ function AgentList(props: { orbit: Orbit; accountId?: string; providers: Provide
       if (filter === "published" && !x.live) return false;
       if (filter === "drafts" && x.live && !x.changed) return false;
       if (filter === "mine" && (!me || x.created_by !== me)) return false;
+      if (!matchesTags(x.tag_ids, chosenTags)) return false;
       if (!needle) return true;
       const p = x.config.profile;
       return [x.name, p?.role, p?.description].some((s) => s?.toLowerCase().includes(needle));
@@ -107,7 +115,8 @@ function AgentList(props: { orbit: Orbit; accountId?: string; providers: Provide
           : r.updated_at.localeCompare(p.updated_at),
     );
     return list;
-  }, [agents, filter, sort, q, me, lang]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agents, filter, sort, q, me, lang, chosenTags.join(",")]);
 
   const when = new Intl.DateTimeFormat(lang, { day: "numeric", month: "short" });
   const filters: [Filter, string][] = [
@@ -129,6 +138,7 @@ function AgentList(props: { orbit: Orbit; accountId?: string; providers: Provide
             </button>
           ))}
         </div>
+        <TagFilter tags={tags} chosen={chosenTags} onChange={(ids) => setQuery({ tags: formatIds(ids) }, { replace: true })} />
         <input className="agent-search" type="search" value={q} placeholder={a.search} aria-label={a.search} onChange={(e) => setQ(e.target.value)} />
         <select value={sort} aria-label={a.sort} onChange={(e) => setSort(e.target.value as Sort)}>
           <option value="updated">{a.sortUpdated}</option>
@@ -170,6 +180,7 @@ function AgentList(props: { orbit: Orbit; accountId?: string; providers: Provide
                       {(x.config.agent?.skills?.length ?? 0) > 0 && ` · ${a.skillsCount(x.config.agent!.skills!.length)}`}
                       {(x.config.agent?.tools?.length ?? 0) > 0 && ` · ${a.toolsCount(x.config.agent!.tools.length)}`}
                     </span>
+                    <TagChips tags={tagsOf(x, tags)} />
                   </span>
                   <span className="agent-card-side">
                     <span className={`publish-status ${x.live && !x.changed ? "is-live" : ""}`}>

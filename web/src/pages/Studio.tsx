@@ -4,17 +4,29 @@ import { api, type Assistant, type Flow, type FlowKind, type Orbit, type Provide
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { ImportBlueprint } from "../launch/ImportBlueprint";
-import { Link, appPath, navigate, orbitPath } from "../router";
+import { Link, appPath, navigate, orbitPath, setQuery as setUrlQuery, useSearch } from "../router";
 import { createTextGenerator, textGenPath } from "../textgen/textGenApi";
 import { Icon } from "../shell/icons";
 import { Menu } from "../shell/Menu";
 import { useShellText } from "../shell/shellStrings";
 import { TemplateGallery } from "../templates/Templates";
+import { AuthorFilter, ManageTags, TagChips, TagEditor, TagFilter, useMe, useMembers, useOrbitTags } from "../tags/TagUi";
+import { filterApps, formatAuthor, formatIds, knownIds, parseAuthor, parseIds, tagsOf, type Author } from "../tags/tagModel";
+import { tagsApi } from "../tags/tagsApi";
+import { useTagText } from "../tags/tagStrings";
 import { FirstRun } from "./FirstRun";
 import "./console.css";
 
 type Kind = "assistant" | "textgen" | "flow" | "chat";
-type Row = { id: string; kind: Kind; name: string; sub: string; updated: string };
+type Row = {
+  id: string;
+  kind: Kind;
+  name: string;
+  sub: string;
+  updated: string;
+  tag_ids: string[];
+  created_by?: string;
+};
 
 /** Three linked beads: a flow; a speech tail on the last one for a chat flow. */
 export function FlowMark({ kind }: { kind: FlowKind }) {
@@ -56,12 +68,33 @@ export function Studio(props: {
   const { orbit, assistants, flows, showAssistants, showFlows, providers, loaded, onOpen, onAdded, onChanged, onGoProviders, onProvidersChanged } = props;
   const { t, lang } = useI18n();
   const st = useShellText();
+  const tx = useTagText();
   const [filter, setFilter] = useState<"all" | Kind>("all");
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
   const [gallery, setGallery] = useState(false);
   const [firstRun, setFirstRun] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
+  // Tags and the author filter live in the address (?tags=a,b&author=me), so a link repeats the view.
+  const search = useSearch();
+  const { tags, loaded: tagsLoaded, reload: reloadTags } = useOrbitTags(orbit.id);
+  const me = useMe();
+  const members = useMembers(orbit.id);
+  const asked = parseIds(search.get("tags"));
+  const chosenTags = tagsLoaded ? knownIds(asked, tags) : asked;
+  const rawTags = search.get("tags");
+  const author: Author = parseAuthor(search.get("author"));
+  const [editing, setEditing] = useState<Row | null>(null);
+  const [managing, setManaging] = useState(false);
+  const [tagOverride, setTagOverride] = useState<Record<string, string[]>>({});
+  const [rowError, setRowError] = useState<string | null>(null);
+  // Tags that were deleted drop out of the address once the list is known.
+  useEffect(() => {
+    if (tagsLoaded && rawTags !== null && formatIds(chosenTags) !== (formatIds(parseIds(rawTags)))) setUrlQuery({ tags: formatIds(chosenTags) }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tagsLoaded, tags, rawTags]);
+  // A fresh list from the server replaces what was set here.
+  useEffect(() => setTagOverride({}), [assistants, flows]);
   const canEdit = orbit.role !== "viewer";
   const canManage = orbit.role === "owner" || orbit.role === "admin";
   const when = new Intl.DateTimeFormat(lang, { day: "numeric", month: "short" });
@@ -73,18 +106,32 @@ export function Studio(props: {
       for (const a of assistants) {
         const k = (a.config as { kind?: string }).kind;
         if (k === "agent") continue;
-        list.push({ id: a.id, kind: k === "completion" ? "textgen" : "assistant", name: a.name, sub: a.config.model || t.notConfigured, updated: a.updated_at });
+        list.push({ id: a.id, kind: k === "completion" ? "textgen" : "assistant", name: a.name, sub: a.config.model || t.notConfigured, updated: a.updated_at, tag_ids: tagOverride[a.id] ?? a.tag_ids ?? [], created_by: a.created_by });
       }
     if (showFlows)
       for (const f of flows) {
         const live = f.live ? (f.changed ? `${t.flows.live(f.live.number)}, ${t.flows.changed}` : t.flows.live(f.live.number)) : t.flows.draft;
-        list.push({ id: f.id, kind: f.kind === "chat" ? "chat" : "flow", name: f.name, sub: `${t.flows.steps(f.nodes)}, ${live}`, updated: f.updated_at });
+        list.push({ id: f.id, kind: f.kind === "chat" ? "chat" : "flow", name: f.name, sub: `${t.flows.steps(f.nodes)}, ${live}`, updated: f.updated_at, tag_ids: tagOverride[f.id] ?? f.tag_ids ?? [], created_by: f.created_by || undefined });
       }
     return list.sort((a, b) => b.updated.localeCompare(a.updated));
-  }, [assistants, flows, showAssistants, showFlows, t]);
+  }, [assistants, flows, showAssistants, showFlows, t, tagOverride]);
 
   const q = query.trim().toLowerCase();
-  const shown = rows.filter((r) => (filter === "all" || r.kind === filter) && (!q || r.name.toLowerCase().includes(q)));
+  const shown = filterApps(
+    rows.filter((r) => (filter === "all" || r.kind === filter) && (!q || r.name.toLowerCase().includes(q))),
+    { tags: chosenTags, author, me },
+  );
+  const filtered = chosenTags.length > 0 || author !== "all";
+  const appKind = (r: Row) => (r.kind === "assistant" || r.kind === "textgen" ? ("assistant" as const) : ("flow" as const));
+  const duplicate = async (r: Row) => {
+    setRowError(null);
+    try {
+      await tagsApi.duplicate(orbit.id, r.id);
+      onChanged();
+    } catch (e) {
+      setRowError(errorText(t, e));
+    }
+  };
   const kindName: Record<Kind, string> = { assistant: st.kindAssistant, textgen: st.kindTextGen, flow: st.kindFlow, chat: st.kindChatFlow };
 
   const showFirstRun = canManage && showAssistants && (firstRun || (loaded && providers.length === 0 && assistants.length === 0 && flows.length === 0));
@@ -136,6 +183,13 @@ export function Studio(props: {
             </button>
           ))}
         </div>
+        <TagFilter tags={tags} chosen={chosenTags} onChange={(ids) => setUrlQuery({ tags: formatIds(ids) }, { replace: true })} onManage={canManage ? () => setManaging(true) : undefined} />
+        <AuthorFilter members={members} me={me} value={author} onChange={(a) => setUrlQuery({ author: formatAuthor(a) }, { replace: true })} />
+        {filtered && (
+          <button type="button" className="btn-text" onClick={() => setUrlQuery({ tags: null, author: null }, { replace: true })}>
+            {tx.resetFilters}
+          </button>
+        )}
         {showFlows && (
           <Link className="btn btn-quiet studio-snippets" to={orbitPath(orbit.id, "snippets")}>
             {st.studioSnippets}
@@ -157,13 +211,18 @@ export function Studio(props: {
         )}
       </div>
 
+      {rowError && (
+        <p className="form-error" role="alert">
+          {rowError}
+        </p>
+      )}
       {shown.length === 0 ? (
         <p className="muted empty-line">{rows.length === 0 ? st.studioEmpty : st.studioNoMatch}</p>
       ) : (
         <ul className="assistant-rows studio-rows">
           <AnimatePresence initial={false}>
             {shown.map((r) => (
-              <m.li key={r.id} layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+              <m.li key={r.id} className="studio-li" layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
                 <Link className="assistant-row" to={r.kind === "textgen" ? textGenPath(orbit.id, r.id) : appPath(orbit.id, r.id)}>
                   {r.kind === "assistant" || r.kind === "textgen" ? (
                     <span className="assistant-bead" aria-hidden="true" data-ready={r.sub !== t.notConfigured || undefined} />
@@ -173,10 +232,25 @@ export function Studio(props: {
                   <span className="assistant-row-text">
                     <span className="assistant-row-name">{r.name}</span>
                     <span className="muted">{r.sub}</span>
+                    <TagChips tags={tagsOf({ tag_ids: r.tag_ids }, tags)} />
                   </span>
                   <span className="app-type-tag">{kindName[r.kind]}</span>
                   <span className="muted assistant-row-date">{when.format(new Date(r.updated))}</span>
                 </Link>
+                {canEdit && (
+                  <Menu
+                    className="btn-text studio-row-menu"
+                    label={tx.rowMenu(r.name)}
+                    align="end"
+                    items={[
+                      { id: "tags", label: tx.editTags, icon: "edit", onClick: () => setEditing(r) },
+                      { id: "duplicate", label: tx.duplicate, icon: "plus", onClick: () => void duplicate(r) },
+                      ...(canManage ? [{ id: "manage", label: tx.manageTags, icon: "settings" as const, onClick: () => setManaging(true) }] : []),
+                    ]}
+                  >
+                    <Icon name="more" />
+                  </Menu>
+                )}
               </m.li>
             ))}
           </AnimatePresence>
@@ -195,6 +269,31 @@ export function Studio(props: {
             onCreated={(app) => {
               onAdded(app);
               onOpen(app.value.id);
+            }}
+          />
+        )}
+        {editing && (
+          <TagEditor
+            orbitId={orbit.id}
+            app={{ id: editing.id, name: editing.name, kind: appKind(editing), tagIds: editing.tag_ids }}
+            tags={tags}
+            onClose={() => setEditing(null)}
+            onTagsChanged={() => void reloadTags()}
+            onSaved={(ids) => {
+              setTagOverride((o) => ({ ...o, [editing.id]: ids }));
+              void reloadTags();
+              onChanged();
+            }}
+          />
+        )}
+        {managing && (
+          <ManageTags
+            orbitId={orbit.id}
+            tags={tags}
+            onClose={() => setManaging(false)}
+            onChanged={() => {
+              void reloadTags();
+              onChanged();
             }}
           />
         )}

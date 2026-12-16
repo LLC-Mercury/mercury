@@ -303,8 +303,18 @@ var orbitRules = map[string]rule{
 
 	// Blueprints and templates build apps (and what they use) out of a file.
 	"GET /apps/{appID}/blueprint": byVerb(aAssistants, aFlows),
-	"POST /blueprints":            asEdit(aAssistants, aFlows).creating(aAssistants, aFlows, aLibraries),
-	"POST /templates/{id}/use":    asEdit(aAssistants, aFlows, aLibraries, aTools).creating(aAssistants, aFlows, aLibraries),
+	// Tags: the list is read through either area; changing one needs edit
+	// access to either (the service lets editors make and set tags, admins
+	// rename and delete them). Setting an app's tags follows the app's area.
+	"GET /tags":                          anyView(aAssistants, aFlows),
+	"POST /tags":                         rule{areas: []string{aAssistants, aFlows}, anyOf: true},
+	"PATCH /tags/{tagID}":                rule{areas: []string{aAssistants, aFlows}, anyOf: true},
+	"DELETE /tags/{tagID}":               rule{areas: []string{aAssistants, aFlows}, anyOf: true},
+	"PUT /assistants/{assistantID}/tags": byVerb(aAssistants),
+	"PUT /flows/{flowID}/tags":           byVerb(aFlows),
+	"POST /apps/{appID}/duplicate":       asEdit(aAssistants, aFlows).creating(aAssistants, aFlows),
+	"POST /blueprints":                   asEdit(aAssistants, aFlows).creating(aAssistants, aFlows, aLibraries),
+	"POST /templates/{id}/use":           asEdit(aAssistants, aFlows, aLibraries, aTools).creating(aAssistants, aFlows, aLibraries),
 
 	// The marketplace: the catalog is for every member; installing makes
 	// connectors and apps, so it needs what both need. Publications are the

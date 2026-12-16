@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"mercury/internal/apptag"
 	"mercury/internal/billing"
 	"mercury/internal/blob"
 	"mercury/internal/blueprint"
@@ -76,6 +77,8 @@ type Deps struct {
 	LogArchive *logarchive.Service
 	// Onboarding keeps the "Get started" checklist state; built on DB when nil.
 	Onboarding *onboarding.Service
+	// Tags keeps the labels of apps; built on DB when nil.
+	Tags *apptag.Service
 	// Moderation keeps the content moderation settings of apps; nil turns the endpoints off.
 	Moderation *moderation.Service
 	// MaxUpload is the largest document upload in bytes.
@@ -134,6 +137,9 @@ func build(d Deps) (*Server, http.Handler) {
 		if d.Studio != nil {
 			d.Studio.SetAnnotator(d.Launch)
 		}
+	}
+	if d.Tags == nil && d.DB != nil {
+		d.Tags = apptag.New(d.DB, d.Identity)
 	}
 	if d.Catalog == nil && d.DB != nil {
 		d.Catalog = blueprint.NewCatalog(d.DB)
@@ -220,6 +226,9 @@ func build(d Deps) (*Server, http.Handler) {
 	}
 	s.registerBilling(api)
 	s.registerStudio(api)
+	if d.Tags != nil {
+		s.tagRoutes(api)
+	}
 	s.registerLibrary(api)
 	s.registerLibrarySources(api)
 	s.registerLibraryKnowledge(api)

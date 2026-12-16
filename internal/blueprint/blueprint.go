@@ -22,6 +22,9 @@ type Blueprint struct {
 	Kind        string `yaml:"kind" json:"kind"` // assistant | flow | chat_flow
 	Name        string `yaml:"name" json:"name"`
 	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	// Tags are the names of the app's tags; on import they are matched to the
+	// receiving orbit's tags by name, and made when missing.
+	Tags []string `yaml:"tags,omitempty" json:"tags,omitempty"`
 	// Needs are what the app uses from its orbit.
 	Needs Needs `yaml:"needs,omitempty" json:"needs,omitempty"`
 	// Config is an assistant's settings; Graph is a flow's steps.
@@ -126,6 +129,11 @@ func rewrite(v any, fn func(what, id string) string) any {
 // Export writes the blueprint of an app. raw is the assistant's config or
 // the flow's graph as JSON; site the page settings, or nil.
 func Export(kind, name, description string, raw json.RawMessage, site any, o Orbit) ([]byte, error) {
+	return ExportTagged(kind, name, description, nil, raw, site, o)
+}
+
+// ExportTagged is Export with the names of the app's tags.
+func ExportTagged(kind, name, description string, tags []string, raw json.RawMessage, site any, o Orbit) ([]byte, error) {
 	var body any
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, err
@@ -141,7 +149,7 @@ func Export(kind, name, description string, raw json.RawMessage, site any, o Orb
 			return nil, err
 		}
 	}
-	b := &Blueprint{Format: Format, Kind: kind, Name: name, Description: description, Site: site}
+	b := &Blueprint{Format: Format, Kind: kind, Name: name, Description: description, Tags: tags, Site: site}
 	index := map[string]map[string]Item{provider: byID(o.Providers), library: byID(o.Libraries), connector: byID(o.Connectors)}
 	refs := map[string]string{}
 	toRef := func(what, id string) string {
@@ -207,6 +215,8 @@ var ErrFormat = errors.New("not a Mercury blueprint")
 // Parsed is a blueprint ready to create an app from.
 type Parsed struct {
 	Kind, Name, Description string
+	// Tags are the tag names the file carried.
+	Tags []string
 	// Body is the assistant's config or the flow's graph with references
 	// pointing at this orbit's items.
 	Body     json.RawMessage
@@ -235,7 +245,7 @@ func Import(data []byte, o Orbit) (*Parsed, error) {
 	default:
 		return nil, ErrFormat
 	}
-	p := &Parsed{Kind: b.Kind, Name: strings.TrimSpace(b.Name), Description: b.Description}
+	p := &Parsed{Kind: b.Kind, Name: strings.TrimSpace(b.Name), Description: b.Description, Tags: b.Tags}
 	match := map[string]string{}
 	pick := func(what string, refs []Ref, have []Item) {
 		for _, r := range refs {

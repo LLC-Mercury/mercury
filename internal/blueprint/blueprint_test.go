@@ -57,3 +57,22 @@ func TestFlowRoundTripMatchesByName(t *testing.T) {
 		t.Fatalf("future format: %v", err)
 	}
 }
+
+func TestTagsRoundTrip(t *testing.T) {
+	file, err := ExportTagged("assistant", "A", "", []string{"Support", "Внутреннее"}, json.RawMessage(`{"prompt":"hi"}`), nil, Orbit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Import(file, Orbit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Tags) != 2 || p.Tags[0] != "Support" || p.Tags[1] != "Внутреннее" {
+		t.Fatalf("tags = %v", p.Tags)
+	}
+	// Without tags the key is left out, so older files and readers are unaffected.
+	file, _ = Export("assistant", "A", "", json.RawMessage(`{"prompt":"hi"}`), nil, Orbit{})
+	if strings.Contains(string(file), "tags") {
+		t.Fatalf("untagged export mentions tags:\n%s", file)
+	}
+}

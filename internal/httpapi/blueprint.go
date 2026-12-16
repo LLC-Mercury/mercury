@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"mercury/internal/apptag"
 	"mercury/internal/billing"
 	"mercury/internal/blueprint"
 	"mercury/internal/flow"
@@ -61,7 +62,9 @@ type exported struct {
 }
 
 // exportApp writes the blueprint of an assistant or a flow of the orbit.
-func (s *Server) exportApp(r *http.Request, orbitID, appID string) (*exported, error) {
+// withTags puts the app's tag names in the file (a download or a copy keeps
+// them; a published template does not, since tags belong to one orbit).
+func (s *Server) exportApp(r *http.Request, orbitID, appID string, withTags bool) (*exported, error) {
 	app, err := s.d.Launch.App(r.Context(), orbitID, accountID(r), appID)
 	if err != nil {
 		return nil, err
@@ -90,12 +93,18 @@ func (s *Server) exportApp(r *http.Request, orbitID, appID string) (*exported, e
 	if err != nil {
 		return nil, err
 	}
-	x.file, err = blueprint.Export(app.Kind, app.Name, x.description, x.raw, site, items)
+	var tags []string
+	if withTags && s.d.Tags != nil {
+		if tags, err = apptag.Names(r.Context(), s.d.DB.R, tagKind(app.Kind), appID); err != nil {
+			return nil, err
+		}
+	}
+	x.file, err = blueprint.ExportTagged(app.Kind, app.Name, x.description, tags, x.raw, site, items)
 	return x, err
 }
 
 func (s *Server) exportBlueprint(w http.ResponseWriter, r *http.Request) {
-	x, err := s.exportApp(r, r.PathValue("orbitID"), r.PathValue("appID"))
+	x, err := s.exportApp(r, r.PathValue("orbitID"), r.PathValue("appID"), true)
 	if err != nil {
 		s.launchError(w, r, err)
 		return
@@ -230,5 +239,6 @@ func (s *Server) createApp(ctx context.Context, orbitID, actor string, p *bluepr
 			p.Warnings = append(p.Warnings, blueprint.Warning{What: "site", Name: "settings", Message: msg})
 		}
 	}
+	s.applyTags(ctx, orbitID, actor, id, p)
 	return id, nil
 }
