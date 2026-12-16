@@ -5,14 +5,18 @@
 //   /o/{orbit}                         an orbit, on its first tab
 //   /o/{orbit}/{tab}                   a tab: assistants, flows, libraries, ...
 //   /o/{orbit}/assistants/{id}         an assistant's studio (setup pane)
-//   /o/{orbit}/assistants/{id}/access  ... its access or site pane
+//   /o/{orbit}/assistants/{id}/{view}  ... one of its sections (access, site, logs, monitoring)
 //   /o/{orbit}/flows/{id}              a flow in the editor
 //   /o/{orbit}/flows/{id}/runs         ... with the run history open
 //   /o/{orbit}/flows/{id}/runs/{run}   ... and one run opened
-//   /o/{orbit}/libraries/{id}          a knowledge library
+//   /o/{orbit}/flows/{id}/{view}       ... or one of its other sections (triggers, api, share, ...)
+//   /o/{orbit}/libraries/{id}          a knowledge library (its documents)
+//   /o/{orbit}/libraries/{id}/{view}   ... or its search test or settings
+//   /o/{orbit}/templates               the template gallery
 //   /account, /operator                the person's own page, the operator's page
 
 export const TABS = [
+  "templates",
   "assistants",
   "flows",
   "libraries",
@@ -31,7 +35,13 @@ export type Tab = (typeof TABS)[number];
 /** Tabs whose rows open a page of their own. */
 export type ItemTab = "assistants" | "flows" | "libraries";
 const itemTabs: readonly string[] = ["assistants", "flows", "libraries"];
-const assistantViews: readonly string[] = ["access", "site"];
+
+/** The sections of an app, after its id in the URL. The first section of each has no segment. */
+export const itemViews = {
+  assistants: ["access", "site", "logs", "monitoring"],
+  flows: ["runs", "triggers", "api", "share", "versions", "logs", "monitoring"],
+  libraries: ["search", "settings"],
+} as const satisfies Record<ItemTab, readonly string[]>;
 
 export type OrbitRoute = {
   kind: "orbit";
@@ -39,7 +49,7 @@ export type OrbitRoute = {
   /** Absent for /o/{orbit}: the first tab the person may see. */
   tab?: Tab;
   item?: string;
-  /** assistants: "access" | "site"; flows: "runs". */
+  /** A section of the item, see itemViews. Absent for its first section. */
   view?: string;
   /** A flow run, with view "runs". */
   run?: string;
@@ -80,11 +90,9 @@ export function parseRoute(pathname: string): Route {
   if (!itemTabs.includes(tab) || !id.test(item)) return missing;
   r.item = item;
   if (view === undefined) return r;
-  if (tab === "assistants" && assistantViews.includes(view) && run === undefined) return { ...r, view };
-  if (tab === "flows" && view === "runs") {
-    if (run === undefined) return { ...r, view };
-    if (id.test(run)) return { ...r, view, run };
-  }
+  if (!(itemViews[tab as ItemTab] as readonly string[]).includes(view)) return missing;
+  if (run === undefined) return { ...r, view };
+  if (tab === "flows" && view === "runs" && id.test(run)) return { ...r, view, run };
   return missing;
 }
 

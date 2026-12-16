@@ -17,7 +17,18 @@ test("parses every console path and serializes it back", () => {
     "/o/x/assistants/a1",
     "/o/x/assistants/a1/access",
     "/o/x/assistants/a1/site",
+    "/o/x/assistants/a1/logs",
+    "/o/x/assistants/a1/monitoring",
+    "/o/x/flows/f1/triggers",
+    "/o/x/flows/f1/api",
+    "/o/x/flows/f1/share",
+    "/o/x/flows/f1/versions",
+    "/o/x/flows/f1/logs",
+    "/o/x/flows/f1/monitoring",
     "/o/x/libraries/l-1",
+    "/o/x/libraries/l-1/search",
+    "/o/x/libraries/l-1/settings",
+    "/o/x/templates",
   ];
   for (const p of paths) {
     const r = parseRoute(p);
@@ -40,6 +51,13 @@ test("rejects what is not a console page", () => {
     "/o/x/tools/t1",
     "/o/x/assistants/a1/runs",
     "/o/x/flows/f1/access",
+    "/o/x/flows/f1/triggers/t1",
+    "/o/x/assistants/a1/logs/r1",
+    "/o/x/assistants/a1/runs",
+    "/o/x/assistants/a1/triggers",
+    "/o/x/libraries/l1/access",
+    "/o/x/libraries/l1/search/extra",
+    "/o/x/templates/t1",
     "/o/x/flows/f1/runs/r1/extra",
     "/o/x/flows//runs",
     "/o/x y",
@@ -51,6 +69,11 @@ test("rejects what is not a console page", () => {
   ]) {
     assert.equal(parseRoute(p).kind, "missing", p);
   }
+});
+
+test("reads the section of an item", () => {
+  assert.deepEqual(parseRoute("/o/x/libraries/l1/search"), { kind: "orbit", orbit: "x", tab: "libraries", item: "l1", view: "search" });
+  assert.deepEqual(parseRoute("/o/x/templates"), { kind: "orbit", orbit: "x", tab: "templates" });
 });
 
 test("encodes ids on the way out", () => {
