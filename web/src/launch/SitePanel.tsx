@@ -1,9 +1,10 @@
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useState, type FormEvent } from "react";
+import { api, type Provider } from "../api";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { CopyField } from "../pages/Access";
-import { accentColor, accents, launchApi, type Annotation, type AppKind, type Site } from "./client";
+import { accentColor, accents, launchApi, type Annotation, type AppKind, type AudioModel, type Site } from "./client";
 import { useLaunchText } from "./strings";
 
 type Props = {
@@ -28,6 +29,11 @@ export function SitePanel({ orbitId, appId, kind, canEdit, code, appName }: Prop
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [flash, setFlash] = useState(false);
+  const [providers, setProviders] = useState<Provider[]>([]);
+
+  useEffect(() => {
+    api.providers(orbitId).then(setProviders, () => undefined);
+  }, [orbitId]);
 
   useEffect(() => {
     launchApi.site(orbitId, appId).then(
@@ -172,6 +178,19 @@ export function SitePanel({ orbitId, appId, kind, canEdit, code, appName }: Prop
               <Check checked={site.branding} onChange={(v) => set({ branding: v })} label={lt.branding} />
             </div>
           </div>
+
+          {chat && <VoiceFields voice={site.voice} providers={providers} onChange={(voice) => set({ voice })} />}
+
+          <Choice
+            label={lt.widgetPosition}
+            value={site.widget_position}
+            onChange={(v) => set({ widget_position: v as Site["widget_position"] })}
+            options={[
+              ["right", lt.widgetRight, ""],
+              ["left", lt.widgetLeft, ""],
+            ]}
+          />
+          <OriginsField appId={appId} value={site.embed_origins} onChange={(embed_origins) => set({ embed_origins })} />
         </fieldset>
         {canEdit && (
           <div className="access-actions">
@@ -199,7 +218,7 @@ export function SitePanel({ orbitId, appId, kind, canEdit, code, appName }: Prop
       )}
 
       <Embed code={code} accent={site.accent} kind={kind} />
-      <Mcp kind={kind} />
+      <Mcp kind={kind} code={code} open={saved?.access === "link"} />
       <Blueprint orbitId={orbitId} appId={appId} />
     </div>
   );
@@ -379,6 +398,97 @@ function ReadyAnswers({ orbitId, appId, canEdit, site, onSite }: { orbitId: stri
   );
 }
 
+/** OriginsField edits the list of sites as lines of text, so Enter can add one. */
+function OriginsField({ appId, value, onChange }: { appId: string; value: string[]; onChange: (v: string[]) => void }) {
+  const lt = useLaunchText();
+  const [text, setText] = useState(value.join("\n"));
+  useEffect(() => setText((cur) => (cur.split(/\s+/).filter(Boolean).join("\n") === value.join("\n") ? cur : value.join("\n"))), [value]);
+  return (
+    <label className="field">
+      <span className="field-label">{lt.embedOrigins}</span>
+      <textarea
+        value={text}
+        rows={2}
+        maxLength={2000}
+        placeholder="https://example.com"
+        aria-describedby={`origins-${appId}`}
+        onChange={(e) => {
+          setText(e.target.value);
+          onChange(e.target.value.split(/\s+/).filter(Boolean));
+        }}
+      />
+      <span className="field-hint" id={`origins-${appId}`}>
+        {lt.embedOriginsHint}
+      </span>
+    </label>
+  );
+}
+
+/** VoiceFields picks the speech models of a page: reading aloud and dictation. */
+function VoiceFields({ voice, providers, onChange }: { voice: Site["voice"]; providers: Provider[]; onChange: (v: Site["voice"]) => void }) {
+  const lt = useLaunchText();
+  const row = (kind: "tts" | "stt") => {
+    const m = voice[kind];
+    const set = (patch: Partial<AudioModel> | null) => {
+      if (patch === null) return onChange({ ...voice, [kind]: null });
+      const cur = m ?? { credential_id: providers[0]?.id ?? "", model: "", ...(kind === "tts" ? { voice: "alloy", format: "mp3" as const } : {}) };
+      onChange({ ...voice, [kind]: { ...cur, ...patch } });
+    };
+    return (
+      <div className="field voice-row" role="group" aria-label={kind === "tts" ? lt.ttsTitle : lt.sttTitle}>
+        <label className="check">
+          <input type="checkbox" checked={!!m} disabled={providers.length === 0} onChange={(e) => (e.target.checked ? set({}) : set(null))} />
+          <span>
+            {kind === "tts" ? lt.ttsTitle : lt.sttTitle}
+            <span className="field-hint check-hint">{kind === "tts" ? lt.ttsModelHint : lt.sttModelHint}</span>
+          </span>
+        </label>
+        {m && (
+          <div className="voice-fields">
+            <label className="field">
+              <span className="field-label">{lt.voiceProvider}</span>
+              <select value={m.credential_id} onChange={(e) => set({ credential_id: e.target.value })}>
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span className="field-label">{lt.voiceModel}</span>
+              <input value={m.model} maxLength={200} placeholder={kind === "tts" ? "tts-1" : "whisper-1"} onChange={(e) => set({ model: e.target.value })} />
+            </label>
+            {kind === "tts" && (
+              <>
+                <label className="field">
+                  <span className="field-label">{lt.voiceName}</span>
+                  <input value={m.voice ?? ""} maxLength={64} placeholder="alloy" onChange={(e) => set({ voice: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span className="field-label">{lt.voiceFormat}</span>
+                  <select value={m.format ?? "mp3"} onChange={(e) => set({ format: e.target.value as "mp3" | "opus" })}>
+                    <option value="mp3">mp3</option>
+                    <option value="opus">opus</option>
+                  </select>
+                </label>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+  return (
+    <div className="field">
+      <span className="field-label">{lt.voiceTitle}</span>
+      <span className="field-hint">{providers.length === 0 ? lt.voiceNoProviders : lt.voiceHint}</span>
+      {row("tts")}
+      {row("stt")}
+    </div>
+  );
+}
+
 function Embed({ code, accent, kind }: { code?: string; accent: Site["accent"]; kind: AppKind }) {
   const lt = useLaunchText();
   const snippet = code
@@ -391,6 +501,7 @@ function Embed({ code, accent, kind }: { code?: string; accent: Site["accent"]; 
         <>
           <p className="muted">{lt.embedHint}</p>
           <CopyField value={snippet} label={lt.embedTitle} />
+          <p className="field-hint">{lt.embedModeHint}</p>
         </>
       ) : (
         <p className="access-note">{lt.embedNeedsLink}</p>
@@ -399,7 +510,7 @@ function Embed({ code, accent, kind }: { code?: string; accent: Site["accent"]; 
   );
 }
 
-function Mcp({ kind }: { kind: AppKind }) {
+function Mcp({ kind, code, open }: { kind: AppKind; code?: string; open: boolean }) {
   const lt = useLaunchText();
   const prefix = kind === "assistant" ? "mk-…" : "mf-…";
   const config = JSON.stringify(
@@ -415,6 +526,15 @@ function Mcp({ kind }: { kind: AppKind }) {
         <summary>{location.origin}/mcp</summary>
         <pre>{config}</pre>
       </details>
+      <h4>{lt.mcpPublicTitle}</h4>
+      {code && open ? (
+        <>
+          <p className="muted">{lt.mcpPublicHint}</p>
+          <CopyField value={`${location.origin}/mcp/${code}`} label={lt.mcpPublicTitle} />
+        </>
+      ) : (
+        <p className="access-note">{lt.mcpPublicOff}</p>
+      )}
     </section>
   );
 }

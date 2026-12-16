@@ -25,6 +25,9 @@ export const accentColor: Record<Accent, string> = {
   graphite: "#3f4654",
 };
 
+/** One speech model of a connected provider: reading aloud (voice, format) or listening. */
+export type AudioModel = { credential_id: string; model: string; voice?: string; format?: "mp3" | "opus" };
+
 export type Site = {
   title: string;
   description: string;
@@ -38,6 +41,11 @@ export type Site = {
   read_aloud: boolean;
   branding: boolean;
   annotations: { enabled: boolean; threshold: number };
+  /** Speech models; null is off (the browser's voice reads aloud, no microphone). */
+  voice: { tts: AudioModel | null; stt: AudioModel | null };
+  widget_position: "right" | "left";
+  /** Sites whose widget may talk to the page's chat; empty means any site. */
+  embed_origins: string[];
 };
 
 export type AppKind = "assistant" | "flow" | "chat_flow";
@@ -58,6 +66,8 @@ export type PageInfo = {
   greeting?: string;
   variables?: string[];
   inputs?: InputField[];
+  /** Which speech models the page has; the models themselves stay private. */
+  voice?: { tts: boolean; stt: boolean };
 };
 
 export type Annotation = {
@@ -221,6 +231,19 @@ async function pageFetch<T>(method: string, path: string, body?: unknown): Promi
   return readResponse<T>(res);
 }
 
+/** pageBlob posts something other than JSON and reads a JSON or audio answer. */
+async function pageBlob(path: string, body: BodyInit, contentType: string): Promise<Response> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { ...visitorHeaders(), "Content-Type": contentType },
+    body,
+    credentials: "same-origin",
+  });
+  remember(res);
+  if (!res.ok) await readResponse(res);
+  return res;
+}
+
 /** pageEvents posts to a public page and reads the answer's Server-Sent Events. */
 async function pageEvents(path: string, body: unknown, signal: AbortSignal, onEvent: (type: string, data: Record<string, unknown>) => void) {
   const res = await fetch(path, {
@@ -349,6 +372,14 @@ export function pageClient(code: string) {
     run,
     stop: (runId: string) => pageFetch<void>("POST", `${base}/runs/${runId}/stop`, {}),
     rate: (targetId: string, rating: number, comment = "") => pageFetch<void>("POST", `${base}/feedback`, { target_id: targetId, rating, comment }),
+    /** speak reads a text aloud with the page's speech model. */
+    speak: (text: string) =>
+      pageBlob(`${base}/tts`, JSON.stringify({ text }), "application/json").then((r) => r.blob()),
+    /** transcribe turns a recording (webm, ogg, mp4) into text. */
+    transcribe: (audio: Blob, lang: string) =>
+      pageBlob(`${base}/stt?lang=${encodeURIComponent(lang)}`, audio, audio.type || "audio/webm")
+        .then((r) => r.json() as Promise<{ text: string }>)
+        .then((r) => r.text),
     followUps: (messageId: string) => pageFetch<{ data: string[] }>("POST", `${base}/messages/${messageId}/follow-ups`, {}).then((r) => r.data),
   };
 }
