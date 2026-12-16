@@ -109,6 +109,8 @@ type Service struct {
 	files sync.Mutex
 
 	afterStore func() // test hook: runs when storeFile has the file in place
+
+	hits hitCounter
 }
 
 // New wires the service and registers its job handler on queue.

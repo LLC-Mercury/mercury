@@ -185,12 +185,31 @@ func (db *DB) Close() error {
 // after Tx returns nil; make effects that must stay inside idempotent.
 // SetRetryDrill (tests) runs every fn twice to catch violations on SQLite.
 func (db *DB) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	return db.runTx(ctx, db.isolation, fn)
+}
+
+// TxCommitted is Tx at READ COMMITTED on PostgreSQL, whatever the pool's
+// isolation is; on SQLite it is exactly Tx. Retries, metrics and the retry
+// drill are the same, and fn must be retry-safe in the same way.
+//
+// Use it only for a transaction made of plain inserts, updates by primary key
+// and atomic increments or upserts (x = x + 1, INSERT … ON CONFLICT DO
+// UPDATE), with no read-then-decide logic: no check of a value that a later
+// write depends on, no uniqueness or limit enforced by reading first. Those
+// writes are correct at any level, and under SERIALIZABLE concurrent
+// increments of one hot row fail with 40001 until attempts run out, while at
+// READ COMMITTED they just queue on the row lock.
+func (db *DB) TxCommitted(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	return db.runTx(ctx, sql.LevelReadCommitted, fn)
+}
+
+func (db *DB) runTx(ctx context.Context, level sql.IsolationLevel, fn func(tx *sql.Tx) error) error {
 	if retryDrill.Load() {
 		// The first attempt behaves as if it hit SQLSTATE 40001: it runs, then
 		// is rolled back. The real attempt below is the retry. A real
 		// serialization failure in the drill run goes on to the real attempts
 		// too, as it would without the drill.
-		if err := db.txDrill(ctx, fn); err != nil && !retryable(err) {
+		if err := db.txDrill(ctx, level, fn); err != nil && !retryable(err) {
 			return err
 		}
 	}
@@ -199,7 +218,7 @@ func (db *DB) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	}
 	var err error
 	for attempt := 0; ; attempt++ {
-		err = db.txOnce(ctx, &sql.TxOptions{Isolation: db.isolation}, fn)
+		err = db.txOnce(ctx, &sql.TxOptions{Isolation: level}, fn)
 		if err == nil || !retryable(err) || attempt >= 9 || ctx.Err() != nil {
 			if err != nil && retryable(err) && attempt >= 9 {
 				db.TxGaveUp.Add(1)
@@ -236,10 +255,10 @@ func SetRetryDrill(on bool) (was bool) { return retryDrill.Swap(on) }
 
 // txDrill runs fn in a transaction and always rolls it back. An error from fn
 // is returned as it would be on a real attempt.
-func (db *DB) txDrill(ctx context.Context, fn func(tx *sql.Tx) error) error {
+func (db *DB) txDrill(ctx context.Context, level sql.IsolationLevel, fn func(tx *sql.Tx) error) error {
 	var opts *sql.TxOptions
 	if db.Dialect == Postgres {
-		opts = &sql.TxOptions{Isolation: db.isolation}
+		opts = &sql.TxOptions{Isolation: level}
 	}
 	tx, err := db.W.BeginTx(ctx, opts)
 	if err != nil {

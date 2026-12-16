@@ -2,11 +2,14 @@ package studio
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"mercury/internal/llm"
+	"mercury/internal/store"
 )
 
 func TestPricesCostAndMonthlyLimit(t *testing.T) {
@@ -141,5 +144,114 @@ func TestListPricesIncludesFlowModels(t *testing.T) {
 	}
 	if got["foreign-model"] || got[""] {
 		t.Errorf("listed what is not this orbit's: %+v", prices)
+	}
+}
+
+// Many answers and embedding charges land on one usage row at once. With the
+// default SERIALIZABLE isolation on PostgreSQL a plain Tx would fail some of
+// them with 40001 after the model answered; none may fail or be lost.
+func TestConcurrentChatsAndChargesLoseNothing(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	cred := e.connect(t)
+	a, err := e.svc.CreateAssistant(ctx, e.orbit, e.owner, "Busy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.UpdateAssistant(ctx, e.orbit, e.owner, a.ID, "Busy", Config{CredentialID: cred.ID, Model: "echo-1"}); err != nil {
+		t.Fatal(err)
+	}
+	const n = 96
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*n)
+	for i := 0; i < n; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, err := e.svc.Chat(ctx, e.orbit, e.owner, a.ID, ChatInput{Query: "hi"},
+				func(string, string) error { return nil }, func(string) error { return nil })
+			errs <- err
+		}()
+		go func() {
+			defer wg.Done()
+			errs <- e.svc.ChargeEmbedding(ctx, e.orbit, "lib-1", cred.ID, "emb", 5)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var msgs int
+	if err := e.db.R.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&msgs); err != nil || msgs != n {
+		t.Fatalf("saved %d of %d messages: %v", msgs, n, err)
+	}
+	totals := func(assistant string) (m, in, out int64) {
+		t.Helper()
+		if err := e.db.R.QueryRow(`SELECT messages, tokens_in, tokens_out FROM orbit_usage WHERE orbit_id = ? AND assistant_id = ?`,
+			e.orbit, assistant).Scan(&m, &in, &out); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if m, in, out := totals(a.ID); m != n || in != 10*n || out != 3*n {
+		t.Fatalf("chat usage: %d messages, %d in, %d out; want %d, %d, %d", m, in, out, n, 10*n, 3*n)
+	}
+	if m, in, _ := totals("lib-1"); m != n || in != 5*n {
+		t.Fatalf("embedding usage: %d charges, %d tokens; want %d, %d", m, in, n, 5*n)
+	}
+	if g := e.db.TxGaveUp.Load(); g != 0 {
+		t.Fatalf("%d transactions gave up", g)
+	}
+}
+
+// A usage increment that another transaction commits after ours has started
+// must not make ours fail or run again: this is what TxCommitted is for, and
+// what Tx under SERIALIZABLE cannot do.
+func TestUsageIncrementDoesNotConflictWithConcurrentCommit(t *testing.T) {
+	e := setup(t)
+	if !e.db.PG() {
+		t.Skip("SQLite has one writer: transactions never overlap")
+	}
+	defer store.SetRetryDrill(store.SetRetryDrill(false)) // the drill would double the attempts counted here
+	ctx := context.Background()
+	add := func(tx *sql.Tx) error {
+		return recordUsage(ctx, tx, e.orbit, "2026-12", "a1", "api", llm.Usage{InputTokens: 1}, 0, true)
+	}
+	if err := e.db.Tx(ctx, add); err != nil { // the row exists
+		t.Fatal(err)
+	}
+	attemptsOf := func(run func(context.Context, func(*sql.Tx) error) error) int {
+		t.Helper()
+		attempts := 0
+		err := run(ctx, func(tx *sql.Tx) error {
+			attempts++
+			var one int
+			if err := tx.QueryRowContext(ctx, `SELECT 1`).Scan(&one); err != nil { // takes the snapshot
+				return err
+			}
+			if attempts == 1 {
+				if err := e.db.Tx(ctx, add); err != nil { // commits after our snapshot
+					return err
+				}
+			}
+			return add(tx)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return attempts
+	}
+	if n := attemptsOf(e.db.TxCommitted); n != 1 {
+		t.Fatalf("TxCommitted ran %d times, want 1", n)
+	}
+	if n := attemptsOf(e.db.Tx); n != 2 { // the premise: SERIALIZABLE does conflict here
+		t.Fatalf("Tx ran %d times, want 2", n)
+	}
+	var in int64
+	if err := e.db.R.QueryRow(`SELECT tokens_in FROM orbit_usage WHERE orbit_id = ? AND assistant_id = 'a1'`, e.orbit).Scan(&in); err != nil || in != 5 {
+		t.Fatalf("tokens_in %d (%v), want 5", in, err)
 	}
 }

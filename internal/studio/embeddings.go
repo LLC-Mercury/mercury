@@ -31,7 +31,7 @@ func (s *Service) ChargeEmbedding(ctx context.Context, orbitID, libraryID, credI
 	}
 	u := llm.Usage{InputTokens: tokens}
 	cost, priced := s.costOf(ctx, credID, model, u)
-	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+	return s.db.TxCommitted(ctx, func(tx *sql.Tx) error {
 		return recordUsage(ctx, tx, orbitID, month(s.now()), libraryID, "library", u, cost, priced)
 	})
 }
@@ -49,7 +49,7 @@ func (s *Service) ChargeLibrary(ctx context.Context, orbitID, libraryID, credID,
 		return nil
 	}
 	cost, priced := s.costOf(ctx, credID, model, u)
-	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+	return s.db.TxCommitted(ctx, func(tx *sql.Tx) error {
 		return recordUsage(ctx, tx, orbitID, month(s.now()), libraryID, "library", u, cost, priced)
 	})
 }

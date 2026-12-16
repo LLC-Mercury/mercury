@@ -36,7 +36,7 @@ func (s *Service) answerReady(ctx context.Context, rt runtime, o owner, convID, 
 	zero := int64(0)
 	c := 0.0
 	res.Cost = &c
-	saveErr := s.db.Tx(saveCtx, func(tx *sql.Tx) error {
+	saveErr := s.db.TxCommitted(saveCtx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(saveCtx, `INSERT INTO messages(id, conversation_id, query, answer, status, error, model, tokens_in, tokens_out,
 			latency_ms, cost_micros, annotation_id, created_at) VALUES (?, ?, ?, ?, ?, '', '', 0, 0, ?, ?, ?, ?)`,
 			res.MessageID, convID, query, res.Answer, res.Status, res.LatencyMS, zero, ready.id, at.UnixMilli()); err != nil {

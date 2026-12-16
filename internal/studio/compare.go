@@ -105,7 +105,7 @@ func (s *Service) Compare(ctx context.Context, orbitID, actor, assistantID strin
 		res.Cost = &c
 	}
 	if res.Usage.OutputTokens > 0 || res.Usage.InputTokens > 0 {
-		if err := s.db.Tx(saveCtx, func(tx *sql.Tx) error {
+		if err := s.db.TxCommitted(saveCtx, func(tx *sql.Tx) error {
 			return recordUsage(saveCtx, tx, orbitID, month(s.now()), a.ID, "console", res.Usage, cost, priced)
 		}); err != nil {
 			return res, err
