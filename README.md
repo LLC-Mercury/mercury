@@ -239,6 +239,12 @@ go test ./...
 | — | `MERCURY_SMTP_TLS` | `starttls` | `starttls`, `tls` (сразу TLS, порт 465) или `none` (без шифрования, только для сервера на этом компьютере или во внутренней сети) |
 | — | `MERCURY_TELEGRAM_API_URL` | `https://api.telegram.org` | адрес Bot API (свой сервер Bot API или прокси) |
 | — | `MERCURY_NOTION_API_URL` | `https://api.notion.com` | адрес Notion API для источников баз знаний (прокси или тесты, см. [docs/library-sources.md](docs/library-sources.md)) |
+| — | `MERCURY_OIDC_ISSUER` | — | адрес поставщика входа OpenID Connect (Keycloak, Google, Яндекс ID и другие); пусто — единый вход выключен (см. [docs/sso.md](docs/sso.md)) |
+| — | `MERCURY_OIDC_CLIENT_ID` | — | идентификатор приложения у поставщика; обязателен вместе с `MERCURY_OIDC_ISSUER` |
+| — | `MERCURY_OIDC_CLIENT_SECRET` | — | секрет приложения; не пишется в журнал |
+| — | `MERCURY_OIDC_NAME` | `SSO` | название на кнопке «Войти через …» |
+| — | `MERCURY_OIDC_ALLOWED_DOMAINS` | — | через запятую: домены почты, которым разрешён единый вход (например `corp.ru,example.com`); пусто — любые |
+| — | `MERCURY_PASSWORD_LOGIN` | `true` | `false` скрывает вход и регистрацию по паролю, когда настроен единый вход |
 
 ## Структура
 

@@ -1,0 +1,87 @@
+.audit {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 960px;
+}
+
+.audit-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.audit-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.audit-filter select {
+  min-width: 220px;
+}
+
+.audit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+
+.audit-row {
+  display: grid;
+  grid-template-columns: 9.5rem minmax(0, 1.1fr) minmax(0, 1.2fr) minmax(0, 1.2fr);
+  gap: 4px 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.9375rem;
+  align-items: start;
+}
+
+.audit-head {
+  padding: 8px 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.audit-when {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.audit-who,
+.audit-what,
+.audit-target {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.audit-target {
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-code {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+
+.audit-more {
+  align-self: flex-start;
+}
+
+@media (max-width: 720px) {
+  .audit-head {
+    display: none;
+  }
+  .audit-row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}

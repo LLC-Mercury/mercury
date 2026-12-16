@@ -65,6 +65,7 @@ func (s *Server) createFlowKey(w http.ResponseWriter, r *http.Request) {
 		s.flowError(w, r, err)
 		return
 	}
+	s.audit(r, r.PathValue("orbitID"), "apikey.create", k.ID, map[string]any{"flow": r.PathValue("flowID")})
 	writeJSON(w, http.StatusCreated, map[string]any{"key": k, "secret": secret})
 }
 
@@ -73,6 +74,7 @@ func (s *Server) deleteFlowKey(w http.ResponseWriter, r *http.Request) {
 		s.flowError(w, r, err)
 		return
 	}
+	s.audit(r, r.PathValue("orbitID"), "apikey.revoke", r.PathValue("keyID"), map[string]any{"flow": r.PathValue("flowID")})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -207,6 +209,7 @@ func (s *Server) deleteFlow(w http.ResponseWriter, r *http.Request) {
 		s.flowError(w, r, err)
 		return
 	}
+	s.audit(r, orbitID, "flow.delete", id, nil)
 	s.publishOrbit(orbitID, "flow.deleted", map[string]any{"id": id})
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -244,6 +247,7 @@ func (s *Server) publishFlow(w http.ResponseWriter, r *http.Request) {
 		s.flowError(w, r, err)
 		return
 	}
+	s.audit(r, orbitID, "flow.publish", f.ID, map[string]any{"version": f.Live.Number})
 	s.publishOrbit(orbitID, "flow.published", map[string]any{"id": f.ID, "version": f.Live.Number})
 	writeJSON(w, http.StatusOK, f)
 }

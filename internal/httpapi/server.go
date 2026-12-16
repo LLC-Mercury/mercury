@@ -42,6 +42,8 @@ type Deps struct {
 	Launch *launch.Service
 	// Notify sends email and Telegram messages; nil turns the endpoints off.
 	Notify *notify.Service
+	// SSO turns on sign-in through an OpenID Connect issuer; nil keeps passwords only.
+	SSO *SSOSettings
 	// MaxUpload is the largest document upload in bytes.
 	MaxUpload    int64
 	Bus          *events.Bus
@@ -64,6 +66,7 @@ type Server struct {
 	publicHost string
 
 	notifyLimit *rateLimiter // test sends and Telegram lookups per orbit
+	ssoLimit    *rateLimiter // single sign-on steps per IP; looser than passwords, since a company shares one address
 }
 
 // New builds the root handler.
@@ -82,8 +85,8 @@ func New(d Deps) http.Handler {
 
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/v1/meta", s.meta)
-	api.HandleFunc("POST /api/v1/auth/register", s.limited(s.register))
-	api.HandleFunc("POST /api/v1/auth/login", s.limited(s.login))
+	api.HandleFunc("POST /api/v1/auth/register", s.passwordRoute(s.limited(s.register)))
+	api.HandleFunc("POST /api/v1/auth/login", s.passwordRoute(s.limited(s.login)))
 	api.HandleFunc("POST /api/v1/auth/refresh", s.limited(s.refresh))
 	api.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	api.HandleFunc("GET /api/v1/me", s.authed(s.me))
@@ -99,6 +102,8 @@ func New(d Deps) http.Handler {
 	api.HandleFunc("DELETE /api/v1/orbits/{orbitID}/invites/{inviteID}", s.authed(s.revokeInvite))
 	api.HandleFunc("GET /api/v1/invites/{token}", s.limited(s.previewInvite))
 	api.HandleFunc("POST /api/v1/invites/{token}/accept", s.limited(s.authed(s.acceptInvite)))
+	s.registerSSO(api)
+	s.registerAudit(api)
 	s.registerStudio(api)
 	s.registerLibrary(api)
 	s.registerLibrarySources(api)
@@ -154,7 +159,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"name": "Mercury", "version": s.d.Version, "allow_signup": s.d.AllowSignup, "max_upload_mb": s.d.MaxUpload >> 20})
+	writeJSON(w, http.StatusOK, s.ssoMeta(map[string]any{"name": "Mercury", "version": s.d.Version, "allow_signup": s.d.AllowSignup, "max_upload_mb": s.d.MaxUpload >> 20}))
 }
 
 // apiGuard applies API-wide rules: no caching, small JSON bodies, and CSRF checks

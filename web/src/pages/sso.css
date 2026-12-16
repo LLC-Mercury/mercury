@@ -1,0 +1,26 @@
+.sso-button {
+  width: 100%;
+  gap: 10px;
+  text-decoration: none;
+}
+
+.sso-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.sso-divider::before,
+.sso-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.sso-note {
+  color: var(--muted);
+  font-size: 0.875rem;
+}

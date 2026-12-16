@@ -5,6 +5,7 @@ import { useI18n } from "./i18n";
 import { Auth } from "./pages/Auth";
 import { InvitePage } from "./pages/InvitePage";
 import { PublicApp } from "./launch/PublicApp";
+import { loadMeta } from "./signin";
 import { useTheme } from "./theme";
 
 // The console loads apart, so a public app page or the widget stays light.
@@ -72,7 +73,7 @@ function Console() {
   useEffect(() => {
     let allowSignup = true;
     setSignedOutHandler(() => setState({ phase: "out", allowSignup }));
-    Promise.all([api.meta().catch(() => null), refresh().catch(() => null)]).then(([meta, account]) => {
+    Promise.all([loadMeta(), refresh().catch(() => null)]).then(([meta, account]) => {
       allowSignup = meta?.allow_signup ?? true;
       setAllowSignup(allowSignup);
       setState(account ? { phase: "in", account } : { phase: "out", allowSignup });

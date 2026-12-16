@@ -46,6 +46,7 @@ func (s *Server) publish(w http.ResponseWriter, r *http.Request) {
 		s.studioError(w, r, err)
 		return
 	}
+	s.audit(r, r.PathValue("orbitID"), "assistant.publish", a.ID, nil)
 	s.assistantChanged(r, a)
 	writeJSON(w, http.StatusOK, a)
 }
@@ -83,6 +84,11 @@ func (s *Server) setPublic(w http.ResponseWriter, r *http.Request) {
 		s.studioError(w, r, err)
 		return
 	}
+	action := "app.unpublish"
+	if in.Enabled {
+		action = "app.publish"
+	}
+	s.audit(r, r.PathValue("orbitID"), action, a.ID, map[string]any{"new_link": in.NewLink})
 	s.assistantChanged(r, a)
 	writeJSON(w, http.StatusOK, a)
 }
@@ -109,6 +115,7 @@ func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
 		s.studioError(w, r, err)
 		return
 	}
+	s.audit(r, r.PathValue("orbitID"), "apikey.create", k.ID, map[string]any{"assistant": r.PathValue("assistantID"), "name": k.Name})
 	writeJSON(w, http.StatusCreated, map[string]any{"key": k, "secret": secret})
 }
 
@@ -118,6 +125,7 @@ func (s *Server) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
 		s.studioError(w, r, err)
 		return
 	}
+	s.audit(r, r.PathValue("orbitID"), "apikey.revoke", r.PathValue("keyID"), map[string]any{"assistant": r.PathValue("assistantID")})
 	w.WriteHeader(http.StatusNoContent)
 }
 

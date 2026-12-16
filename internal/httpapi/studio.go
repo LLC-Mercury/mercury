@@ -102,6 +102,7 @@ func (s *Server) addProvider(w http.ResponseWriter, r *http.Request) {
 		s.studioError(w, r, err)
 		return
 	}
+	s.audit(r, orbitID, "provider.add", c.ID, map[string]any{"kind": c.Kind, "name": c.Name})
 	s.publishOrbit(orbitID, "provider.added", map[string]string{"id": c.ID})
 	writeJSON(w, http.StatusCreated, map[string]any{"provider": c, "models": models})
 }
@@ -112,6 +113,7 @@ func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 		s.studioError(w, r, err)
 		return
 	}
+	s.audit(r, orbitID, "provider.remove", credID, nil)
 	s.publishOrbit(orbitID, "provider.removed", map[string]string{"id": credID})
 	w.WriteHeader(http.StatusNoContent)
 }

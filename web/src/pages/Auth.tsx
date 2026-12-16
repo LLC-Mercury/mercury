@@ -1,9 +1,12 @@
 import { AnimatePresence, m } from "motion/react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, type Account } from "../api";
 import { Droplet } from "../components/Droplet";
 import { useI18n } from "../i18n";
 import { errorText } from "../errors";
+import { cachedMeta, loadMeta, ssoStartURL, type SignInMeta } from "../signin";
+import { useSsoText } from "./ssoStrings";
+import "./sso.css";
 
 export function Auth(props: { onSignedIn: (a: Account) => void; allowSignup: boolean; presetEmail?: string }) {
   const { onSignedIn, allowSignup, presetEmail } = props;
@@ -11,6 +14,23 @@ export function Auth(props: { onSignedIn: (a: Account) => void; allowSignup: boo
   const [mode, setMode] = useState<"in" | "up">("in");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; field?: string } | null>(null);
+  const sso = useSsoText();
+  const [meta, setMeta] = useState<SignInMeta | null>(cachedMeta);
+  useEffect(() => {
+    if (!meta) loadMeta().then(setMeta);
+  }, [meta]);
+  // Single sign-on sends people back with ?sso_error=code when it did not work out.
+  useEffect(() => {
+    const q = new URLSearchParams(location.search);
+    const code = q.get("sso_error");
+    if (!code) return;
+    setError({ text: sso.errors[code] ?? sso.errors.failed });
+    q.delete("sso_error");
+    const rest = q.toString();
+    history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : ""));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const ssoLink = meta?.sso;
+  const passwordLogin = meta?.password_login !== false;
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -23,10 +43,18 @@ export function Auth(props: { onSignedIn: (a: Account) => void; allowSignup: boo
       const acc =
         mode === "in"
           ? await api.login({ email, password })
-          : await api.register({ email, password, name: String(f.get("name") ?? ""), locale: lang });
+          : await api.register({
+              email,
+              password,
+              name: String(f.get("name") ?? ""),
+              locale: lang,
+            });
       onSignedIn(acc);
     } catch (err) {
-      setError({ text: errorText(t, err), field: err instanceof ApiError ? err.field : undefined });
+      setError({
+        text: errorText(t, err),
+        field: err instanceof ApiError ? err.field : undefined,
+      });
     } finally {
       setBusy(false);
     }
@@ -47,47 +75,77 @@ export function Auth(props: { onSignedIn: (a: Account) => void; allowSignup: boo
 
       <section className="auth-panel">
         <form className="auth-form" onSubmit={submit} noValidate>
-          <h2>{mode === "in" ? t.signIn : t.signUp}</h2>
+          <h2>{mode === "in" || !passwordLogin ? t.signIn : t.signUp}</h2>
 
-          <AnimatePresence initial={false}>
-            {mode === "up" && (
-              <m.div
-                key="name"
-                className="field-wrap"
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: "auto", opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.22, ease: [0.2, 0.7, 0.2, 1] }}
-              >
-                <Field name="name" label={t.name} autoComplete="name" invalid={error?.field === "name"} />
-              </m.div>
-            )}
-          </AnimatePresence>
-          <Field name="email" label={t.email} type="email" autoComplete="email" invalid={error?.field === "email"} defaultValue={presetEmail} />
-          <Field
-            name="password"
-            label={t.password}
-            type="password"
-            autoComplete={mode === "in" ? "current-password" : "new-password"}
-            hint={mode === "up" ? t.passwordHint : undefined}
-            invalid={error?.field === "password"}
-          />
+          {ssoLink && (
+            <>
+              <a className="btn btn-primary sso-button" href={ssoStartURL(ssoLink.url)}>
+                {sso.signInWith(ssoLink.name)}
+              </a>
+              {passwordLogin ? (
+                <div className="sso-divider" aria-hidden="true">
+                  {sso.or}
+                </div>
+              ) : (
+                <p className="sso-note">{sso.ssoOnly}</p>
+              )}
+            </>
+          )}
+          {!passwordLogin && (
+            <div className="form-error" role="alert" aria-live="polite">
+              {error && <p>{error.text}</p>}
+            </div>
+          )}
+          {passwordLogin && (
+            <>
+              <AnimatePresence initial={false}>
+                {mode === "up" && (
+                  <m.div
+                    key="name"
+                    className="field-wrap"
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: "auto", opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={{ duration: 0.22, ease: [0.2, 0.7, 0.2, 1] }}
+                  >
+                    <Field name="name" label={t.name} autoComplete="name" invalid={error?.field === "name"} />
+                  </m.div>
+                )}
+              </AnimatePresence>
+              <Field
+                name="email"
+                label={t.email}
+                type="email"
+                autoComplete="email"
+                invalid={error?.field === "email"}
+                defaultValue={presetEmail}
+              />
+              <Field
+                name="password"
+                label={t.password}
+                type="password"
+                autoComplete={mode === "in" ? "current-password" : "new-password"}
+                hint={mode === "up" ? t.passwordHint : undefined}
+                invalid={error?.field === "password"}
+              />
 
-          <div className="form-error" role="alert" aria-live="polite">
-            {error && (
-              <m.p initial={{ x: -6 }} animate={{ x: [6, -4, 2, 0] }} transition={{ duration: 0.3 }}>
-                {error.text}
-              </m.p>
-            )}
-          </div>
+              <div className="form-error" role="alert" aria-live="polite">
+                {error && (
+                  <m.p initial={{ x: -6 }} animate={{ x: [6, -4, 2, 0] }} transition={{ duration: 0.3 }}>
+                    {error.text}
+                  </m.p>
+                )}
+              </div>
 
-          <button className="btn btn-primary" type="submit" disabled={busy}>
-            {busy ? (mode === "in" ? t.signingIn : t.creating) : mode === "in" ? t.signIn : t.signUp}
-          </button>
-          {(allowSignup || mode === "up") && (
-            <button type="button" className="btn-link" onClick={switchMode}>
-              {mode === "in" ? t.toSignUp : t.toSignIn}
-            </button>
+              <button className="btn btn-primary" type="submit" disabled={busy}>
+                {busy ? (mode === "in" ? t.signingIn : t.creating) : mode === "in" ? t.signIn : t.signUp}
+              </button>
+              {(allowSignup || mode === "up") && (
+                <button type="button" className="btn-link" onClick={switchMode}>
+                  {mode === "in" ? t.toSignUp : t.toSignIn}
+                </button>
+              )}
+            </>
           )}
         </form>
       </section>
