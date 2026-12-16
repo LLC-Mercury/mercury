@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"mercury/internal/flow"
+	"mercury/internal/identity"
 	"mercury/internal/studio"
 )
 
@@ -39,6 +40,11 @@ type mcpTool struct {
 
 func (s *Server) registerMCP(root *http.ServeMux) {
 	root.HandleFunc("POST /mcp", s.mcp)
+	root.HandleFunc("POST /mcp/{code}", s.mcpPublic)
+	root.HandleFunc("GET /mcp/{code}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Allow", "POST")
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "this MCP server answers POST requests only")
+	})
 	root.HandleFunc("GET /mcp", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "POST")
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "this MCP server answers POST requests only")
@@ -57,6 +63,21 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many requests for this key, try again in a minute")
 		return
 	}
+	s.serveMCP(w, r, mcpBackend{
+		tool: func() (*mcpTool, error) { return s.mcpTool(r, secret) },
+		call: func(args map[string]any) map[string]any { return s.mcpCall(r, secret, args) },
+	})
+}
+
+// mcpBackend is the app behind one MCP endpoint: how it describes itself as
+// a tool and how it runs. The API-key and public-link endpoints differ only here.
+type mcpBackend struct {
+	tool func() (*mcpTool, error)
+	call func(args map[string]any) map[string]any
+}
+
+// serveMCP answers one JSON-RPC request.
+func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, b mcpBackend) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "unreadable body")
@@ -100,7 +121,7 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		reply(map[string]any{}, nil)
 	case "tools/list":
-		tool, err := s.mcpTool(r, secret)
+		tool, err := b.tool()
 		if err != nil {
 			reply(nil, s.mcpError(err))
 			return
@@ -115,7 +136,7 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 			reply(nil, &rpcError{-32602, "invalid params"})
 			return
 		}
-		tool, err := s.mcpTool(r, secret)
+		tool, err := b.tool()
 		if err != nil {
 			reply(nil, s.mcpError(err))
 			return
@@ -124,7 +145,7 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 			reply(nil, &rpcError{-32602, "unknown tool " + p.Name})
 			return
 		}
-		reply(s.mcpCall(r, secret, p.Arguments), nil)
+		reply(b.call(p.Arguments), nil)
 	default:
 		reply(nil, &rpcError{-32601, "method not found: " + req.Method})
 	}
@@ -134,7 +155,7 @@ func (s *Server) mcpError(err error) *rpcError {
 	switch {
 	case errors.Is(err, studio.ErrBadAPIKey), errors.Is(err, flow.ErrBadAPIKey):
 		return &rpcError{-32001, "the API key is invalid or revoked"}
-	case errors.Is(err, studio.ErrNotPublished), errors.Is(err, flow.ErrNotPublished):
+	case errors.Is(err, studio.ErrNotPublished), errors.Is(err, flow.ErrNotPublished), errors.Is(err, identity.ErrNotFound):
 		return &rpcError{-32002, "the app has no published version"}
 	}
 	s.d.Log.Warn("mcp", "err", err)
@@ -147,19 +168,7 @@ func (s *Server) mcpTool(r *http.Request, secret string) (*mcpTool, error) {
 		if err != nil {
 			return nil, err
 		}
-		props := map[string]any{
-			"query":           map[string]any{"type": "string", "description": "The message to the assistant."},
-			"conversation_id": map[string]any{"type": "string", "description": "Continue an earlier conversation: the conversation_id from a previous answer."},
-		}
-		if len(app.Variables) > 0 {
-			vars := map[string]any{}
-			for _, v := range app.Variables {
-				vars[v] = map[string]any{"type": "string"}
-			}
-			props["inputs"] = map[string]any{"type": "object", "properties": vars, "description": "Values for the assistant's fields, used when a conversation starts."}
-		}
-		return &mcpTool{Name: "ask", Title: app.Name, Description: "Ask the assistant «" + app.Name + "» a question and get its answer.",
-			InputSchema: map[string]any{"type": "object", "properties": props, "required": []string{"query"}}}, nil
+		return assistantTool(app), nil
 	}
 	if s.d.Flows == nil {
 		return nil, flow.ErrBadAPIKey
@@ -168,6 +177,26 @@ func (s *Server) mcpTool(r *http.Request, secret string) (*mcpTool, error) {
 	if err != nil {
 		return nil, err
 	}
+	return flowTool(name, form), nil
+}
+
+func assistantTool(app *studio.App) *mcpTool {
+	props := map[string]any{
+		"query":           map[string]any{"type": "string", "description": "The message to the assistant."},
+		"conversation_id": map[string]any{"type": "string", "description": "Continue an earlier conversation: the conversation_id from a previous answer."},
+	}
+	if len(app.Variables) > 0 {
+		vars := map[string]any{}
+		for _, v := range app.Variables {
+			vars[v] = map[string]any{"type": "string"}
+		}
+		props["inputs"] = map[string]any{"type": "object", "properties": vars, "description": "Values for the assistant's fields, used when a conversation starts."}
+	}
+	return &mcpTool{Name: "ask", Title: app.Name, Description: "Ask the assistant «" + app.Name + "» a question and get its answer.",
+		InputSchema: map[string]any{"type": "object", "properties": props, "required": []string{"query"}}}
+}
+
+func flowTool(name string, form *flow.AppForm) *mcpTool {
 	props := map[string]any{}
 	required := []string{}
 	for _, f := range form.Inputs {
@@ -196,7 +225,7 @@ func (s *Server) mcpTool(r *http.Request, secret string) (*mcpTool, error) {
 		required = append(required, "query")
 	}
 	return &mcpTool{Name: "run", Title: name, Description: "Run the flow «" + name + "» and get its result.",
-		InputSchema: map[string]any{"type": "object", "properties": props, "required": required}}, nil
+		InputSchema: map[string]any{"type": "object", "properties": props, "required": required}}
 }
 
 func text(v any) string {
@@ -209,36 +238,49 @@ func text(v any) string {
 // mcpCall runs the app; failures of the app itself come back as a tool
 // result with isError, so the model can read and react to them.
 func (s *Server) mcpCall(r *http.Request, secret string, args map[string]any) map[string]any {
-	fail := func(msg string) map[string]any {
-		return map[string]any{"content": []map[string]any{{"type": "text", "text": msg}}, "isError": true}
-	}
 	if strings.HasPrefix(secret, "mk-") {
-		inputs := map[string]string{}
-		if m, ok := args["inputs"].(map[string]any); ok {
-			for k, v := range m {
-				inputs[k] = text(v)
-			}
-		}
-		res, err := s.d.Studio.AppChat(r.Context(), studio.APIVisitor(secret, "mcp"),
-			studio.ChatInput{Query: text(args["query"]), ConversationID: text(args["conversation_id"]), Inputs: inputs},
-			func(string, string) error { return nil }, func(string) error { return nil })
-		if err != nil {
-			return fail(err.Error())
-		}
-		return map[string]any{
-			"content":           []map[string]any{{"type": "text", "text": res.Answer}},
-			"structuredContent": map[string]any{"answer": res.Answer, "conversation_id": res.ConversationID},
+		return s.mcpAsk(r, studio.APIVisitor(secret, "mcp"), args)
+	}
+	in := flowInput(args)
+	res, err := s.d.Flows.RunWithKey(r.Context(), secret, "mcp", in, func(string, string) error { return nil }, nil)
+	return flowResult(res, err)
+}
+
+func (s *Server) mcpAsk(r *http.Request, v studio.Visitor, args map[string]any) map[string]any {
+	inputs := map[string]string{}
+	if m, ok := args["inputs"].(map[string]any); ok {
+		for k, v := range m {
+			inputs[k] = text(v)
 		}
 	}
+	res, err := s.d.Studio.AppChat(r.Context(), v,
+		studio.ChatInput{Query: text(args["query"]), ConversationID: text(args["conversation_id"]), Inputs: inputs},
+		func(string, string) error { return nil }, func(string) error { return nil })
+	if err != nil {
+		return mcpFail(err.Error())
+	}
+	return map[string]any{
+		"content":           []map[string]any{{"type": "text", "text": res.Answer}},
+		"structuredContent": map[string]any{"answer": res.Answer, "conversation_id": res.ConversationID},
+	}
+}
+
+func mcpFail(msg string) map[string]any {
+	return map[string]any{"content": []map[string]any{{"type": "text", "text": msg}}, "isError": true}
+}
+
+func flowInput(args map[string]any) flow.RunInput {
 	inputs := map[string]any{}
 	for k, v := range args {
 		if k != "query" && k != "conversation_id" {
 			inputs[k] = v
 		}
 	}
-	res, err := s.d.Flows.RunWithKey(r.Context(), secret, "mcp",
-		flow.RunInput{Inputs: inputs, Query: text(args["query"]), ConversationID: text(args["conversation_id"])},
-		func(string, string) error { return nil }, nil)
+	return flow.RunInput{Inputs: inputs, Query: text(args["query"]), ConversationID: text(args["conversation_id"])}
+}
+
+func flowResult(res *flow.RunResult, err error) map[string]any {
+	fail := mcpFail
 	if err != nil {
 		return fail(err.Error())
 	}

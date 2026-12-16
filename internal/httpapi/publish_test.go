@@ -60,8 +60,13 @@ func TestPublishPublicLinkAndServiceAPI(t *testing.T) {
 		t.Fatal("another browser must not see the visitor's conversations")
 	}
 	resp, _ = visitor.do(t, "POST", "/api/v1/public/"+code+"/chat", "", map[string]string{"query": "hi"}, "Origin", "https://evil.example")
+	if resp.StatusCode != 200 || resp.Header.Get("Access-Control-Allow-Origin") != "https://evil.example" {
+		// Public chat answers other sites (the widget); TestWidgetCORS covers limiting them.
+		t.Fatalf("cross-site post to the public chat: %d", resp.StatusCode)
+	}
+	resp, _ = visitor.do(t, "POST", asst+"/publish", tok, map[string]string{}, "Origin", "https://evil.example")
 	if resp.StatusCode != 403 {
-		t.Fatalf("cross-site post: %d", resp.StatusCode)
+		t.Fatalf("cross-site post to the console: %d", resp.StatusCode)
 	}
 	resp, _ = visitor.do(t, "GET", "/api/v1/public/nope", "", nil)
 	if resp.StatusCode != 404 {

@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -147,6 +149,39 @@ type Site struct {
 	// Branding shows "Powered by Mercury" under the page.
 	Branding    bool        `json:"branding"`
 	Annotations Annotations `json:"annotations"`
+	// Voice sets the models that read answers aloud and turn speech into text.
+	Voice Voice `json:"voice"`
+	// WidgetPosition is the corner of the website widget: "right" or "left".
+	WidgetPosition string `json:"widget_position"`
+	// EmbedOrigins are the sites (scheme://host[:port]) whose widget may call
+	// the public chat API from the browser. Empty means any site.
+	EmbedOrigins []string `json:"embed_origins"`
+}
+
+// Voice holds an app's speech models. A nil model is off: the page then uses
+// the browser's own voice for reading aloud and has no microphone button.
+type Voice struct {
+	TTS *AudioModel `json:"tts"`
+	STT *AudioModel `json:"stt"`
+}
+
+// AudioModel is one speech model on one connected provider.
+type AudioModel struct {
+	CredentialID string `json:"credential_id"`
+	Model        string `json:"model"`
+	// Voice and Format are for speech only: a voice name and mp3 or opus.
+	Voice  string `json:"voice,omitempty"`
+	Format string `json:"format,omitempty"`
+}
+
+// SpeechFormats are the audio formats read-aloud can use.
+var SpeechFormats = []string{"mp3", "opus"}
+
+// Public is the site as a visitor may see it: no provider keys or models, no
+// list of allowed origins.
+func (x Site) Public() Site {
+	x.Voice, x.EmbedOrigins = Voice{}, []string{}
+	return x
 }
 
 // Annotations turns ready answers on for an app.
@@ -159,7 +194,7 @@ type Annotations struct {
 // DefaultSite is what an app page looks like before anyone changes it.
 func DefaultSite() Site {
 	return Site{Accent: "mercury", Access: "link", Interface: "chat", Feedback: true, Branding: true, Starters: []string{},
-		Annotations: Annotations{Threshold: 0.9}}
+		Annotations: Annotations{Threshold: 0.9}, WidgetPosition: "right", EmbedOrigins: []string{}}
 }
 
 func (x *Site) clean() error {
@@ -212,11 +247,102 @@ func (x *Site) clean() error {
 	default:
 		return validation("interface", "invalid", "chat or writer")
 	}
+	switch x.WidgetPosition {
+	case "":
+		x.WidgetPosition = "right"
+	case "right", "left":
+	default:
+		return validation("widget_position", "invalid", "right or left")
+	}
+	if x.EmbedOrigins, err = cleanOrigins(x.EmbedOrigins); err != nil {
+		return err
+	}
+	if x.Voice.TTS, err = cleanAudio("voice.tts", x.Voice.TTS, true); err != nil {
+		return err
+	}
+	if x.Voice.STT, err = cleanAudio("voice.stt", x.Voice.STT, false); err != nil {
+		return err
+	}
 	if x.Annotations.Threshold == 0 {
 		x.Annotations.Threshold = 0.9
 	}
 	if x.Annotations.Threshold < 0.5 || x.Annotations.Threshold > 1 {
 		return validation("annotations.threshold", "range", "from 0.5 to 1")
+	}
+	return nil
+}
+
+// cleanOrigins keeps scheme://host[:port] of each site, without duplicates.
+func cleanOrigins(in []string) ([]string, error) {
+	out := []string{}
+	if len(in) > 20 {
+		return nil, validation("embed_origins", "too_many", "at most 20 sites")
+	}
+	for _, o := range in {
+		o = strings.TrimSpace(o)
+		if o == "" {
+			continue
+		}
+		u, err := url.Parse(o)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil {
+			return nil, validation("embed_origins", "invalid", "use addresses like https://example.com")
+		}
+		n := u.Scheme + "://" + strings.ToLower(u.Host)
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// cleanAudio checks one speech model; an empty model switches the feature off.
+func cleanAudio(field string, a *AudioModel, speech bool) (*AudioModel, error) {
+	if a == nil {
+		return nil, nil
+	}
+	var err error
+	a.CredentialID = strings.TrimSpace(a.CredentialID)
+	if a.Model, err = cleanText(field+".model", a.Model, 0, 200); err != nil {
+		return nil, err
+	}
+	if a.Model == "" && a.CredentialID == "" {
+		return nil, nil
+	}
+	if a.Model == "" || a.CredentialID == "" {
+		return nil, validation(field, "required", "choose a provider and a model")
+	}
+	if !speech {
+		a.Voice, a.Format = "", ""
+		return a, nil
+	}
+	if a.Voice, err = cleanText(field+".voice", a.Voice, 0, 64); err != nil {
+		return nil, err
+	}
+	if a.Voice == "" {
+		a.Voice = "alloy"
+	}
+	if a.Format == "" {
+		a.Format = "mp3"
+	}
+	if !slices.Contains(SpeechFormats, a.Format) {
+		return nil, validation(field+".format", "invalid", "mp3 or opus")
+	}
+	return a, nil
+}
+
+// checkCredentials makes sure the speech models use providers of this orbit.
+func (s *Service) checkCredentials(ctx context.Context, orbitID string, v Voice) error {
+	for field, a := range map[string]*AudioModel{"voice.tts": v.TTS, "voice.stt": v.STT} {
+		if a == nil {
+			continue
+		}
+		var n int
+		if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM provider_credentials WHERE id = ? AND orbit_id = ?`, a.CredentialID, orbitID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return validation(field, "unknown_provider", "this provider is not connected to the orbit")
+		}
 	}
 	return nil
 }
@@ -236,6 +362,9 @@ func (s *Service) site(ctx context.Context, appID string) (Site, error) {
 	}
 	if x.Starters == nil {
 		x.Starters = []string{}
+	}
+	if x.EmbedOrigins == nil {
+		x.EmbedOrigins = []string{}
 	}
 	return x, nil
 }
@@ -261,6 +390,9 @@ func (s *Service) SaveSite(ctx context.Context, orbitID, actor, appID string, x 
 		return nil, err
 	}
 	if err := x.clean(); err != nil {
+		return nil, err
+	}
+	if err := s.checkCredentials(ctx, orbitID, x.Voice); err != nil {
 		return nil, err
 	}
 	b, _ := json.Marshal(x)

@@ -109,6 +109,12 @@ func (s *Service) ListPrices(ctx context.Context, orbitID, actor string) ([]Mode
 				FROM assistant_versions v JOIN assistants a ON a.id = v.assistant_id AND a.live_version_id = v.id
 				WHERE a.orbit_id = ?1
 			UNION
+			SELECT json_extract(settings_json, '$.voice.tts.credential_id'), json_extract(settings_json, '$.voice.tts.model')
+				FROM sites WHERE orbit_id = ?1
+			UNION
+			SELECT json_extract(settings_json, '$.voice.stt.credential_id'), json_extract(settings_json, '$.voice.stt.model')
+				FROM sites WHERE orbit_id = ?1
+			UNION
 			SELECT p.credential_id, p.model FROM model_prices p
 				JOIN provider_credentials c ON c.id = p.credential_id
 				WHERE c.orbit_id = ?1 AND p.source = 'manual'

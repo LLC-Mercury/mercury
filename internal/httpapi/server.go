@@ -59,6 +59,9 @@ type Deps struct {
 	// VisitorKey derives the per-app names of anonymous visitors (a key of its
 	// own, made from the master key). Empty means a random key for this run.
 	VisitorKey []byte
+	// EmbedJS is the built website widget (Preact), with precompressed copies
+	// under "gzip" and "br". Empty means the small built-in iframe widget.
+	EmbedJS map[string][]byte
 }
 
 // Server holds handler state.
@@ -181,18 +184,28 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		// A widget on another site may call the public chat API, if the app
+		// lets that site in. Everything else stays same-origin.
+		crossOK, handled := s.publicCORS(w, r)
+		if handled {
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			ct := r.Header.Get("Content-Type")
 			upload := isUpload(r) && strings.HasPrefix(ct, "multipart/form-data")
-			if r.ContentLength != 0 && !upload && !strings.HasPrefix(ct, "application/json") {
+			recording := isRecording(r) && strings.HasPrefix(ct, "audio/")
+			if r.ContentLength != 0 && !upload && !recording && !strings.HasPrefix(ct, "application/json") {
 				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "use application/json")
 				return
 			}
-			if origin := r.Header.Get("Origin"); origin != "" && !s.sameOrigin(origin, r) {
+			if origin := r.Header.Get("Origin"); origin != "" && !crossOK && !s.sameOrigin(origin, r) {
 				writeError(w, http.StatusForbidden, "bad_origin", "cross-origin request rejected")
 				return
 			}
 			limit := int64(1 << 20)
+			if recording {
+				limit = maxRecording + 1<<10
+			}
 			if strings.Contains(r.URL.Path, "/flows") {
 				limit = 2 << 20 // a flow graph may be up to 1 MB, plus run inputs
 			}
@@ -279,7 +292,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		} else {
 			h.Set("X-Frame-Options", "DENY")
 		}
-		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors "+ancestors+"; base-uri 'self'; form-action 'self'")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors "+ancestors+"; base-uri 'self'; form-action 'self'")
 		next.ServeHTTP(w, r)
 	})
 }
