@@ -55,8 +55,31 @@ func TestSSOLinksExistingAccountByEmail(t *testing.T) {
 	if err != nil || sess.Account.ID != ann.Account.ID {
 		t.Fatalf("by subject: %v", err)
 	}
-	// The password still works.
-	if _, err := s.Login(ctx, "ann@corp.com", "correct horse", ClientMeta{}); err != nil {
+	// Linking turns the old password off.
+	if _, err := s.Login(ctx, "ann@corp.com", "correct horse", ClientMeta{}); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("password must be off after linking, got %v", err)
+	}
+}
+
+func TestSSOLinkKillsPreHijackedPasswordAndSessions(t *testing.T) {
+	s, _ := newTestService(t)
+	ctx := context.Background()
+	attacker := register(t, s, "victim@corp.test") // registers the victim's address first
+	if _, err := s.LoginSSO(ctx, profile("victim@corp.test", "v1"), SSOPolicy{}, ClientMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Login(ctx, "victim@corp.test", "correct horse", ClientMeta{}); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("attacker password must fail, got %v", err)
+	}
+	if _, err := s.Refresh(ctx, attacker.RefreshToken, ClientMeta{}); !errors.Is(err, ErrRefreshInvalid) {
+		t.Fatalf("attacker refresh token must fail, got %v", err)
+	}
+	var n int
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_log WHERE action = 'account.password.disabled' AND actor_id = ?`, attacker.Account.ID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("audit entry: %d %v", n, err)
+	}
+	// SSO keeps working.
+	if _, err := s.LoginSSO(ctx, profile("victim@corp.test", "v1"), SSOPolicy{}, ClientMeta{}); err != nil {
 		t.Fatal(err)
 	}
 }

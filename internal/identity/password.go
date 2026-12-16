@@ -67,6 +67,11 @@ func (h *PasswordHasher) Hash(ctx context.Context, password string) (string, err
 
 // Verify checks password against a PHC hash in constant time.
 func (h *PasswordHasher) Verify(ctx context.Context, password, encoded string) (bool, error) {
+	if encoded == "" {
+		// No password set (SSO-only account): nothing matches. Burn the same time as a real check.
+		_, _ = h.Hash(ctx, password)
+		return false, nil
+	}
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false, errors.New("unsupported password hash")
