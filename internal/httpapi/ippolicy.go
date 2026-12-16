@@ -209,6 +209,9 @@ func accessPoint(r *http.Request) (point string, t netpolicy.Target, ok bool) {
 		return netpolicy.PointWeb, netpolicy.Target{By: netpolicy.ByCode, Ref: code}, true
 	case strings.HasPrefix(p, "/api/v1/service/"):
 		if k, ok := bearer(r); ok {
+			if strings.HasPrefix(k, "mkb-") {
+				return netpolicy.PointKnowledge, netpolicy.Target{By: netpolicy.ByKey, Ref: k}, true
+			}
 			return netpolicy.PointAPI, netpolicy.Target{By: netpolicy.ByKey, Ref: k}, true
 		}
 	case p == "/mcp":

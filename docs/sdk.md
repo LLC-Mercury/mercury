@@ -13,6 +13,7 @@
 
 - **`mk-…`** — ключ ассистента. Создаётся на вкладке «API» ассистента, работает с его опубликованной версией.
 - **`mf-…`** — ключ процесса. Создаётся на вкладке «API» процесса, запускает его опубликованную версию.
+- **`mkb-…`** — ключ баз знаний. Принадлежит орбите, создаётся на вкладке «API баз знаний» раздела «Базы знаний» (см. [Базы знаний](#базы-знаний-mkb)).
 
 Ключ показывается один раз, на сервере хранится только хэш. Передаётся заголовком
 `Authorization: Bearer <ключ>`. Удалённый ключ сразу перестаёт работать (`401 invalid_api_key`).
@@ -93,6 +94,126 @@
 | `error` | `{code, message}` — внутренний сбой; `done` после него не приходит |
 
 Разрыв соединения тоже останавливает прогон.
+
+### Базы знаний (`mkb-…`)
+
+API баз знаний работает отдельно от ассистентов и процессов: ключ принадлежит орбите и открывает её базы знаний
+(локальные и внешние). Ключи создаёт администратор на вкладке «API баз знаний» раздела «Базы знаний»
+(не больше 20 на орбиту). У ключа есть:
+
+- **название**;
+- **охват**: все базы орбиты или выбранный список (база вне охвата для ключа «не существует», `404 not_found`);
+- **права**: `read` (поиск и список баз) или `write` (ещё и документы);
+- **срок действия** (необязательный): после него ключ отвечает `401 api_key_expired`;
+- счётчик запросов и время последнего использования (видны в консоли).
+
+Ключ показывается один раз, на сервере хранится только хэш. Создание, изменение и отзыв ключа записываются в журнал аудита
+(`knowledge_key.create`, `knowledge_key.update`, `knowledge_key.revoke`).
+
+Все пути начинаются с `/api/v1/service/knowledge`. Лимит запросов тот же, что у других ключей Service API
+(600 в минуту на ключ), ошибки — в привычной форме `{"error": {"code", "message"}}`.
+
+```bash
+export MERCURY=https://mercury.example.com
+export KEY=mkb-...
+```
+
+| Метод и путь | Права | Что делает |
+| --- | --- | --- |
+| `GET /bases` | read | базы, доступные ключу: `id`, `name`, `description`, `kind` (`internal` или `external`), `documents` |
+| `POST /bases/{id}/search` | read | поиск по базе, в том числе внешней |
+| `GET /bases/{id}/documents` | write | список документов, `?offset=&limit=` (по умолчанию 20, не больше 100) |
+| `POST /bases/{id}/documents` | write | новый документ: файл (`multipart/form-data`, поле `file`) или JSON `{"name", "text"}` |
+| `GET /bases/{id}/documents/{docID}` | write | документ со статусом обработки |
+| `PUT /bases/{id}/documents/{docID}` | write | заменить содержимое (файл или `{"name", "text"}`) и обработать заново |
+| `DELETE /bases/{id}/documents/{docID}` | write | удалить документ (`204`) |
+| `GET /bases/{id}/documents/{docID}/chunks` | write | фрагменты документа, `?offset=&limit=` |
+
+Документы есть только у локальных баз: для внешней базы эти вызовы отвечают `409 external_base`, а ключ только на чтение — `403 key_read_only`.
+
+#### Поиск
+
+```bash
+curl $MERCURY/api/v1/service/knowledge/bases/$BASE/search \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"query": "как вернуть товар", "top_k": 5, "score_threshold": 0.3}'
+```
+
+Поля запроса: `query` (обязательно), `top_k` (1–50, по умолчанию — настройка базы), `score_threshold` (0–1),
+`rerank` (`false` отключает переранжирование базы; без поля — как настроено в базе) и `metadata_filter`
+(тот же фильтр по метаданным, что в «Тестировании поиска»: `{"all": [{"key": "lang", "op": "eq", "value": "ru"}]}`
+или `{"any": […]}`). Поиск тот же, что в консоли, с теми же режимами и порогами.
+
+```json
+{
+  "hits": [
+    {
+      "content": "Вернуть товар можно в течение 30 дней…",
+      "score": 0.82,
+      "document": {"id": "…", "name": "returns.md"},
+      "base_id": "…",
+      "metadata": null,
+      "page": 0,
+      "position": 3,
+      "citation": {"base_id": "…", "document_id": "…", "document_name": "returns.md", "position": 3}
+    }
+  ],
+  "citations": [{"base_id": "…", "document_id": "…", "document_name": "returns.md"}],
+  "took_ms": 12
+}
+```
+
+`citation` каждого попадания указывает источник; `citations` — те же источники без повторов. У попаданий из внешней базы
+`external: true`, а `document.id` может быть пустым. Если часть данных недоступна, в ответе есть `partial: true`;
+если переранжирование пропущено — `rerank_error`.
+
+#### Документы
+
+```bash
+# Файл
+curl $MERCURY/api/v1/service/knowledge/bases/$BASE/documents \
+  -H "Authorization: Bearer $KEY" -F file=@returns.pdf
+
+# Текст (имя без расширения получит .txt)
+curl $MERCURY/api/v1/service/knowledge/bases/$BASE/documents \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"name": "Доставка", "text": "Курьер привозит заказ за два дня."}'
+
+# Статус обработки: queued → parsing → chunking → embedding → ready (или error)
+curl $MERCURY/api/v1/service/knowledge/bases/$BASE/documents/$DOC -H "Authorization: Bearer $KEY"
+
+# Заменить и обработать заново (ID документа сохраняется)
+curl -X PUT $MERCURY/api/v1/service/knowledge/bases/$BASE/documents/$DOC \
+  -H "Authorization: Bearer $KEY" -F file=@returns-v2.pdf
+
+curl $MERCURY/api/v1/service/knowledge/bases/$BASE/documents/$DOC/chunks -H "Authorization: Bearer $KEY"
+curl -X DELETE $MERCURY/api/v1/service/knowledge/bases/$BASE/documents/$DOC -H "Authorization: Bearer $KEY"
+```
+
+Ответ на создание и замену — документ со статусом `queued`: обработка идёт в фоне по конвейеру базы, и результат
+можно дождаться опросом `GET …/documents/{docID}`. Загрузка проходит через проверку файлов орбиты (`422 file_rejected`)
+и действуют те же ограничения, что в консоли: размер файла (`413 too_large`), число документов и объём хранилища по тарифу
+(`402 plan_limit`, без подробностей о тарифе: снаружи видно только, что лимит исчерпан) и лимит расходов (`402 spend_limit_reached`).
+Тело JSON ограничено 1 МБ, для больших файлов используйте `multipart`.
+
+Коды, специфичные для этого API: `401 api_key_expired`, `403 key_read_only`, `403 ip_not_allowed`, `409 external_base`.
+
+#### Ограничение по IP
+
+У ключа есть своя точка доступа **«API баз знаний»** (`knowledge`): в консоли у ключа кнопка «Ограничения по IP»
+подключает к нему IP-политики орбиты (раздел «Безопасность»), так же как у приложений. Это сделано на уровне ключа,
+а не орбиты, чтобы каждая система получала только свои адреса: ключ внешнего сервиса можно ограничить его подсетью,
+не затрагивая остальные. Без политик ключ доступен с любого адреса. Проверка идёт до проверки самого ключа
+(`403 ip_not_allowed`), так что посторонний ничего не узнаёт о ключе. Через API политики назначаются запросом
+`PUT /api/v1/orbits/{orbit}/apps/{keyID}/ip-policies/knowledge` с `{"policy_ids": […]}` (идентификатор ключа — `id` из списка
+`GET /api/v1/orbits/{orbit}/knowledge-keys`); при отзыве ключа назначения удаляются.
+
+#### Управление ключами
+
+Для администраторов, с токеном сессии (не с ключом `mkb-`): `GET`, `POST /api/v1/orbits/{orbit}/knowledge-keys`,
+`PATCH`, `DELETE /api/v1/orbits/{orbit}/knowledge-keys/{keyID}`. Тело создания:
+`{"name", "access": "read"|"write", "all_bases": true|false, "library_ids": […], "expires_at": "2030-01-31T23:59:59Z"}`;
+ответ содержит `key` и единственный раз `secret`. В `PATCH` можно изменить любое из этих полей, `"expires_at": ""` снимает срок.
 
 ### MCP
 
