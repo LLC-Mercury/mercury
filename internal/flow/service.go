@@ -22,6 +22,8 @@ import (
 	"mercury/internal/blob"
 	"mercury/internal/identity"
 	"mercury/internal/llm"
+	"mercury/internal/moderation"
+	"mercury/internal/secrets"
 	"mercury/internal/store"
 )
 
@@ -81,6 +83,8 @@ type VersionInfo struct {
 // Service stores flows and runs them.
 type Service struct {
 	db    *store.DB
+	keys  *secrets.Keyring // nil: secret variables are refused
+	guard moderation.Guard // nil: no content moderation
 	roles Roles
 	svc   Services
 	log   *slog.Logger
@@ -168,6 +172,11 @@ type Options struct {
 	// OutputsDir is the local directory used when Blobs is nil. Both empty
 	// keeps only a preview in the trace.
 	OutputsDir string
+	// Keys encrypts secret environment variables; nil refuses them.
+	Keys *secrets.Keyring
+	// Moderator checks the questions and answers of apps that switched
+	// content moderation on; nil turns it off.
+	Moderator moderation.Guard
 }
 
 // New creates the service and marks runs whose lease ran out as
@@ -186,7 +195,7 @@ func New(db *store.DB, roles Roles, svc Services, o Options) *Service {
 	if o.WaitTick <= 0 {
 		o.WaitTick = 5 * time.Second
 	}
-	s := &Service{db: db, roles: roles, svc: svc, log: o.Log, now: o.Now,
+	s := &Service{db: db, keys: o.Keys, guard: o.Moderator, roles: roles, svc: svc, log: o.Log, now: o.Now,
 		sem: make(chan struct{}, o.MaxRuns), active: map[string]*activeRun{}, leaseEvery: runLeaseRenew,
 		notifier: o.Notifier, publicURL: strings.TrimRight(o.PublicURL, "/"), waitTick: o.WaitTick, blobs: o.Blobs}
 	if s.blobs == nil && o.OutputsDir != "" {
@@ -406,7 +415,8 @@ func runShape(g *Graph) string {
 	b, _ := json.Marshal(struct {
 		N []n
 		E []Edge
-	}{nodes, g.Edges})
+		V []EnvVar
+	}{nodes, g.Edges, g.Env})
 	return string(b)
 }
 
@@ -436,7 +446,23 @@ func (s *Service) Get(ctx context.Context, orbitID, actor, id string) (*Flow, er
 	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
 		return nil, err
 	}
-	return s.get(ctx, orbitID, id)
+	return s.pub(ctx, orbitID, id)
+}
+
+// pub is get for callers outside the service: secrets are masked.
+func (s *Service) pub(ctx context.Context, orbitID, id string) (*Flow, error) {
+	f, err := s.get(ctx, orbitID, id)
+	if err != nil {
+		return nil, err
+	}
+	return masked(f), nil
+}
+
+// masked returns a copy of f whose graph is safe to send to a browser.
+func masked(f *Flow) *Flow {
+	c := *f
+	c.Graph = f.Graph.Masked()
+	return &c
 }
 
 func (s *Service) get(ctx context.Context, orbitID, id string) (*Flow, error) {
@@ -479,7 +505,7 @@ func (s *Service) Create(ctx context.Context, orbitID, actor string, in CreateIn
 	if err != nil {
 		return nil, err
 	}
-	return s.get(ctx, orbitID, id)
+	return s.pub(ctx, orbitID, id)
 }
 
 func starter(in CreateInput) *Graph {
@@ -522,6 +548,10 @@ type SaveInput struct {
 	Revision    int             `json:"revision"`
 	Name        *string         `json:"name,omitempty"`
 	Description *string         `json:"description,omitempty"`
+	// AdoptEnv lets the graph's own environment replace the draft's: set by
+	// an import (a blueprint, a template), whose secrets arrive empty. A
+	// plain save never changes the environment (see SetEnv).
+	AdoptEnv bool `json:"-"`
 }
 
 // Save stores the draft if nobody saved since revision in.Revision.
@@ -562,6 +592,13 @@ func (s *Service) Save(ctx context.Context, orbitID, actor, id string, in SaveIn
 		if err != nil {
 			return nil, validation("graph", "invalid", err.Error())
 		}
+		if in.AdoptEnv && len(g.Env) > 0 {
+			if g.Env, err = s.sealEnv(ctx, orbitID, id, g.Env, cur.Graph.Env); err != nil {
+				return nil, err
+			}
+		} else {
+			g.Env = cloneEnv(cur.Graph.Env)
+		}
 		b, _ := json.Marshal(g)
 		graph = string(b)
 	}
@@ -580,7 +617,7 @@ func (s *Service) Save(ctx context.Context, orbitID, actor, id string, in SaveIn
 		}
 		return nil, &ConflictError{Revision: latest.Revision}
 	}
-	return s.get(ctx, orbitID, id)
+	return s.pub(ctx, orbitID, id)
 }
 
 // Delete removes a flow with its versions and runs.
@@ -633,7 +670,7 @@ func (s *Service) Publish(ctx context.Context, orbitID, actor, id, notes string)
 		// equals the live version's has nothing new to publish.
 		var liveJSON string
 		if err := s.db.R.QueryRowContext(ctx, `SELECT graph_json FROM flow_versions WHERE id = ?`, f.Live.ID).Scan(&liveJSON); err == nil && sameStored(string(raw), liveJSON) {
-			return f, nil
+			return masked(f), nil
 		}
 	}
 	vid, now := newID(), s.now().UnixMilli()
@@ -652,7 +689,7 @@ func (s *Service) Publish(ctx context.Context, orbitID, actor, id, notes string)
 	if err != nil {
 		return nil, err
 	}
-	return s.get(ctx, orbitID, id)
+	return s.pub(ctx, orbitID, id)
 }
 
 // Versions lists published versions, newest first.
@@ -697,7 +734,7 @@ func (s *Service) Restore(ctx context.Context, orbitID, actor, id, versionID str
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, identity.ErrNotFound
 	}
-	return s.get(ctx, orbitID, id)
+	return s.pub(ctx, orbitID, id)
 }
 
 // ---- runs ----
@@ -747,8 +784,9 @@ type runMeta struct {
 	graphJSON                              string // the draft graph, kept with a paused draft run
 	source, endUser, convID                string
 	limits                                 Limits
-	activeMS                               int64 // time spent running before this part
-	hadWaits                               bool  // waits were stored for this run before this part
+	activeMS                               int64  // time spent running before this part
+	hadWaits                               bool   // waits were stored for this run before this part
+	modNote                                string // what content moderation noted about the question (a checker failure)
 }
 
 // Run runs a flow from the console. onStart is called once the run is
@@ -795,6 +833,10 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 	if cg == nil {
 		return nil, &InvalidError{Issues: issues}
 	}
+	env, secretVals, err := s.openEnv(ctx, orbitID, id, g.Env)
+	if err != nil {
+		return nil, validation("env", "unreadable", err.Error())
+	}
 	start := cg.start.spec.(*startNode)
 	inputs, err := start.cleanInputs(in.Inputs)
 	if err != nil {
@@ -835,6 +877,7 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 	var history []llm.Message
 	convID := ""
 	newConv := false
+	dialogue := 1
 	if f.Kind == "chat" {
 		if in.ConversationID != "" {
 			if err := s.ownConversation(ctx, id, actor, in.EndUser, in.ConversationID); err != nil {
@@ -843,6 +886,10 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 			convID = in.ConversationID
 			if history, err = s.history(ctx, convID); err != nil {
 				return nil, err
+			}
+			var done int
+			if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM flow_runs WHERE conversation_id = ?`, convID).Scan(&done); err == nil {
+				dialogue = done + 1
 			}
 		} else {
 			convID, newConv = newID(), true
@@ -900,11 +947,27 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 		m.graphJSON = string(raw)
 	}
 	rs := &runState{id: runID, flowID: id, orbitID: orbitID, source: in.Source, g: cg, svc: s.svc, limits: limits,
-		history: history, streamed: map[string]bool{}, now: s.now}
+		history: history, streamed: map[string]bool{}, now: s.now, red: newRedactor(secretVals)}
 	root := newScope(nil)
-	root.set("sys", map[string]any{"query": query, "conversation_id": convID, "user": user, "run_id": runID,
-		"flow_id": id, "now": started.UTC().Format(time.RFC3339)})
+	root.set("sys", sysInput{runID: runID, flowID: id, source: in.Source, user: user, query: query, convID: convID,
+		appVersion: versionLabel(f.Live, in.Live), started: started, dialogue: dialogue}.values())
+	root.set("env", env)
 	root.set(cg.start.ID, inputs)
+
+	// Content moderation of the question: a flagged one never starts the graph.
+	if s.guard != nil {
+		if modIn, _ := s.guard.Active(ctx, orbitID, id); modIn {
+			v := s.guard.Check(ctx, orbitID, id, moderation.PointInput, moderationInput(f.Kind, query, inputs))
+			if v.Flagged {
+				res := s.moderatedInput(m, rs, v, onEvent)
+				if convID != "" {
+					_, _ = s.db.W.ExecContext(context.WithoutCancel(ctx), `UPDATE flow_conversations SET updated_at = ? WHERE id = ?`, s.now().UnixMilli(), convID)
+				}
+				return res, nil
+			}
+			m.modNote = labelled(moderation.PointInput, v)
+		}
+	}
 
 	res := s.execute(ctx, m, rs, root, rs.newSched("", nil), nil, onEvent)
 	if convID != "" {
@@ -933,6 +996,13 @@ func (s *Service) execute(ctx context.Context, m *runMeta, rs *runState, root *s
 	entry := &activeRun{orbitID: m.orbitID, flowID: m.flowID, endUser: m.endUser, cancel: func() { stop(errStopRequested) }}
 	s.register(m.runID, entry)
 	defer s.deregister(m.runID, entry)
+
+	// With output moderation on, the answer is held until it has been checked.
+	modOut := false
+	if s.guard != nil {
+		_, modOut = s.guard.Active(ctx, m.orbitID, m.flowID)
+		rs.hold = modOut
+	}
 
 	rec := &recorder{s: s, runID: m.runID}
 	rs.emit = func(e Event) {
@@ -972,11 +1042,17 @@ func (s *Service) execute(ctx context.Context, m *runMeta, rs *runState, root *s
 		}
 	}
 	rec.wait()
+	rs.flushAnswer()
 
-	res := &RunResult{RunID: m.runID, ConversationID: m.convID, Status: "succeeded", Outputs: rs.outputs,
-		Answer: rs.answer.String(), Usage: rs.usage, Steps: int(rs.steps.Load())}
+	res := &RunResult{RunID: m.runID, ConversationID: m.convID, Status: "succeeded", Outputs: rs.red.mapValue(rs.outputs),
+		Answer: rs.red.text(rs.answer.String()), Usage: rs.usage, Steps: int(rs.steps.Load())}
 	if res.Outputs == nil {
 		res.Outputs = map[string]any{}
+	}
+	if modOut {
+		s.moderateOutput(ctx, m, rs, res)
+	} else if m.modNote != "" {
+		s.markModeration(m.runID, "", m.modNote)
 	}
 	if !rs.unpriced && rs.cost > 0 || (!rs.unpriced && (rs.usage.InputTokens+rs.usage.OutputTokens) > 0) {
 		c := float64(rs.cost) / 1e6
@@ -1017,6 +1093,7 @@ func (s *Service) execute(ctx context.Context, m *runMeta, rs *runState, root *s
 			res.ErrorNode, res.ErrorCode = ne.Node, ne.Code
 		}
 	}
+	res.Error = rs.red.text(res.Error)
 	s.finish(m.runID, res)
 	if m.hadWaits || len(rs.newWaits) > 0 {
 		s.closeWaits(m.runID)

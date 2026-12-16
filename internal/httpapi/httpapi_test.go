@@ -24,6 +24,9 @@ import (
 	"mercury/internal/studio"
 )
 
+// testKeyring is the key ring of the env being built (tests are not parallel).
+var testKeyring *secrets.Keyring
+
 type env struct {
 	srv    *httptest.Server
 	client *http.Client
@@ -45,6 +48,7 @@ func newEnv(t *testing.T, opts ...func(*Deps)) *env {
 	key := make([]byte, 32)
 	rand.Read(key)
 	kr, _ := secrets.NewKeyring(key)
+	testKeyring = kr
 	ids, err := identity.NewService(db, kr, identity.NewPasswordHasher(2), nil)
 	if err != nil {
 		t.Fatal(err)

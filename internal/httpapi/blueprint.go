@@ -78,7 +78,8 @@ func (s *Server) exportApp(r *http.Request, orbitID, appID string) (*exported, e
 		if err != nil {
 			return nil, err
 		}
-		x.raw, _ = json.Marshal(f.Graph)
+		// Secret variables go out empty: a file, a template or a publication never carries one.
+		x.raw, _ = json.Marshal(f.Graph.ForExport())
 		x.description = f.Description
 	}
 	site, err := s.d.Launch.Site(r.Context(), orbitID, accountID(r), appID)
@@ -210,7 +211,7 @@ func (s *Server) createApp(ctx context.Context, orbitID, actor string, p *bluepr
 		if err != nil {
 			return "", err
 		}
-		if _, err := s.d.Flows.Save(ctx, orbitID, actor, f.ID, flow.SaveInput{Graph: p.Body, Revision: f.Revision}); err != nil {
+		if _, err := s.d.Flows.Save(ctx, orbitID, actor, f.ID, flow.SaveInput{Graph: p.Body, Revision: f.Revision, AdoptEnv: true}); err != nil {
 			_ = s.d.Flows.Delete(ctx, orbitID, actor, f.ID)
 			return "", err
 		}

@@ -14,6 +14,9 @@ import {
 } from "@xyflow/react";
 import { AnimatePresence, m } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EnvPanel } from "./EnvPanel";
+import { useEnvText } from "./envStrings";
+import type { EnvVar } from "./envModel";
 import { ApiError, api, type Flow, type FlowEdge, type FlowGraph, type FlowIssue, type FlowNode, type FlowVersion, type Orbit, type Provider } from "../api";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
@@ -78,6 +81,7 @@ function normalize(g?: FlowGraph): FlowGraph {
 
 function Editor({ orbit, flowId, providers, view: section, insights, onClose }: Props) {
   const ft = useFlowText();
+  const et = useEnvText();
   const ct = useCollabText();
   const st = useShellText();
   const { t } = useI18n();
@@ -90,6 +94,8 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
   const [flow, setFlow] = useState<Flow | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [graph, setGraph] = useState<FlowGraph>(emptyGraph);
+  // The draft's environment variables (secrets masked). They are not part of the shared document: PUT /env changes them.
+  const [env, setEnv] = useState<EnvVar[]>([]);
   const [name, setName] = useState("");
   // The canvas is the editor (the run history, variables and versions are panels of it);
   // every other section is a page.
@@ -121,7 +127,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
   useEffect(() => {
     api.meta().then((m) => setPython(!!m.python), () => {});
   }, []);
-  const [menu, setMenu] = useState<"add" | "check" | "versions" | null>(null);
+  const [menu, setMenu] = useState<"add" | "check" | "versions" | "env" | null>(null);
   const sn = useSnippetText();
   const [snippetDlg, setSnippetDlg] = useState<SnippetDialog>(null);
   // An old link to the versions asks for the panel; the history and the variables are read by the run panel.
@@ -161,6 +167,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
         if (my !== loadSeq.current) return;
         setFlow(f);
         setName(f.name);
+        setEnv(f.graph?.env ?? []);
         const g = normalize(f.graph);
         setGraph(g);
         latest.current.graph = g;
@@ -232,6 +239,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
           if (f.revision < (latest.current.flow?.revision ?? 0)) return;
           latest.current.flow = { ...f, graph: undefined };
           setFlow({ ...f, graph: undefined });
+          setEnv(f.graph?.env ?? []);
         },
         () => {},
       );
@@ -246,6 +254,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
     try {
       const theirs = await api.flow(orbit.id, flowId);
       const tg = normalize(theirs.graph);
+      setEnv(theirs.graph?.env ?? []);
       r.mergeDraft(baseGraph.current, tg, theirs.name);
       baseGraph.current = tg;
       const meta = { ...theirs, graph: undefined };
@@ -731,7 +740,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
 
   const renameNode = (from: string, to: string): boolean => {
     const g = latest.current.graph;
-    if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(to) || ["sys", "loop", "item", "index"].includes(to) || g.nodes.some((n) => n.id === to)) return false;
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(to) || ["sys", "env", "loop", "item", "index"].includes(to) || g.nodes.some((n) => n.id === to)) return false;
     const re = new RegExp(`\\{\\{(\\s*)${from}(?=[.\\s}])`, "g");
     const fix = (v: unknown) => JSON.parse(JSON.stringify(v).replace(re, (_m, sp) => `{{${sp}${to}`));
     const nodes = g.nodes.map((n) => ({
@@ -771,7 +780,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
     if (s.inputs.length === 0) return insertSnippet(s, {});
     const g = latest.current.graph;
     const after = selected.size === 1 ? g.nodes.find((n) => selected.has(n.id)) : undefined;
-    setSnippetDlg({ kind: "insert", snippet: s, variables: scopeVariables(g, latest.current.flow?.kind ?? "flow", after, ft.sys) });
+    setSnippetDlg({ kind: "insert", snippet: s, variables: scopeVariables(g, latest.current.flow?.kind ?? "flow", after, ft.sys, env) });
   };
 
   const insertSnippet = (s: Snippet, mapping: Record<string, string>) => {
@@ -892,6 +901,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
 
   const restoreVersion = (f: Flow) => {
     const g = normalize(f.graph);
+    setEnv(f.graph?.env ?? []);
     roomRef.current?.stopCapturing();
     put(g);
     setFlow({ ...f, graph: undefined });
@@ -1145,6 +1155,12 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
             >
               <Icon name="code" />
             </button>
+            <button className="btn-icon" title={et.button} aria-label={et.button} aria-expanded={menu === "env"} onClick={() => setMenu(menu === "env" ? null : "env")}>
+              <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+                <path d="M6 3C4.5 3 4 4 4 5.2v1.3C4 7.5 3.5 8.5 2.5 9c1 .5 1.5 1.5 1.5 2.5v1.3C4 14 4.5 15 6 15M12 3c1.5 0 2 1 2 2.2v1.3c0 1 .5 2 1.5 2.5-1 .5-1.5 1.5-1.5 2.5v1.3c0 1.2-.5 2.2-2 2.2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                <circle cx="9" cy="9" r="1.3" fill="currentColor" />
+              </svg>
+            </button>
             <button className="btn-icon" title={st.tbVersions} aria-label={st.tbVersions} aria-expanded={menu === "versions"} onClick={() => setMenu(menu === "versions" ? null : "versions")}>
               <Icon name="versions" />
             </button>
@@ -1182,6 +1198,28 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
                   </div>
                 ))}
                 <SnippetPaletteGroup orbitId={orbit.id} onPick={pickSnippet} />
+              </m.div>
+            )}
+            {menu === "env" && (
+              <m.div key="env" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.15 }}>
+                <EnvPanel
+                  orbitId={orbit.id}
+                  flowId={flowId}
+                  kind={flow.kind}
+                  canEdit={canEdit}
+                  env={env}
+                  beforeSave={() => {
+                    window.clearTimeout(timer.current);
+                    return saveNow(true);
+                  }}
+                  onSaved={(next, rev) => {
+                    setEnv(next);
+                    setFlow((cur) => (cur ? { ...cur, revision: Math.max(cur.revision, rev) } : cur));
+                    if (latest.current.flow) latest.current.flow = { ...latest.current.flow, revision: Math.max(latest.current.flow.revision, rev) };
+                    refreshMeta();
+                  }}
+                  onClose={() => setMenu(null)}
+                />
               </m.div>
             )}
             {menu === "versions" && <Versions key="versions" orbitId={orbit.id} flowId={flowId} canEdit={canEdit} draft={graph} onRestore={restoreVersion} />}
@@ -1269,6 +1307,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
                 flowId={flowId}
                 view={view}
                 beforeRun={beforeRun}
+                env={env}
               />
             ) : (
               <RunPanel

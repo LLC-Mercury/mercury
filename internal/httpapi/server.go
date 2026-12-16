@@ -29,6 +29,7 @@ import (
 	"mercury/internal/logarchive"
 	"mercury/internal/marketplace"
 	"mercury/internal/metrics"
+	"mercury/internal/moderation"
 	"mercury/internal/netpolicy"
 	"mercury/internal/notify"
 	"mercury/internal/onboarding"
@@ -75,6 +76,8 @@ type Deps struct {
 	LogArchive *logarchive.Service
 	// Onboarding keeps the "Get started" checklist state; built on DB when nil.
 	Onboarding *onboarding.Service
+	// Moderation keeps the content moderation settings of apps; nil turns the endpoints off.
+	Moderation *moderation.Service
 	// MaxUpload is the largest document upload in bytes.
 	MaxUpload int64
 	Bus       *events.Bus
@@ -229,6 +232,10 @@ func build(d Deps) (*Server, http.Handler) {
 		s.snippetRoutes(api)
 		s.collabRoutes(api)
 		s.waitRoutes(api)
+		s.envRoutes(api)
+	}
+	if d.Moderation != nil {
+		s.registerModeration(api)
 	}
 	if d.Triggers != nil {
 		s.triggerRoutes(api)

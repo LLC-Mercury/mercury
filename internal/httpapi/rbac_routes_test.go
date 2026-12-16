@@ -19,6 +19,7 @@ import (
 	"mercury/internal/jobs"
 	"mercury/internal/library"
 	"mercury/internal/metrics"
+	"mercury/internal/moderation"
 	"mercury/internal/notify"
 	"mercury/internal/secrets"
 	"mercury/internal/store/storetest"
@@ -51,6 +52,7 @@ func fullServer(t *testing.T) *Server {
 	st := studio.New(db, kr, ids, cl, nil)
 	q := jobs.NewQueue(db, log)
 	flows := flow.New(db, ids, nil, flow.Options{Log: log})
+	mod := moderation.New(db, kr, ids, moderation.Options{Client: cl, Log: log})
 	conns := connector.New(db, kr, ids, cl, connector.Options{Log: log})
 	t.Cleanup(conns.Close)
 	d := Deps{
@@ -58,9 +60,10 @@ func fullServer(t *testing.T) *Server {
 		SPA: http.NotFoundHandler(), Version: "test", PublicURL: "http://localhost", AllowSignup: true,
 		Library:    library.New(db, ids, st, q, library.Options{FilesDir: filepath.Join(t.TempDir(), "files"), Log: log}),
 		Connectors: conns, Flows: flows,
-		Triggers: trigger.New(db, kr, ids, flows, q, trigger.Options{Log: log}),
-		Billing:  billing.New(db, nil, billing.Options{}),
-		Notify:   notify.New(db, kr, ids, notify.Options{Client: cl, Log: log}),
+		Triggers:   trigger.New(db, kr, ids, flows, q, trigger.Options{Log: log}),
+		Billing:    billing.New(db, nil, billing.Options{}),
+		Notify:     notify.New(db, kr, ids, notify.Options{Client: cl, Log: log}),
+		Moderation: mod,
 	}
 	s, _ := build(d)
 	return s

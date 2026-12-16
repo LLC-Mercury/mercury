@@ -2309,3 +2309,130 @@ span.var-fold {
 .flow-page .flow-pop.versions[data-compare] {
   max-width: 880px;
 }
+
+/* Environment panel */
+.env-panel {
+  width: min(680px, calc(100vw - 48px));
+  max-height: min(72vh, 640px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.env-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.env-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.env-tab {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: none;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.env-tab[aria-selected="true"] {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.env-body {
+  overflow: auto;
+  padding-top: 12px;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+
+.env-list,
+.env-sys {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.env-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.2fr) 110px minmax(140px, 1.6fr) auto;
+  align-items: end;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.env-row .field select {
+  height: 44px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.env-issue {
+  grid-column: 1 / -1;
+  margin: 0;
+  min-height: 0;
+  font-size: 0.8125rem;
+}
+
+.env-secret {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.env-secret input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.env-masked {
+  flex: 1;
+  letter-spacing: 0.15em;
+  color: var(--muted);
+}
+
+.env-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.env-sys li {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.env-sys p {
+  margin: 4px 0 0;
+}
+
+.env-sys-type {
+  margin-left: 8px;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .env-row {
+    grid-template-columns: 1fr 1fr;
+  }
+}

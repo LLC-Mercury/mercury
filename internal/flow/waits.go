@@ -138,6 +138,9 @@ func (s *Service) pause(m *runMeta, rs *runState, sch *sched, root *scope, res *
 	snap.Limits.MaxSteps, snap.Limits.TimeoutMS, snap.Limits.Parallel = m.limits.MaxSteps, m.limits.Timeout.Milliseconds(), m.limits.Parallel
 	root.mu.RLock()
 	for k, v := range root.vals {
+		if k == "env" {
+			continue // secrets are read again from the graph on resume, never saved in clear
+		}
 		snap.Values[k] = v
 	}
 	root.mu.RUnlock()
@@ -147,9 +150,15 @@ func (s *Service) pause(m *runMeta, rs *runState, sch *sched, root *scope, res *
 	for _, n := range sch.ready {
 		snap.Ready = append(snap.Ready, n.ID)
 	}
-	state, err := json.Marshal(snap)
+	stateRaw, err := json.Marshal(snap)
 	if err != nil {
 		return nil, nil, err
+	}
+	state := string(stateRaw)
+	if rs.red != nil {
+		if state, err = s.sealState(context.WithoutCancel(context.Background()), m.orbitID, m.runID, stateRaw); err != nil {
+			return nil, nil, err
+		}
 	}
 	var graph any
 	if m.versionID == "" {
@@ -173,7 +182,7 @@ func (s *Service) pause(m *runMeta, rs *runState, sch *sched, root *scope, res *
 		list = list[:0]
 		if _, err := tx.ExecContext(ctx, `INSERT INTO flow_run_state(run_id, state_json, graph_json, updated_at) VALUES (?, ?, ?, ?)
 			ON CONFLICT(run_id) DO UPDATE SET state_json = excluded.state_json, graph_json = excluded.graph_json, updated_at = excluded.updated_at`,
-			m.runID, string(state), graph, now.UnixMilli()); err != nil {
+			m.runID, state, graph, now.UnixMilli()); err != nil {
 			return err
 		}
 		for _, w := range rs.newWaits {
@@ -408,6 +417,10 @@ func (s *Service) resumeParts(ctx context.Context, m *runMeta, stateJSON, graphJ
 		return res
 	}
 	var snap snapshot
+	stateJSON, err := s.openState(context.WithoutCancel(ctx), m.orbitID, m.runID, stateJSON)
+	if err != nil {
+		return fail("the saved state of the run cannot be read")
+	}
 	if err := json.Unmarshal([]byte(stateJSON), &snap); err != nil {
 		return fail("the saved state of the run cannot be read")
 	}
@@ -440,14 +453,20 @@ func (s *Service) resumeParts(ctx context.Context, m *runMeta, stateJSON, graphJ
 	}
 	m.activeMS = snap.ActiveMS
 
+	env, secretVals, err := s.openEnv(ctx, m.orbitID, m.flowID, g.Env)
+	if err != nil {
+		return fail("the environment of the run cannot be read")
+	}
 	rs := &runState{id: m.runID, flowID: m.flowID, orbitID: m.orbitID, source: m.source, g: cg, svc: s.svc, limits: m.limits,
-		streamed: map[string]bool{}, now: s.now, outputs: snap.Outputs, usage: snap.Usage, cost: snap.Cost, unpriced: snap.Unpriced}
+		streamed: map[string]bool{}, now: s.now, outputs: snap.Outputs, usage: snap.Usage, cost: snap.Cost, unpriced: snap.Unpriced,
+		red: newRedactor(secretVals)}
 	rs.steps.Store(snap.Steps)
 	rs.seq.Store(snap.Seq)
 	root := newScope(nil)
 	for k, v := range snap.Values {
 		root.set(k, v)
 	}
+	root.set("env", env)
 	sch := &sched{r: rs, state: map[*Edge]int{}, pending: map[string]int{}, waits: map[string]string{}}
 	for _, n := range cg.order {
 		if n.Parent != "" {

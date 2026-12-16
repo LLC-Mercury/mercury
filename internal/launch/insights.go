@@ -281,39 +281,45 @@ func (s *Service) appStats(ctx context.Context, orbitID string, since int64) ([]
 
 // Turn is one question and answer, or one flow run, in the logs.
 type Turn struct {
-	ID             string    `json:"id"`
-	AppID          string    `json:"app_id"`
-	AppName        string    `json:"app_name"`
-	Kind           string    `json:"kind"`
-	ConversationID string    `json:"conversation_id,omitempty"`
-	Source         string    `json:"source"`
-	User           string    `json:"user"`
-	Query          string    `json:"query"`
-	Inputs         string    `json:"inputs,omitempty"`
-	Answer         string    `json:"answer"`
-	Status         string    `json:"status"`
-	Error          string    `json:"error,omitempty"`
-	TokensIn       int64     `json:"tokens_in"`
-	TokensOut      int64     `json:"tokens_out"`
-	Cost           *float64  `json:"cost,omitempty"`
-	LatencyMS      int64     `json:"latency_ms"`
-	Rating         int       `json:"rating,omitempty"`
-	Comment        string    `json:"comment,omitempty"`
-	Annotated      bool      `json:"annotated,omitempty"`
+	ID             string   `json:"id"`
+	AppID          string   `json:"app_id"`
+	AppName        string   `json:"app_name"`
+	Kind           string   `json:"kind"`
+	ConversationID string   `json:"conversation_id,omitempty"`
+	Source         string   `json:"source"`
+	User           string   `json:"user"`
+	Query          string   `json:"query"`
+	Inputs         string   `json:"inputs,omitempty"`
+	Answer         string   `json:"answer"`
+	Status         string   `json:"status"`
+	Error          string   `json:"error,omitempty"`
+	TokensIn       int64    `json:"tokens_in"`
+	TokensOut      int64    `json:"tokens_out"`
+	Cost           *float64 `json:"cost,omitempty"`
+	LatencyMS      int64    `json:"latency_ms"`
+	Rating         int      `json:"rating,omitempty"`
+	Comment        string   `json:"comment,omitempty"`
+	Annotated      bool     `json:"annotated,omitempty"`
+	// Moderated is "input" or "output" when content moderation flagged the
+	// turn; ModerationNote is the reason or the checker's own error.
+	Moderated      string    `json:"moderated,omitempty"`
+	ModerationNote string    `json:"moderation_note,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 
 // LogFilter narrows the logs.
 type LogFilter struct {
-	AppID    string
-	Source   string // console, web, api, mcp, trigger, agent
-	Rating   string // like, dislike, rated
-	Status   string // error
-	Query    string
-	Since    int64  // unix ms; 0 means no lower bound
-	Before   int64  // unix ms cursor; 0 means now
-	BeforeID string // id of the last turn shown, so turns sharing Before's millisecond are not skipped
-	Limit    int
+	AppID  string
+	Source string // console, web, api, mcp, trigger, agent
+	Rating string // like, dislike, rated
+	Status string // error
+	// Moderated keeps only the turns content moderation flagged.
+	Moderated bool
+	Query     string
+	Since     int64  // unix ms; 0 means no lower bound
+	Before    int64  // unix ms cursor; 0 means now
+	BeforeID  string // id of the last turn shown, so turns sharing Before's millisecond are not skipped
+	Limit     int
 }
 
 const turnsFrom = `(
@@ -321,14 +327,14 @@ const turnsFrom = `(
 		COALESCE(c.end_user, ac.email, '') AS who, m.query AS query, c.inputs_json AS inputs, m.answer AS answer,
 		CASE m.status WHEN 'done' THEN 'succeeded' ELSE m.status END AS status, m.error AS error,
 		m.tokens_in AS tin, m.tokens_out AS tout, m.cost_micros AS cost, m.latency_ms AS lat, CASE WHEN m.annotation_id IS NOT NULL THEN 1 ELSE 0 END AS ann,
-		m.created_at AS at, a.orbit_id AS orbit
+		m.created_at AS at, a.orbit_id AS orbit, m.moderated AS moderated, m.moderation_note AS modnote
 	FROM messages m JOIN conversations c ON c.id = m.conversation_id JOIN assistants a ON a.id = c.assistant_id
 	LEFT JOIN accounts ac ON ac.id = c.account_id
 	UNION ALL
 	SELECT r.id, f.id, f.name, CASE f.kind WHEN 'chat' THEN 'chat_flow' ELSE 'flow' END, COALESCE(r.conversation_id, ''), r.source,
 		COALESCE(r.end_user, ac.email, ''), r.query, r.inputs_json,
 		CASE WHEN r.answer != '' THEN r.answer ELSE r.outputs_json END,
-		r.status, r.error, r.tokens_in, r.tokens_out, r.cost_micros, r.elapsed_ms, 0, r.created_at, r.orbit_id
+		r.status, r.error, r.tokens_in, r.tokens_out, r.cost_micros, r.elapsed_ms, 0, r.created_at, r.orbit_id, r.moderated, r.moderation_note
 	FROM flow_runs r JOIN flows f ON f.id = r.flow_id LEFT JOIN accounts ac ON ac.id = r.account_id
 ) t LEFT JOIN feedback fb ON fb.target_id = t.id`
 
@@ -352,6 +358,9 @@ func (s *Service) turns(ctx context.Context, orbitID string, f LogFilter, full b
 	}
 	if f.Status == "error" {
 		where = append(where, "t.status IN ('error', 'failed', 'interrupted')")
+	}
+	if f.Moderated {
+		where = append(where, "t.moderated <> ''")
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		like := "%" + escapeLike(q) + "%"
@@ -379,7 +388,7 @@ func (s *Service) turns(ctx context.Context, orbitID string, f LogFilter, full b
 	}
 	args = append(args, limit)
 	return s.db.R.QueryContext(ctx, `SELECT t.id, t.app_id, t.app_name, t.kind, t.conv, t.source, t.who, t.query, t.inputs, `+answer+`,
-		t.status, t.error, t.tin, t.tout, t.cost, t.lat, t.ann, t.at, COALESCE(fb.rating, 0), COALESCE(fb.comment, '')
+		t.status, t.error, t.tin, t.tout, t.cost, t.lat, t.ann, t.at, COALESCE(fb.rating, 0), COALESCE(fb.comment, ''), t.moderated, t.modnote
 		FROM `+turnsFrom+` WHERE `+strings.Join(where, " AND ")+` ORDER BY t.at DESC, t.id DESC LIMIT ?`, args...)
 }
 
@@ -388,7 +397,7 @@ func scanTurn(rows *sql.Rows) (Turn, error) {
 	var cost sql.NullInt64
 	var at int64
 	err := rows.Scan(&t.ID, &t.AppID, &t.AppName, &t.Kind, &t.ConversationID, &t.Source, &t.User, &t.Query, &t.Inputs, &t.Answer,
-		&t.Status, &t.Error, &t.TokensIn, &t.TokensOut, &cost, &t.LatencyMS, &t.Annotated, &at, &t.Rating, &t.Comment)
+		&t.Status, &t.Error, &t.TokensIn, &t.TokensOut, &cost, &t.LatencyMS, &t.Annotated, &at, &t.Rating, &t.Comment, &t.Moderated, &t.ModerationNote)
 	if cost.Valid {
 		c := float64(cost.Int64) / 1e6
 		t.Cost = &c
@@ -430,7 +439,7 @@ func (s *Service) Conversation(ctx context.Context, orbitID, actor, convID strin
 		return nil, err
 	}
 	rows, err := s.db.R.QueryContext(ctx, `SELECT t.id, t.app_id, t.app_name, t.kind, t.conv, t.source, t.who, t.query, t.inputs, t.answer,
-		t.status, t.error, t.tin, t.tout, t.cost, t.lat, t.ann, t.at, COALESCE(fb.rating, 0), COALESCE(fb.comment, '')
+		t.status, t.error, t.tin, t.tout, t.cost, t.lat, t.ann, t.at, COALESCE(fb.rating, 0), COALESCE(fb.comment, ''), t.moderated, t.modnote
 		FROM `+turnsFrom+` WHERE t.orbit = ? AND t.conv = ? ORDER BY t.at LIMIT 1000`, orbitID, convID)
 	if err != nil {
 		return nil, err

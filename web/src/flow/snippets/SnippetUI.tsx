@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError, type FlowEdge, type FlowGraph, type FlowKind, type FlowNode, type FlowIssue } from "../../api";
 import { errorText } from "../../errors";
 import { useI18n } from "../../i18n";
+import { systemVarsFor } from "../envModel";
 import { outputsOf, type Var } from "../model";
 import { Glyph } from "../NodeCard";
 import { useFlowText } from "../strings";
@@ -204,7 +205,7 @@ export function SaveSnippetDialog(props: {
 }
 
 /** The values a snippet put after `after` (or at the start of the flow) can read. */
-export function scopeVariables(g: FlowGraph, kind: FlowKind, after: FlowNode | undefined, sys: Record<string, string>): Var[] {
+export function scopeVariables(g: FlowGraph, kind: FlowKind, after: FlowNode | undefined, sys: Record<string, string>, env: { name: string; type: string }[] = []): Var[] {
   const out: Var[] = [];
   const add = (n: FlowNode) => {
     for (const o of outputsOf(n)) out.push({ ref: `${n.id}.${o.name}`, node: n.id, nodeTitle: n.title, field: o.name, type: o.type });
@@ -227,8 +228,8 @@ export function scopeVariables(g: FlowGraph, kind: FlowKind, after: FlowNode | u
   } else {
     for (const n of g.nodes) if (n.type === "start" && !n.parent) add(n);
   }
-  const names = kind === "chat" ? ["query", "conversation_id", "user", "run_id", "now"] : ["user", "run_id", "flow_id", "now"];
-  for (const s of names) out.push({ ref: `sys.${s}`, node: "sys", nodeTitle: "sys", field: s, type: "string", hint: sys[s] });
+  for (const s of systemVarsFor(kind)) out.push({ ref: `sys.${s.name}`, node: "sys", nodeTitle: "sys", field: s.name, type: s.type, hint: sys[s.name] });
+  for (const v of env) out.push({ ref: `env.${v.name}`, node: "env", nodeTitle: "env", field: v.name, type: v.type === "number" ? "number" : "string" });
   return out;
 }
 
