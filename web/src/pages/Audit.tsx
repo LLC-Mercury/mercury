@@ -21,6 +21,7 @@ type Page = { data: Entry[]; next: string };
 const groups = [
   "account.*",
   "member.*",
+  "role.*",
   "invite.*",
   "provider.*",
   "apikey.*",

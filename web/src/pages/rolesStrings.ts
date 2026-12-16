@@ -1,0 +1,81 @@
+import { useI18n } from "../i18n";
+
+const ru = {
+  title: "Роли",
+  lead: "Своя роль — это базовая роль и доступ по разделам. Она может только сузить права, но не добавить новых: решает базовая роль, а выбранные разделы урезают её.",
+  none: "Нет собственных ролей. Базовые роли: администратор, редактор, наблюдатель.",
+  newRole: "Новая роль",
+  edit: "Изменить",
+  delete: "Удалить",
+  confirmDelete: "Удалить роль «{name}»? Её участники вернутся к базовой роли.",
+  name: "Название",
+  base: "Базовая роль",
+  baseHint: "Что разрешено на самом деле, решает она; разделы ниже могут только сузить.",
+  access: "Доступ по разделам",
+  area: "Раздел",
+  levels: { none: "Нет", view: "Просмотр", edit: "Правка" },
+  editNeedsBase: "Наблюдатель не может править",
+  areas: {
+    assistants: "Ассистенты",
+    flows: "Потоки",
+    libraries: "Базы знаний",
+    tools: "Инструменты",
+    launch: "Запуск: публичные страницы, аналитика, разметка, журнал диалогов",
+    spend: "Расходы и бюджет",
+    members: "Участники и роли",
+    settings: "Настройки: Orbit, провайдеры и ключи, журнал действий",
+  },
+  only: "Только выбранное",
+  onlyHint: "Не отмечено — доступно всё. Новые ассистенты, потоки и базы знаний такая роль создавать не сможет.",
+  onlyAll: "Всё",
+  onlyNone: "Пока ничего нет.",
+  save: "Сохранить",
+  cancel: "Отмена",
+  members: (n: number) => (n === 0 ? "никого" : `участников: ${n}`),
+  roleOf: "Своя роль",
+  plain: "Только базовая роль",
+  assignFor: "Своя роль для",
+};
+
+const en: typeof ru = {
+  title: "Roles",
+  lead: "A custom role is a base role plus access per area. It can only narrow what the base role allows, never add: the base role decides, and the areas you pick cut it down.",
+  none: "No custom roles yet. The base roles are admin, editor and viewer.",
+  newRole: "New role",
+  edit: "Edit",
+  delete: "Delete",
+  confirmDelete: "Delete the role “{name}”? Its members go back to the plain base role.",
+  name: "Name",
+  base: "Base role",
+  baseHint: "It decides what is really allowed; the areas below can only narrow it.",
+  access: "Access by area",
+  area: "Area",
+  levels: { none: "None", view: "View", edit: "Edit" },
+  editNeedsBase: "A viewer cannot edit",
+  areas: {
+    assistants: "Assistants",
+    flows: "Flows",
+    libraries: "Libraries",
+    tools: "Tools",
+    launch: "Launch: public pages, insights, annotations, conversation logs",
+    spend: "Spend and budget",
+    members: "Members and roles",
+    settings: "Settings: orbit, providers and keys, audit log",
+  },
+  only: "Only chosen items",
+  onlyHint: "Nothing ticked means everything. Such a role cannot create new assistants, flows or libraries.",
+  onlyAll: "Everything",
+  onlyNone: "Nothing here yet.",
+  save: "Save",
+  cancel: "Cancel",
+  members: (n: number) => (n === 0 ? "no members" : `members: ${n}`),
+  roleOf: "Custom role",
+  plain: "Plain base role",
+  assignFor: "Custom role for",
+};
+
+export type RolesText = typeof ru;
+
+export function useRolesText(): RolesText {
+  return useI18n().lang === "ru" ? ru : en;
+}

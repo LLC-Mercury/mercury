@@ -1,6 +1,7 @@
 import { AnimatePresence, m } from "motion/react";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import {
+  type Area,
   api,
   streamOrbit,
   type Account,
@@ -26,6 +27,7 @@ import { PlanTab } from "../billing/PlanTab";
 import { useBillingText } from "../billing/strings";
 import { useAuditText } from "./auditStrings";
 import { Members } from "./Members";
+import { useOrbitPermissions, type OrbitPermissions } from "./permissions";
 import { Notifications } from "./Notifications";
 import { OrbitGlyph } from "../components/OrbitGlyph";
 import { errorText } from "../errors";
@@ -81,6 +83,7 @@ export function Orbits({
   }, []);
 
   const current = orbits?.find((o) => o.id === selected) ?? null;
+  const perms = useOrbitPermissions(current?.id);
   const dateFmt = new Intl.DateTimeFormat(lang, {
     day: "numeric",
     month: "long",
@@ -90,7 +93,7 @@ export function Orbits({
   if (libraryView && current) {
     return (
       <LibraryPage
-        orbit={current}
+        orbit={perms.orbitFor(current, "libraries")}
         libraryId={libraryView.libraryId}
         providers={libraryView.providers}
         onClose={() => setLibraryView(null)}
@@ -108,7 +111,7 @@ export function Orbits({
         }
       >
         <FlowEditor
-          orbit={current}
+          orbit={perms.orbitFor(current, "flows")}
           flowId={flowView.flowId}
           providers={flowView.providers}
           onClose={() => setFlowView(null)}
@@ -120,7 +123,7 @@ export function Orbits({
   if (studio && current) {
     return (
       <AssistantStudio
-        orbit={current}
+        orbit={perms.orbitFor(current, "assistants")}
         assistantId={studio.assistantId}
         providers={studio.providers}
         onClose={() => setStudio(null)}
@@ -192,6 +195,7 @@ export function Orbits({
               <OrbitDetail
                 orbit={current}
                 account={account}
+                perms={perms}
                 created={dateFmt.format(new Date(current.created_at))}
                 onLeft={() => {
                   setSelected(null);
@@ -284,6 +288,7 @@ type Tab = "assistants" | "flows" | "libraries" | "tools" | "notify" | "provider
 function OrbitDetail(props: {
   orbit: Orbit;
   account: Account;
+  perms: OrbitPermissions;
   created: string;
   onLeft: () => void;
   onRoleChanged: () => void;
@@ -296,6 +301,7 @@ function OrbitDetail(props: {
   const {
     orbit,
     account,
+    perms,
     created,
     onLeft,
     onRoleChanged,
@@ -375,6 +381,7 @@ function OrbitDetail(props: {
         const about = (data as { account_id?: string } | null)?.account_id;
         if (about === account.id && type === "member.removed") return onLeft();
         if (about === account.id && type === "member.updated") onRoleChanged();
+        if (type === "role.updated" || type === "member.updated") perms.reload();
         if (
           type === "reset" ||
           type.startsWith("member.") ||
@@ -402,7 +409,7 @@ function OrbitDetail(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orbit.id, orbit.role]);
 
-  const tabs: [Tab, string, number][] = [
+  const allTabs: [Tab, string, number][] = [
     ["assistants", t.tabAssistants, assistants.length],
     ["flows", t.tabFlows, flows.length],
     ["libraries", t.tabLibraries, libraries.length],
@@ -416,6 +423,27 @@ function OrbitDetail(props: {
     ...(canSeeInvites ? [["audit", auditText.tab, 0] as [Tab, string, number]] : []),
   ];
 
+  // A custom role may take whole areas away; the server refuses them too.
+  const tabArea: Record<Tab, Area> = {
+    assistants: "assistants",
+    flows: "flows",
+    libraries: "libraries",
+    tools: "tools",
+    notify: "settings",
+    providers: "settings",
+    spend: "spend",
+    insights: "launch",
+    members: "members",
+    audit: "settings",
+    plan: "settings",
+  };
+  const tabs = allTabs.filter(([id]) => perms.can(tabArea[id]));
+  useEffect(() => {
+    if (tabs.length > 0 && !tabs.some(([id]) => id === tab)) setTab(tabs[0][0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [perms.perms, tab]);
+  const panel = (area: Area): Orbit => perms.orbitFor(orbit, area);
+
   return (
     <>
       <div className="detail-head">
@@ -424,6 +452,7 @@ function OrbitDetail(props: {
           <h2>{orbit.name}</h2>
           <p className="muted">
             {t.created} {created}, {t.role[orbit.role].toLowerCase()}
+            {perms.perms?.custom_role ? `, ${perms.perms.custom_role.name}` : ""}
           </p>
         </div>
         <span
@@ -466,7 +495,7 @@ function OrbitDetail(props: {
       >
         {(tab === "assistants" || tab === "flows") && (
           <TemplatesEntry
-            orbit={orbit}
+            orbit={panel("assistants")}
             providers={providers}
             onOpenAssistant={(id) => onOpenAssistant(id, providers)}
             onOpenFlow={(id) => onOpenFlow(id, providers)}
@@ -475,7 +504,7 @@ function OrbitDetail(props: {
         )}
         {tab === "assistants" && (
           <Assistants
-            orbit={orbit}
+            orbit={panel("assistants")}
             assistants={assistants}
             providers={providers}
             loaded={providersLoaded}
@@ -485,11 +514,11 @@ function OrbitDetail(props: {
           />
         )}
         {tab === "flows" && (
-          <Flows orbit={orbit} flows={flows} onOpen={(id) => onOpenFlow(id, providers)} />
+          <Flows orbit={panel("flows")} flows={flows} onOpen={(id) => onOpenFlow(id, providers)} />
         )}
         {tab === "libraries" && (
           <Libraries
-            orbit={orbit}
+            orbit={panel("libraries")}
             libraries={libraries}
             providers={providers}
             onOpen={(id) => onOpenLibrary(id, providers)}
@@ -497,21 +526,21 @@ function OrbitDetail(props: {
           />
         )}
         {tab === "tools" && (
-          <Connectors orbit={orbit} connectors={connectors} onChanged={loadConnectors} />
+          <Connectors orbit={panel("tools")} connectors={connectors} onChanged={loadConnectors} />
         )}
-        {tab === "notify" && canSeeInvites && <Notifications orbit={orbit} />}
+        {tab === "notify" && canSeeInvites && <Notifications orbit={panel("settings")} />}
         {tab === "providers" && (
           <Providers
-            orbit={orbit}
+            orbit={panel("settings")}
             providers={providers}
             onChanged={loadProviders}
           />
         )}
-        {tab === "spend" && <Spend orbit={orbit} />}
+        {tab === "spend" && <Spend orbit={panel("spend")} />}
         {tab === "insights" && (
           <Suspense fallback={null}>
             <Insights
-              orbit={orbit}
+              orbit={panel("launch")}
               apps={[
                 ...assistants.map((a) => ({ id: a.id, name: a.name, kind: "assistant" as const })),
                 ...flows.map((f) => ({ id: f.id, name: f.name, kind: f.kind === "chat" ? ("chat_flow" as const) : ("flow" as const) })),
@@ -519,17 +548,19 @@ function OrbitDetail(props: {
             />
           </Suspense>
         )}
-        {(tab === "assistants" || tab === "flows") && orbit.role !== "viewer" && (
+        {(tab === "assistants" || tab === "flows") && panel(tab).role !== "viewer" && (
           <ImportBlueprint orbitId={orbit.id} onDone={() => (loadAssistants(), loadFlows())} />
         )}
-        {tab === "audit" && canSeeInvites && <Audit orbit={orbit} />}
-        {tab === "plan" && <PlanTab orbit={orbit} />}
+        {tab === "audit" && canSeeInvites && <Audit orbit={panel("settings")} />}
+        {tab === "plan" && <PlanTab orbit={panel("settings")} />}
         {tab === "members" && (
           <Members
-            orbit={orbit}
+            orbit={panel("members")}
             account={account}
             members={members}
             invites={invites}
+            items={{ assistants, flows, libraries }}
+            canEditRoles={panel("members").role === "owner" || panel("members").role === "admin"}
             onChanged={loadMembers}
             onLeft={onLeft}
           />

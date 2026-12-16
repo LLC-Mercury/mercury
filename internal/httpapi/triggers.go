@@ -10,7 +10,7 @@ import (
 	"mercury/internal/trigger"
 )
 
-func (s *Server) triggerRoutes(api *http.ServeMux) {
+func (s *Server) triggerRoutes(api routeMux) {
 	base := "/api/v1/orbits/{orbitID}/flows/{flowID}/triggers"
 	one := base + "/{triggerID}"
 	api.HandleFunc("GET "+base, s.authed(s.listTriggers))

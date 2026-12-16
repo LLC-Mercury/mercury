@@ -9,7 +9,7 @@ import (
 
 // registerLibraryStructure adds the routes of parent-child and Q&A libraries:
 // parents of a document, and importing question-answer pairs from a CSV.
-func (s *Server) registerLibraryStructure(api *http.ServeMux, lib, doc string) {
+func (s *Server) registerLibraryStructure(api routeMux, lib, doc string) {
 	api.HandleFunc("GET "+doc+"/parents", s.authed(s.listParents))
 	api.HandleFunc("PATCH "+doc+"/parents/{parentID}", s.authed(s.updateParent))
 	api.HandleFunc("POST "+lib+"/qa-import", s.authed(s.importQA))

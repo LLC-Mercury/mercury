@@ -132,7 +132,7 @@ func (s *Service) ListAudit(ctx context.Context, orbitID, actorID string, q Audi
 func (s *Service) labelTargets(ctx context.Context, es []AuditEntry) {
 	ids := map[string]bool{}
 	for _, e := range es {
-		if strings.HasPrefix(e.Action, "member.") {
+		if strings.HasPrefix(e.Action, "member.") || e.Action == "role.assign" {
 			ids[strings.SplitN(e.Target, ":", 2)[0]] = true
 		}
 	}
@@ -158,7 +158,7 @@ func (s *Service) labelTargets(ctx context.Context, es []AuditEntry) {
 		}
 	}
 	for i := range es {
-		if !strings.HasPrefix(es[i].Action, "member.") {
+		if !strings.HasPrefix(es[i].Action, "member.") && es[i].Action != "role.assign" {
 			continue
 		}
 		id, role, hasRole := strings.Cut(es[i].Target, ":")

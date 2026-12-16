@@ -23,7 +23,7 @@ import (
 // is set, a remote catalog. Using a template goes through the blueprint
 // import path (createApp), after the chosen model is put in.
 
-func (s *Server) registerTemplates(api *http.ServeMux) {
+func (s *Server) registerTemplates(api routeMux) {
 	api.HandleFunc("GET /api/v1/templates", s.authed(s.listTemplates))
 	api.HandleFunc("GET /api/v1/templates/{id}", s.authed(s.getTemplate))
 	api.HandleFunc("POST /api/v1/orbits/{orbitID}/templates/{id}/use", s.authed(s.useTemplate))

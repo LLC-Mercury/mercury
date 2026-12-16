@@ -69,6 +69,10 @@ type Member struct {
 	Name      string    `json:"name"`
 	Role      string    `json:"role"`
 	JoinedAt  time.Time `json:"joined_at"`
+	// CustomRoleID and CustomRole name the member's custom role, if any;
+	// Role is then its base role.
+	CustomRoleID string `json:"custom_role_id,omitempty"`
+	CustomRole   string `json:"custom_role,omitempty"`
 }
 
 // Session is what a successful login, registration or refresh returns.
@@ -103,6 +107,7 @@ type Service struct {
 	now       func() time.Time
 	dummyOnce sync.Once
 	dummyHash string
+	rolesVer  versions
 }
 
 // NewService wires the identity service. now may be nil (time.Now).
@@ -469,8 +474,9 @@ func (s *Service) ListMembers(ctx context.Context, orbitID, accountID string) ([
 	if _, err := s.Role(ctx, orbitID, accountID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT a.id, a.email, a.name, m.role, m.joined_at
+	rows, err := s.db.R.QueryContext(ctx, `SELECT a.id, a.email, a.name, m.role, m.joined_at, COALESCE(m.custom_role_id, ''), COALESCE(cr.name, '')
 		FROM orbit_members m JOIN accounts a ON a.id = m.account_id
+		LEFT JOIN orbit_roles cr ON cr.id = m.custom_role_id
 		WHERE m.orbit_id = ? ORDER BY m.joined_at`, orbitID)
 	if err != nil {
 		return nil, err
@@ -480,7 +486,7 @@ func (s *Service) ListMembers(ctx context.Context, orbitID, accountID string) ([
 	for rows.Next() {
 		var m Member
 		var joined int64
-		if err := rows.Scan(&m.AccountID, &m.Email, &m.Name, &m.Role, &joined); err != nil {
+		if err := rows.Scan(&m.AccountID, &m.Email, &m.Name, &m.Role, &joined, &m.CustomRoleID, &m.CustomRole); err != nil {
 			return nil, err
 		}
 		m.JoinedAt = time.UnixMilli(joined)

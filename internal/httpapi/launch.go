@@ -18,7 +18,7 @@ import (
 	"mercury/internal/studio"
 )
 
-func (s *Server) registerLaunch(api *http.ServeMux) {
+func (s *Server) registerLaunch(api routeMux) {
 	const app = "/api/v1/orbits/{orbitID}/apps/{appID}"
 	api.HandleFunc("GET "+app+"/site", s.authed(s.getSite))
 	api.HandleFunc("PUT "+app+"/site", s.authed(s.putSite))

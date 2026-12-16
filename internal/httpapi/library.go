@@ -11,7 +11,7 @@ import (
 	"mercury/internal/library"
 )
 
-func (s *Server) registerLibrary(api *http.ServeMux) {
+func (s *Server) registerLibrary(api routeMux) {
 	if s.d.Library == nil {
 		return
 	}

@@ -4,7 +4,36 @@
 
 export type Account = { id: string; email: string; name: string; locale: "ru" | "en"; created_at: string; operator?: boolean };
 export type Orbit = { id: string; name: string; plan: string; role: Role; created_at: string };
-export type Member = { account_id: string; email: string; name: string; role: Role; joined_at: string };
+export type Member = {
+  account_id: string;
+  email: string;
+  name: string;
+  role: Role;
+  joined_at: string;
+  /** A custom role narrows what the base role allows. */
+  custom_role_id?: string;
+  custom_role?: string;
+};
+export type Area = "assistants" | "flows" | "libraries" | "tools" | "launch" | "spend" | "members" | "settings";
+export type AccessLevel = "none" | "view" | "edit";
+export type ScopedArea = "assistants" | "flows" | "libraries";
+export type CustomRole = {
+  id: string;
+  name: string;
+  base_role: "admin" | "editor" | "viewer";
+  access: Record<Area, AccessLevel>;
+  /** Item allow-lists; an area without an entry shows everything. */
+  only?: Partial<Record<ScopedArea, string[]>>;
+  members: number;
+};
+export type RoleInput = Pick<CustomRole, "name" | "base_role" | "access"> & { only: Partial<Record<ScopedArea, string[]>> };
+/** What the signed-in member may use; access is null for a plain role. */
+export type Permissions = {
+  role: Role;
+  custom_role: { id: string; name: string } | null;
+  access: Record<Area, AccessLevel> | null;
+  only: Partial<Record<ScopedArea, string[]>>;
+};
 export type Role = "owner" | "admin" | "editor" | "viewer";
 export type Invite = { id: string; orbit_id: string; email: string; role: Role; invited_by: string; expires_at: string; created_at: string };
 export type InvitePreview = { orbit_name: string; inviter_name: string; email: string; role: Role; expires_at: string };
@@ -707,6 +736,14 @@ export const api = {
   members: (orbitId: string) => call<{ data: Member[] }>("GET", `/api/v1/orbits/${orbitId}/members`).then((r) => r.data),
   changeRole: (orbitId: string, accountId: string, role: Role) =>
     call<void>("PATCH", `/api/v1/orbits/${orbitId}/members/${accountId}`, { role }),
+  roles: (orbitId: string) =>
+    call<{ data: CustomRole[]; areas: Area[] }>("GET", `/api/v1/orbits/${orbitId}/roles`).then((r) => r.data),
+  createRole: (orbitId: string, r: RoleInput) => call<CustomRole>("POST", `/api/v1/orbits/${orbitId}/roles`, r),
+  updateRole: (orbitId: string, id: string, r: RoleInput) => call<CustomRole>("PUT", `/api/v1/orbits/${orbitId}/roles/${id}`, r),
+  deleteRole: (orbitId: string, id: string) => call<void>("DELETE", `/api/v1/orbits/${orbitId}/roles/${id}`),
+  assignRole: (orbitId: string, accountId: string, roleId: string) =>
+    call<void>("PUT", `/api/v1/orbits/${orbitId}/members/${accountId}/role`, { role_id: roleId }),
+  permissions: (orbitId: string) => call<Permissions>("GET", `/api/v1/orbits/${orbitId}/permissions`),
   removeMember: (orbitId: string, accountId: string) => call<void>("DELETE", `/api/v1/orbits/${orbitId}/members/${accountId}`),
   invites: (orbitId: string) => call<{ data: Invite[] }>("GET", `/api/v1/orbits/${orbitId}/invites`).then((r) => r.data),
   createInvite: (orbitId: string, email: string, role: Role) =>

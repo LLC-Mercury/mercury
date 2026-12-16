@@ -21,7 +21,7 @@ const collabHeader = "X-Collab-Session"
 // maxCollabBody bounds one POST: a seed or compacted state of 2 MB in base64.
 const maxCollabBody = 3 << 20
 
-func (s *Server) collabRoutes(api *http.ServeMux) {
+func (s *Server) collabRoutes(api routeMux) {
 	path := "/api/v1/orbits/{orbitID}/flows/{flowID}/collab"
 	api.HandleFunc("GET "+path, s.authed(s.collabStream))
 	api.HandleFunc("POST "+path, s.authed(s.collabPost))

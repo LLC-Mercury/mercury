@@ -13,7 +13,7 @@ import (
 	"mercury/internal/studio"
 )
 
-func (s *Server) registerStudio(api *http.ServeMux) {
+func (s *Server) registerStudio(api routeMux) {
 	api.HandleFunc("GET /api/v1/providers/catalog", s.authed(s.providerCatalog))
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/providers", s.authed(s.listProviders))
 	api.HandleFunc("POST /api/v1/orbits/{orbitID}/providers", s.authed(s.addProvider))

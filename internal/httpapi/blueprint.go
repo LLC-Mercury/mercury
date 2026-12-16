@@ -17,7 +17,7 @@ import (
 	"mercury/internal/studio"
 )
 
-func (s *Server) registerBlueprints(api *http.ServeMux) {
+func (s *Server) registerBlueprints(api routeMux) {
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/apps/{appID}/blueprint", s.authed(s.exportBlueprint))
 	api.HandleFunc("POST /api/v1/orbits/{orbitID}/blueprints", s.authed(s.importBlueprint))
 	s.registerTemplates(api)

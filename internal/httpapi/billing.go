@@ -14,7 +14,7 @@ import (
 // place that creates something (see planGate); the operator's endpoints sit
 // under /api/v1/operator, the orbit's own plan under /orbits/{id}/plan.
 
-func (s *Server) registerBilling(api *http.ServeMux) {
+func (s *Server) registerBilling(api routeMux) {
 	if s.d.Billing == nil {
 		return
 	}

@@ -15,7 +15,7 @@ import (
 	"mercury/internal/connector"
 )
 
-func (s *Server) registerConnectors(api *http.ServeMux) {
+func (s *Server) registerConnectors(api routeMux) {
 	if s.d.Connectors == nil {
 		return
 	}
