@@ -108,7 +108,7 @@ func TestRoleAssignmentRules(t *testing.T) {
 	}
 	ms, _ := s.ListMembers(ctx, orbit, ann.Account.ID)
 	for _, m := range ms {
-		if m.AccountID == ed.Account.ID && (m.CustomRole != "Аналитик" || m.Role != RoleViewer) {
+		if m.AccountID == ed.Account.ID && (m.CustomRole == nil || m.CustomRole.Name != "Аналитик" || m.Role != RoleViewer) {
 			t.Fatalf("member listing %+v", m)
 		}
 	}

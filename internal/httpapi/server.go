@@ -130,9 +130,16 @@ func build(d Deps) (*Server, http.Handler) {
 	api.HandleFunc("POST /api/v1/auth/refresh", s.limited(s.refresh))
 	api.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	api.HandleFunc("GET /api/v1/me", s.authed(s.me))
+	api.HandleFunc("POST /api/v1/me/password", s.limited(s.authed(s.changePassword)))
+	api.HandleFunc("GET /api/v1/me/sessions", s.authed(s.listSessions))
+	api.HandleFunc("DELETE /api/v1/me/sessions", s.authed(s.revokeOtherSessions))
+	api.HandleFunc("DELETE /api/v1/me/sessions/{id}", s.authed(s.revokeSession))
 	api.HandleFunc("GET /api/v1/orbits", s.authed(s.listOrbits))
 	api.HandleFunc("POST /api/v1/orbits", s.authed(s.createOrbit))
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}", s.authed(s.getOrbit))
+	api.HandleFunc("PATCH /api/v1/orbits/{orbitID}", s.authed(s.renameOrbit))
+	api.HandleFunc("DELETE /api/v1/orbits/{orbitID}", s.authed(s.deleteOrbit))
+	api.HandleFunc("POST /api/v1/orbits/{orbitID}/owner", s.authed(s.transferOwner))
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/members", s.authed(s.listMembers))
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/events", s.authed(s.orbitEvents))
 	api.HandleFunc("PATCH /api/v1/orbits/{orbitID}/members/{accountID}", s.authed(s.changeRole))
@@ -301,12 +308,13 @@ func (s *Server) authed(h http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing access token")
 			return
 		}
-		id, err := s.d.Identity.VerifyAccess(token)
+		id, session, err := s.d.Identity.VerifyAccessSession(token)
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired access token")
 			return
 		}
-		h(w, r.WithContext(context.WithValue(r.Context(), accountKey, id)))
+		ctx := context.WithValue(r.Context(), accountKey, id)
+		h(w, r.WithContext(context.WithValue(ctx, sessionKey, session)))
 	}
 }
 

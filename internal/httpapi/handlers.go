@@ -150,10 +150,12 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		s.identityError(w, r, err)
 		return
 	}
+	hasPassword, _ := s.d.Identity.HasPassword(r.Context(), acc.ID)
 	writeJSON(w, http.StatusOK, struct {
 		*identity.Account
-		Operator bool `json:"operator,omitempty"`
-	}{acc, s.d.Billing != nil && s.d.Billing.IsOperator(r.Context(), acc.ID)})
+		Operator    bool `json:"operator,omitempty"`
+		HasPassword bool `json:"has_password"`
+	}{acc, s.d.Billing != nil && s.d.Billing.IsOperator(r.Context(), acc.ID), hasPassword})
 }
 
 func (s *Server) listOrbits(w http.ResponseWriter, r *http.Request) {
@@ -260,6 +262,9 @@ func (s *Server) orbitEvents(w http.ResponseWriter, r *http.Request) {
 			if ev.Type == "member.removed" && removedSelf(ev.Data, me) {
 				return // no longer a member: stop streaming this orbit
 			}
+			if ev.Type == "orbit.deleted" {
+				return // the orbit is gone
+			}
 		}
 	}
 }
@@ -290,6 +295,8 @@ func (s *Server) identityError(w http.ResponseWriter, r *http.Request, err error
 		writeError(w, http.StatusConflict, "too_many_roles", "too many custom roles")
 	case errors.Is(err, identity.ErrLastOwner):
 		writeError(w, http.StatusConflict, "last_owner", "an orbit must keep at least one owner")
+	case errors.Is(err, identity.ErrPasswordLoginOff):
+		writeError(w, http.StatusForbidden, "password_login_disabled", "password sign-in is disabled; use single sign-on")
 	case errors.Is(err, identity.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden", "you do not have access to this resource")
 	case errors.Is(err, identity.ErrNotFound):

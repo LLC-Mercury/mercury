@@ -161,3 +161,28 @@ func (s *Service) SweepOutputs(ctx context.Context) (int, error) {
 	}
 	return removed, nil
 }
+
+// OrbitRuns lists the IDs of the orbit's runs. Call it before the orbit is
+// deleted, then hand the list to RemoveOutputs.
+func (s *Service) OrbitRuns(ctx context.Context, orbitID string) ([]string, error) {
+	if s.blobs == nil {
+		return nil, nil
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id FROM flow_runs WHERE orbit_id = ?`, orbitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// RemoveOutputs deletes the output files of the given runs.
+func (s *Service) RemoveOutputs(runIDs []string) { s.removeRunOutputs(runIDs) }

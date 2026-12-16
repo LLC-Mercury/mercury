@@ -73,6 +73,12 @@ var orbitRules = map[string]rule{
 	"GET /events":      open, // filtered per event in orbitEvents
 	"GET /permissions": open,
 
+	// Renaming, deleting and handing over the orbit: owner-only management
+	// (the base role decides who; a custom role needs settings edit access).
+	"PATCH ":      asEdit(aSettings),
+	"DELETE ":     asEdit(aSettings),
+	"POST /owner": asEdit(aSettings),
+
 	// Members, invitations, custom roles.
 	"GET /members":                  byVerb(aMembers),
 	"PATCH /members/{accountID}":    byVerb(aMembers),

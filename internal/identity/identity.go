@@ -69,10 +69,16 @@ type Member struct {
 	Name      string    `json:"name"`
 	Role      string    `json:"role"`
 	JoinedAt  time.Time `json:"joined_at"`
-	// CustomRoleID and CustomRole name the member's custom role, if any;
-	// Role is then its base role.
-	CustomRoleID string `json:"custom_role_id,omitempty"`
-	CustomRole   string `json:"custom_role,omitempty"`
+	// CustomRole is the member's custom role ({id, name}), or null; Role is
+	// then its base role. CustomRoleID repeats its ID for older consoles.
+	CustomRoleID string   `json:"custom_role_id,omitempty"`
+	CustomRole   *RoleRef `json:"custom_role"`
+}
+
+// RoleRef names a custom role.
+type RoleRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // Session is what a successful login, registration or refresh returns.
@@ -136,6 +142,12 @@ func (s *Service) dummy(ctx context.Context) string {
 
 // VerifyAccess validates an access token and returns the account ID.
 func (s *Service) VerifyAccess(token string) (string, error) { return s.tokens.Verify(token) }
+
+// VerifyAccessSession is VerifyAccess that also returns the session (the
+// refresh-token family) the token was issued for.
+func (s *Service) VerifyAccessSession(token string) (account, session string, err error) {
+	return s.tokens.VerifySession(token)
+}
 
 func normalizeEmail(email string) (string, error) {
 	email = strings.TrimSpace(email)
@@ -208,8 +220,8 @@ func (s *Service) Register(ctx context.Context, in RegisterInput, meta ClientMet
 	var sess *Session
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
 		ms := now.UnixMilli()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(id, email, password_hash, name, locale, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-			acc.ID, acc.Email, hash, acc.Name, acc.Locale, ms); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(id, email, password_hash, name, locale, created_at, password_set_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			acc.ID, acc.Email, hash, acc.Name, acc.Locale, ms, ms); err != nil {
 			if store.IsUniqueViolation(err) {
 				return ErrEmailTaken
 			}
@@ -349,7 +361,7 @@ func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 }
 
 func (s *Service) issueSession(ctx context.Context, tx *sql.Tx, acc Account, family string, meta ClientMeta) (*Session, error) {
-	access, accessExp, err := s.tokens.Issue(acc.ID)
+	access, accessExp, err := s.tokens.Issue(acc.ID, family)
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +373,7 @@ func (s *Service) issueSession(ctx context.Context, tx *sql.Tx, acc Account, fam
 	refreshExp := now.Add(RefreshTTL)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO refresh_tokens(id, account_id, family_id, token_hash, expires_at, user_agent, ip, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		newID(), acc.ID, family, hash, refreshExp.UnixMilli(), truncate(meta.UserAgent, 300), truncate(meta.IP, 64), now.UnixMilli()); err != nil {
+		newID(), acc.ID, family, hash, refreshExp.UnixMilli(), capRunes(meta.UserAgent, maxUserAgent), truncate(meta.IP, 64), now.UnixMilli()); err != nil {
 		return nil, err
 	}
 	return &Session{Account: acc, AccessToken: access, AccessExpiresAt: accessExp, RefreshToken: refresh, RefreshExpiresAt: refreshExp}, nil
@@ -486,8 +498,12 @@ func (s *Service) ListMembers(ctx context.Context, orbitID, accountID string) ([
 	for rows.Next() {
 		var m Member
 		var joined int64
-		if err := rows.Scan(&m.AccountID, &m.Email, &m.Name, &m.Role, &joined, &m.CustomRoleID, &m.CustomRole); err != nil {
+		var roleName string
+		if err := rows.Scan(&m.AccountID, &m.Email, &m.Name, &m.Role, &joined, &m.CustomRoleID, &roleName); err != nil {
 			return nil, err
+		}
+		if m.CustomRoleID != "" {
+			m.CustomRole = &RoleRef{ID: m.CustomRoleID, Name: roleName}
 		}
 		m.JoinedAt = time.UnixMilli(joined)
 		out = append(out, m)

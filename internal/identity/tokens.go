@@ -33,11 +33,18 @@ func NewTokenIssuer(key []byte, now func() time.Time) *TokenIssuer {
 	return &TokenIssuer{key: key, now: now}
 }
 
-// Issue returns a signed access token for accountID.
-func (t *TokenIssuer) Issue(accountID string) (string, time.Time, error) {
+// accessClaims are the registered claims plus the session (refresh-token
+// family) the token belongs to, so "which session is this" has an answer.
+type accessClaims struct {
+	jwt.RegisteredClaims
+	Session string `json:"sid,omitempty"`
+}
+
+// Issue returns a signed access token for accountID, tied to a session.
+func (t *TokenIssuer) Issue(accountID, session string) (string, time.Time, error) {
 	now := t.now()
 	exp := now.Add(AccessTTL)
-	claims := jwt.RegisteredClaims{
+	claims := accessClaims{RegisteredClaims: jwt.RegisteredClaims{
 		Issuer:    tokenIssuer,
 		Subject:   accountID,
 		Audience:  jwt.ClaimStrings{tokenAudience},
@@ -45,14 +52,21 @@ func (t *TokenIssuer) Issue(accountID string) (string, time.Time, error) {
 		NotBefore: jwt.NewNumericDate(now.Add(-30 * time.Second)),
 		ExpiresAt: jwt.NewNumericDate(exp),
 		ID:        uuid.NewString(),
-	}
+	}, Session: session}
 	s, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(t.key)
 	return s, exp, err
 }
 
 // Verify returns the account ID from a valid token.
 func (t *TokenIssuer) Verify(token string) (string, error) {
-	var claims jwt.RegisteredClaims
+	id, _, err := t.VerifySession(token)
+	return id, err
+}
+
+// VerifySession returns the account ID and the session of a valid token (the
+// session is empty on a token issued before sessions were recorded in it).
+func (t *TokenIssuer) VerifySession(token string) (string, string, error) {
+	var claims accessClaims
 	_, err := jwt.ParseWithClaims(token, &claims,
 		func(*jwt.Token) (any, error) { return t.key, nil },
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
@@ -63,9 +77,9 @@ func (t *TokenIssuer) Verify(token string) (string, error) {
 		jwt.WithTimeFunc(t.now),
 	)
 	if err != nil || claims.Subject == "" {
-		return "", ErrInvalidToken
+		return "", "", ErrInvalidToken
 	}
-	return claims.Subject, nil
+	return claims.Subject, claims.Session, nil
 }
 
 // newOpaqueToken returns a random refresh token and its SHA-256 hash (only the hash is stored).

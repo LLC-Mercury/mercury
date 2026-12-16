@@ -154,7 +154,7 @@ func TestCustomRoleMatrix(t *testing.T) {
 	_, ml := e.do(t, "GET", e.orbit+"/members", e.owner, nil)
 	found := false
 	for _, m := range ml["data"].([]any) {
-		if m.(map[string]any)["custom_role"] == "Аналитик" {
+		if m.(map[string]any)["custom_role"] != nil && m.(map[string]any)["custom_role"].(map[string]any)["name"] == "Аналитик" {
 			found = true
 		}
 	}
