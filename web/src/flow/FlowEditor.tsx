@@ -1201,6 +1201,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
           <AnimatePresence>
             {menu === "add" && (
               <m.div className="flow-pop palette" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.15 }}>
+                <div className="palette-cols">
                 {groups.map((gname) => (
                   <div key={gname} className="palette-group">
                     <p className="palette-title">{ft.groups[gname]}</p>
@@ -1220,6 +1221,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
                   </div>
                 ))}
                 <SnippetPaletteGroup orbitId={orbit.id} onPick={pickSnippet} />
+                </div>
               </m.div>
             )}
             {menu === "env" && (

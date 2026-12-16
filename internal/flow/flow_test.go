@@ -1066,3 +1066,64 @@ func TestRefsDottedBracketKeys(t *testing.T) {
 		}
 	}
 }
+
+// A loop result that reads an output its inner step does not have used to
+// pass the check and then silently fill the result with nulls.
+func TestLoopOutputUnknownRef(t *testing.T) {
+	start := node("start", "start", startNode{Inputs: []InputField{{Name: "l", Type: "json"}}})
+	mk := func(out string) Graph {
+		inner := node("inner", "template", templateNode{Template: "{{ lp.item }}"})
+		inner.Parent = "lp"
+		return Graph{Nodes: []Node{start, node("lp", "loop", loopNode{Items: "{{start.l}}", Output: out}), inner},
+			Edges: []Edge{edge("start", "", "lp")}}
+	}
+	unknown := func(out string) int {
+		g := mk(out)
+		n := 0
+		for _, i := range Check(&g, "flow") {
+			if i.Code == "unknown_ref" && i.Node == "lp" {
+				n++
+			}
+		}
+		return n
+	}
+	if n := unknown("{{inner.text}}"); n != 0 {
+		t.Errorf("a real output warned: %d", n)
+	}
+	if n := unknown("{{inner.label}}"); n != 1 {
+		t.Errorf("a misspelt output should warn once, got %d", n)
+	}
+}
+
+// An empty list or object given for a JSON field is a value, not a missing
+// field: it does not turn into the default and it satisfies "required".
+func TestStartEmptyJSONIsAValue(t *testing.T) {
+	s := &startNode{Inputs: []InputField{
+		{Name: "items", Type: "json", Default: "[1,2]"},
+		{Name: "need", Type: "json", Required: true},
+		{Name: "word", Type: "text", Default: "dflt"},
+	}}
+	out, err := s.cleanInputs(map[string]any{"items": []any{}, "need": map[string]any{}, "word": ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, ok := out["items"].([]any); !ok || len(l) != 0 {
+		t.Errorf("empty list replaced by the default: %#v", out["items"])
+	}
+	if m, ok := out["need"].(map[string]any); !ok || len(m) != 0 {
+		t.Errorf("empty object not kept: %#v", out["need"])
+	}
+	if out["word"] != "dflt" {
+		t.Errorf("an empty text should still take the default, got %#v", out["word"])
+	}
+	out, err = s.cleanInputs(map[string]any{"need": []any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, ok := out["items"].([]any); !ok || len(l) != 2 {
+		t.Errorf("a missing field should take the default, got %#v", out["items"])
+	}
+	if _, err := s.cleanInputs(map[string]any{}); err == nil {
+		t.Error("a missing required JSON field should be refused")
+	}
+}

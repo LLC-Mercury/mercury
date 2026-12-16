@@ -520,9 +520,14 @@
   overflow-wrap: anywhere;
 }
 
-/* Groups flow in columns, so a short group leaves no hole. */
+/* Groups flow in columns, so a short group leaves no hole. The columns sit in
+   an inner box that is not height-limited: inside the scrolling popover a
+   height limit would push the overflow into extra columns to the right. */
 .palette {
   width: min(560px, calc(100% - 28px));
+}
+
+.palette-cols {
   columns: 2 240px;
   column-gap: 10px;
 }
