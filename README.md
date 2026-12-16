@@ -266,6 +266,7 @@ go test ./...
 | — | `MERCURY_SMTP_TLS` | `starttls` | `starttls`, `tls` (сразу TLS, порт 465) или `none` (без шифрования, только для сервера на этом компьютере или во внутренней сети) |
 | — | `MERCURY_TELEGRAM_API_URL` | `https://api.telegram.org` | адрес Bot API (свой сервер Bot API или прокси) |
 | — | `MERCURY_TEMPLATES_URL` | выключено | адрес JSON-индекса дополнительного каталога шаблонов `{"templates":[{"id":"…","url":"…yaml"}]}` (адреса в индексе могут быть относительными). Запросы идут через публичный egress-клиент (частные адреса закрыты), индекс до 1 МБ, шаблон до 512 КБ, ответ кэшируется на час; шаблон, не прошедший проверку, пропускается |
+| — | `MERCURY_MARKETPLACE_INDEXES` | выключено | адреса JSON-индексов дополнительных каталогов маркетплейса через запятую (формат и проверки: [docs/marketplace.md](docs/marketplace.md)). Запросы идут через публичный egress-клиент, индекс до 1 МБ, файлы плагинов и шаблонов проверяются по sha256 из индекса |
 | — | `MERCURY_PYTHON_SIDECAR_URL` | — | адрес сайдкара Python (см. [docs/python-sidecar.md](docs/python-sidecar.md)); пусто — шаг «Python» выключен. Частные сети разрешены: адрес задаёт администратор |
 | — | `MERCURY_PYTHON_SIDECAR_TOKEN` | — | токен, который Mercury шлёт сайдкару как Bearer (тот же, что `MERCURY_SIDECAR_TOKEN` у сайдкара) |
 | — | `MERCURY_NOTION_API_URL` | `https://api.notion.com` | адрес Notion API для источников баз знаний (прокси или тесты, см. [docs/library-sources.md](docs/library-sources.md)) |

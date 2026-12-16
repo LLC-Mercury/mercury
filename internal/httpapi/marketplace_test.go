@@ -298,7 +298,7 @@ func TestMarketplaceOpenAPIDraftNeedsSecret(t *testing.T) {
 		t.Fatal("a draft carries no secrets")
 	}
 	resp, b := me.do(t, "POST", me.orbit+"/marketplace/acme-pets/install", me.ann, map[string]any{})
-	if resp.StatusCode != 422 || errBody(b)["code"] != "input_required" || len(b["fields"].([]any)) != 1 {
+	if resp.StatusCode != 422 || errBody(b)["code"] != "input_required" || len(errBody(b)["fields"].([]any)) != 1 {
 		t.Fatalf("without a key: %d %v", resp.StatusCode, b)
 	}
 	if n := me.connectors(t); n != 0 {

@@ -73,10 +73,8 @@ func (s *Server) marketError(w http.ResponseWriter, r *http.Request, err error) 
 	var need *marketplace.InputRequired
 	switch {
 	case errors.As(err, &need):
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
-			"error":  apiError{Code: "input_required", Message: "this entry needs more from you before it can be installed"},
-			"fields": need.Fields,
-		})
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": map[string]any{
+			"code": "input_required", "message": "this entry needs more from you before it can be installed", "fields": need.Fields}})
 	case errors.Is(err, marketplace.ErrChecksum):
 		writeError(w, http.StatusUnprocessableEntity, "checksum_mismatch", "the downloaded file does not match the sha256 of the catalog: it was not installed")
 	case errors.Is(err, marketplace.ErrTooLarge):

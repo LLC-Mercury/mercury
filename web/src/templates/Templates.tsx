@@ -530,3 +530,6 @@ function Settings({ s, x }: { s: NonNullable<TemplateDetail["preview"]["settings
     </>
   );
 }
+
+/** The preview drawer of a template with its "use" form; the marketplace shows it for template entries. */
+export { Drawer as TemplateDrawer };

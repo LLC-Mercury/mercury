@@ -1,0 +1,382 @@
+/* Marketplace: tabs, filters, a card grid and a details drawer. Reuses the template gallery's drawer. */
+
+.mp-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 1120px;
+  padding: 12px clamp(16px, 3vw, 48px) 72px;
+}
+
+.mp-head h2 {
+  margin: 0 0 4px;
+  font-family: var(--font-display);
+  font-size: 1.375rem;
+  font-weight: 500;
+}
+
+.mp-head p {
+  margin: 0;
+  max-width: 62ch;
+}
+
+.mp-tabs {
+  max-width: 100%;
+}
+
+.mp-tab-count {
+  margin-left: 6px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mp-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.mp-search {
+  flex: 1 1 240px;
+  max-width: 380px;
+}
+
+.mp-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.mp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: none;
+  font: inherit;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    color 0.15s,
+    background-color 0.15s;
+}
+
+.mp-chip:hover {
+  border-color: var(--qs-2);
+  color: var(--ink);
+}
+
+.mp-chip[aria-pressed="true"] {
+  border-color: var(--qs-2);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.mp-chip-n {
+  font-size: 0.6875rem;
+  color: var(--muted);
+}
+
+.mp-clear {
+  padding: 2px 8px;
+  font-size: 0.8125rem;
+}
+
+.mp-source {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.mp-notice {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.mp-notice-ok {
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.mp-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
+  gap: 14px;
+}
+
+.mp-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+.mp-card:hover,
+.mp-card[data-on] {
+  border-color: var(--qs-2);
+}
+
+.mp-card[data-on] {
+  box-shadow: 0 0 0 1px var(--qs-2);
+}
+
+.mp-card-main {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  flex: 1;
+  gap: 8px;
+  width: 100%;
+  padding: 16px 16px 8px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  border-radius: 12px 12px 0 0;
+  background: none;
+}
+
+.mp-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.mp-origin {
+  font-size: 0.8125rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-kind {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 0.75rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.mp-kind[data-kind="plugin"],
+.mp-kind[data-kind="mcp"],
+.mp-kind[data-kind="openapi"] {
+  color: var(--ink);
+  border-color: var(--qs-2);
+}
+
+.mp-kind[data-kind="bundle"] {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.mp-card-title {
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.mp-card-text {
+  color: var(--muted);
+  font-size: 0.9375rem;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mp-card-by {
+  font-size: 0.8125rem;
+}
+
+.mp-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.mp-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-height: 52px;
+  padding: 8px 16px 14px;
+}
+
+.mp-installed-badge,
+.mp-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.mp-state[data-update] {
+  color: var(--ink);
+}
+
+.mp-check {
+  display: inline-block;
+  width: 7px;
+  height: 12px;
+  margin-top: -3px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(40deg);
+}
+
+/* Drawer: the template gallery's drawer, kept over the window's right edge. */
+.mp-page .tpl-drawer {
+  position: fixed;
+  z-index: 40;
+}
+
+.mp-meta {
+  margin: 0 0 8px;
+  font-size: 0.875rem;
+}
+
+.mp-hosts,
+.mp-wrap {
+  overflow-wrap: anywhere;
+}
+
+.mp-note {
+  margin-top: 16px;
+}
+
+.mp-form {
+  margin-top: 20px;
+}
+
+.mp-form h4 {
+  margin: 0;
+}
+
+.mp-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mp-items li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+/* My publications */
+.mp-mine {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mp-lead,
+.mp-hint {
+  margin: 0;
+  max-width: 70ch;
+}
+
+.mp-pubs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mp-pub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+}
+
+.mp-pub-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mp-pub-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.mp-pub-meta {
+  font-size: 0.8125rem;
+}
+
+.mp-pub-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mp-pick {
+  max-width: 420px;
+}
+
+@media (max-width: 640px) {
+  .mp-page {
+    padding-inline: 12px;
+  }
+
+  .mp-search {
+    max-width: none;
+  }
+
+  .mp-pub-actions .btn {
+    flex: 1 1 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mp-card,
+  .mp-chip {
+    transition: none;
+  }
+}
