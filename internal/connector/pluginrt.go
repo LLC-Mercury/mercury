@@ -56,11 +56,24 @@ type pluginRun struct {
 	client  *http.Client
 	// compileOnly only loads the module (to refuse a broken file at upload).
 	compileOnly bool
+	// tool, toolInput and config are the call as an Extism module sees it:
+	// export <tool> gets toolInput as its input and config through
+	// config_get. A Mercury-ABI module ignores them (it gets input).
+	tool      string
+	toolInput []byte
+	config    map[string]string
 }
 
 type pluginResult struct {
 	output []byte
 	logs   string
+	// extism tells that the module imports the Extism host functions;
+	// exports lists the functions a tool may name (Extism modules only).
+	extism  bool
+	exports []string
+	// toolErr is the message an Extism function reported with error_set (or
+	// its failure code): a tool error, not a broken plugin.
+	toolErr string
 }
 
 type pluginRT struct {
@@ -132,6 +145,9 @@ type hostState struct {
 	logs     *capBuf
 	resp     []byte
 	requests int
+	x        *extismState
+	// fail is why the host stopped the call (a limit, a blocked request).
+	fail error
 }
 
 func (rt *pluginRT) run(ctx context.Context, r *pluginRun) (pluginResult, error) {
@@ -168,6 +184,9 @@ func (rt *pluginRT) run(ctx context.Context, r *pluginRun) (pluginResult, error)
 		case runCtx.Err() != nil:
 			return res, &Failure{Code: "plugin_timeout", Detail: fmt.Sprintf("the plugin ran longer than %s and was stopped", r.timeout)}
 		}
+		if st.fail != nil {
+			return res, st.fail
+		}
 		var ee *sys.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() != 0 {
 			return res, &Failure{Code: "plugin_crashed", Detail: crashDetail(res.logs, fmt.Sprintf("the plugin stopped with exit code %d (it may have run out of memory)", ee.ExitCode()))}
@@ -179,27 +198,36 @@ func (rt *pluginRT) run(ctx context.Context, r *pluginRun) (pluginResult, error)
 		return res, &Failure{Code: "plugin_trap", Detail: crashDetail(res.logs, firstLineOf(err.Error()))}
 	}
 
-	if r.compileOnly {
-		if _, err := wr.CompileModule(runCtx, r.wasm); err != nil {
-			return finish(err)
-		}
-		return finish(nil)
-	}
-	if _, err := wasi_snapshot_preview1.Instantiate(runCtx, wr); err != nil {
-		return finish(err)
-	}
-	if _, err := wr.NewHostModuleBuilder("mercury").
-		NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(st.inputLen), nil, []api.ValueType{api.ValueTypeI32}).Export("input_len").
-		NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(st.inputRead), []api.ValueType{api.ValueTypeI32, api.ValueTypeI32}, []api.ValueType{api.ValueTypeI32}).Export("input_read").
-		NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(st.outputWrite), []api.ValueType{api.ValueTypeI32, api.ValueTypeI32}, nil).Export("output_write").
-		NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(st.log), []api.ValueType{api.ValueTypeI32, api.ValueTypeI32, api.ValueTypeI32}, nil).Export("log").
-		NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(st.httpRequest), []api.ValueType{api.ValueTypeI32, api.ValueTypeI32}, []api.ValueType{api.ValueTypeI32}).Export("http_request").
-		NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(st.httpResponseRead), []api.ValueType{api.ValueTypeI32, api.ValueTypeI32}, []api.ValueType{api.ValueTypeI32}).Export("http_response_read").
-		Instantiate(runCtx); err != nil {
-		return finish(err)
-	}
 	compiled, err := wr.CompileModule(runCtx, r.wasm)
 	if err != nil {
+		return finish(err)
+	}
+	res.extism = isExtism(compiled)
+	if res.extism {
+		res.exports = extismExports(compiled)
+	}
+	if r.compileOnly {
+		return finish(nil)
+	}
+	export := r.export
+	if res.extism {
+		if r.tool != "" {
+			export = r.tool
+		}
+		if !contains(res.exports, export) {
+			return finish(&Failure{Code: "plugin_no_export", Detail: "the plugin does not export a function " + export + " (it takes no arguments and returns an i32)"})
+		}
+		st.x = newExtismState(st, r.toolInput, r.config)
+		if st.x.input == nil {
+			st.x.input = r.input
+		}
+		if err := st.x.install(runCtx, wr); err != nil {
+			return finish(err)
+		}
+	} else if err := st.installMercury(runCtx, wr); err != nil {
+		return finish(err)
+	}
+	if _, err := wasi_snapshot_preview1.Instantiate(runCtx, wr); err != nil {
 		return finish(err)
 	}
 	mc := wazero.NewModuleConfig().WithName("").WithStdout(logs).WithStderr(logs).WithStartFunctions()
@@ -212,7 +240,7 @@ func (rt *pluginRT) run(ctx context.Context, r *pluginRun) (pluginResult, error)
 			return finish(err)
 		}
 	}
-	fn := mod.ExportedFunction(r.export)
+	fn := mod.ExportedFunction(export)
 	if fn == nil {
 		return finish(&Failure{Code: "plugin_no_export", Detail: "the plugin does not export " + r.export})
 	}
@@ -223,6 +251,10 @@ func (rt *pluginRT) run(ctx context.Context, r *pluginRun) (pluginResult, error)
 	if st.outOver {
 		return finish(&Failure{Code: "plugin_output", Detail: "the plugin's result is larger than 4 MB"})
 	}
+	if res.extism {
+		res.toolErr = st.x.outcome(vals)
+		return finish(nil)
+	}
 	if len(vals) > 0 && api.DecodeI32(vals[0]) != 0 {
 		msg := strings.TrimSpace(st.out.String())
 		if len(msg) > 500 {
@@ -231,6 +263,19 @@ func (rt *pluginRT) run(ctx context.Context, r *pluginRun) (pluginResult, error)
 		return finish(&Failure{Code: "plugin_failed", Detail: crashDetail(res.logs, fmt.Sprintf("%s returned code %d %s", r.export, api.DecodeI32(vals[0]), msg))})
 	}
 	return finish(nil)
+}
+
+// installMercury adds the host functions of Mercury's own ABI.
+func (h *hostState) installMercury(ctx context.Context, wr wazero.Runtime) error {
+	_, err := wr.NewHostModuleBuilder("mercury").
+		NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(h.inputLen), nil, []api.ValueType{api.ValueTypeI32}).Export("input_len").
+		NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(h.inputRead), []api.ValueType{api.ValueTypeI32, api.ValueTypeI32}, []api.ValueType{api.ValueTypeI32}).Export("input_read").
+		NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(h.outputWrite), []api.ValueType{api.ValueTypeI32, api.ValueTypeI32}, nil).Export("output_write").
+		NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(h.log), []api.ValueType{api.ValueTypeI32, api.ValueTypeI32, api.ValueTypeI32}, nil).Export("log").
+		NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(h.httpRequest), []api.ValueType{api.ValueTypeI32, api.ValueTypeI32}, []api.ValueType{api.ValueTypeI32}).Export("http_request").
+		NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(h.httpResponseRead), []api.ValueType{api.ValueTypeI32, api.ValueTypeI32}, []api.ValueType{api.ValueTypeI32}).Export("http_response_read").
+		Instantiate(ctx)
+	return err
 }
 
 func crashDetail(logs, msg string) string {
@@ -343,45 +388,78 @@ func (h *hostState) httpResponseRead(_ context.Context, m api.Module, stack []ui
 }
 
 func (h *hostState) doHTTP(raw []byte) pluginHTTPResponse {
-	h.requests++
-	if h.requests > pluginMaxRequests {
-		return pluginHTTPResponse{Error: fmt.Sprintf("more than %d HTTP requests in one call", pluginMaxRequests)}
-	}
 	var in pluginHTTPRequest
 	if err := json.Unmarshal(raw, &in); err != nil {
+		h.requests++
 		return pluginHTTPResponse{Error: "the request is not valid JSON"}
+	}
+	var body []byte
+	switch {
+	case in.BodyBase64 != "":
+		b, err := base64.StdEncoding.DecodeString(in.BodyBase64)
+		if err != nil || len(b) > pluginMaxReqBody {
+			h.requests++
+			return pluginHTTPResponse{Error: "the request body is not valid base64 or is larger than 1 MB"}
+		}
+		body = b
+	case in.Body != "":
+		if len(in.Body) > pluginMaxReqBody {
+			h.requests++
+			return pluginHTTPResponse{Error: "the request body is larger than 1 MB"}
+		}
+		body = []byte(in.Body)
+	}
+	f := h.fetch(in, body)
+	if f.err != "" {
+		return pluginHTTPResponse{Error: f.err}
+	}
+	out := pluginHTTPResponse{Status: f.status, Headers: f.headers, Truncated: f.truncated}
+	if utf8.Valid(f.body) {
+		out.Body = string(f.body)
+	} else {
+		out.BodyBase64 = base64.StdEncoding.EncodeToString(f.body)
+	}
+	return out
+}
+
+// pluginFetched is the outcome of one allowed HTTP request.
+type pluginFetched struct {
+	status    int
+	headers   map[string]string
+	body      []byte
+	truncated bool
+	err       string
+}
+
+// fetch sends a request on a plugin's behalf: only to the manifest's hosts
+// (also across redirects), through the egress client, with capped counts and
+// sizes. Both ABIs go through here.
+func (h *hostState) fetch(in pluginHTTPRequest, body []byte) pluginFetched {
+	h.requests++
+	if h.requests > pluginMaxRequests {
+		return pluginFetched{err: fmt.Sprintf("more than %d HTTP requests in one call", pluginMaxRequests)}
 	}
 	u, err := url.Parse(in.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return pluginHTTPResponse{Error: "use an http or https address"}
+		return pluginFetched{err: "use an http or https address"}
 	}
 	if !hostMatch(h.run.hosts, u.Hostname()) {
-		return pluginHTTPResponse{Error: "the host " + u.Hostname() + " is not in the plugin's allowed hosts"}
+		return pluginFetched{err: "the host " + u.Hostname() + " is not in the plugin's allowed hosts"}
 	}
 	method := strings.ToUpper(strings.TrimSpace(in.Method))
 	if method == "" {
 		method = http.MethodGet
 	}
 	if !contains([]string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}, method) {
-		return pluginHTTPResponse{Error: "unsupported method " + method}
+		return pluginFetched{err: "unsupported method " + method}
 	}
-	var body io.Reader
-	switch {
-	case in.BodyBase64 != "":
-		b, err := base64.StdEncoding.DecodeString(in.BodyBase64)
-		if err != nil || len(b) > pluginMaxReqBody {
-			return pluginHTTPResponse{Error: "the request body is not valid base64 or is larger than 1 MB"}
-		}
-		body = bytes.NewReader(b)
-	case in.Body != "":
-		if len(in.Body) > pluginMaxReqBody {
-			return pluginHTTPResponse{Error: "the request body is larger than 1 MB"}
-		}
-		body = strings.NewReader(in.Body)
+	var rdr io.Reader
+	if len(body) > 0 {
+		rdr = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(h.ctx, method, u.String(), body)
+	req, err := http.NewRequestWithContext(h.ctx, method, u.String(), rdr)
 	if err != nil {
-		return pluginHTTPResponse{Error: "bad request"}
+		return pluginFetched{err: "bad request"}
 	}
 	for k, v := range in.Headers {
 		if strings.EqualFold(k, "host") || strings.EqualFold(k, "content-length") || strings.ContainsAny(k+v, "\r\n") {
@@ -404,24 +482,20 @@ func (h *hostState) doHTTP(raw []byte) pluginHTTPResponse {
 	}
 	resp, err := cc.Do(req)
 	if err != nil {
-		return pluginHTTPResponse{Error: pluginNetError(err)}
+		return pluginFetched{err: pluginNetError(err)}
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, pluginMaxRespBody+1))
 	if err != nil && h.ctx.Err() != nil {
-		return pluginHTTPResponse{Error: "the request did not finish in time"}
+		return pluginFetched{err: "the request did not finish in time"}
 	}
-	out := pluginHTTPResponse{Status: resp.StatusCode, Headers: map[string]string{}}
+	out := pluginFetched{status: resp.StatusCode, headers: map[string]string{}}
 	if len(data) > pluginMaxRespBody {
-		data, out.Truncated = data[:pluginMaxRespBody], true
+		data, out.truncated = data[:pluginMaxRespBody], true
 	}
+	out.body = data
 	for k := range resp.Header {
-		out.Headers[strings.ToLower(k)] = resp.Header.Get(k)
-	}
-	if utf8.Valid(data) {
-		out.Body = string(data)
-	} else {
-		out.BodyBase64 = base64.StdEncoding.EncodeToString(data)
+		out.headers[strings.ToLower(k)] = resp.Header.Get(k)
 	}
 	return out
 }
