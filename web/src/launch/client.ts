@@ -131,9 +131,12 @@ export type Turn = {
   rating?: number;
   comment?: string;
   annotated?: boolean;
+  /** Set when a moderation check replaced the answer: at the question or at the answer. */
+  moderated?: "input" | "output";
+  moderation_note?: string;
   created_at: string;
 };
-export type LogQuery = { app?: string; source?: string; rating?: string; status?: string; q?: string; before?: number; before_id?: string; limit?: number };
+export type LogQuery = { app?: string; source?: string; rating?: string; status?: string; moderated?: string; q?: string; before?: number; before_id?: string; limit?: number };
 
 export type BlueprintWarning = { what: string; name: string; kind?: string; matched_name?: string; message?: string };
 export type ImportResult = { kind: AppKind; id: string; name: string; warnings: BlueprintWarning[] };

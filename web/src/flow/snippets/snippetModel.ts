@@ -24,7 +24,7 @@ export type Snippet = {
 };
 
 /** The names that are not steps: the run's own values and the loop's. */
-const RESERVED = new Set(["sys", "loop", "item", "index"]);
+const RESERVED = new Set(["sys", "env", "loop", "item", "index"]);
 
 // {{node.path}}, with an optional filter tail ({{ a.b | upper }}); the same shape the server reads.
 const REF_RE = /(\{\{\s*)([A-Za-z_][A-Za-z0-9_]*)((?:\.(?:[^\s{}.|[]|\[[^\]{}]*\])+)+)(\s*(?:\|[^{}]*)?\}\})/g;

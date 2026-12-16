@@ -11,6 +11,8 @@ import { launchApi, type AppKind, type Site } from "./client";
 import { Mcp, SitePanel } from "./SitePanel";
 import { setQuery } from "../router";
 import { AppIpPolicyCard } from "../security/AppIpPolicyCard";
+import { ModerationCard } from "../moderation/ModerationCard";
+import { useModerationText } from "../moderation/moderationStrings";
 import "../pages/console.css";
 
 type Props = { orbit: Orbit; canEdit: boolean } & (
@@ -37,6 +39,7 @@ export function AccessPoint(props: Props) {
   const { orbit, canEdit } = props;
   const { t } = useI18n();
   const st = useShellText();
+  const modText = useModerationText();
   const [error, setError] = useState<string | null>(null);
   const app = props.kind === "assistant" ? props.assistant : props.flow;
   const appKind: AppKind = props.kind === "assistant" ? "assistant" : props.flow.kind === "chat" ? "chat_flow" : "flow";
@@ -96,6 +99,10 @@ export function AccessPoint(props: Props) {
           <AppIpPolicyCard orbitId={orbit.id} appId={app.id} onOpenPolicies={() => setQuery({ settings: "ip" })} />
         </Card>
       )}
+
+      <Card id="moderation" title={modText.title}>
+        <ModerationCard orbitId={orbit.id} appId={app.id} kind={props.kind} canEdit={canEdit} />
+      </Card>
 
       {props.kind === "assistant" && (
         <Card id="versions" title={st.apVersions}>

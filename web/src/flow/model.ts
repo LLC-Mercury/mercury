@@ -1,5 +1,6 @@
 // The flow graph on the client: node kinds, what each one outputs, and graph helpers.
 import type { FlowEdge, FlowGraph, FlowKind, FlowNode } from "../api";
+import { systemVarsFor } from "./envModel";
 
 export type Group = "io" | "ai" | "data" | "logic" | "net";
 export type Out = { name: string; type: string };
@@ -234,7 +235,7 @@ export function ancestors(g: FlowGraph, id: string): FlowNode[] {
 export type Var = { ref: string; node: string; nodeTitle: string; field: string; type: string; hint?: string };
 
 /** Every value a node can reference, grouped by the node it comes from. */
-export function variablesFor(g: FlowGraph, kind: FlowKind, id: string, sysHints: Record<string, string>, loopHints: [string, string]): Var[] {
+export function variablesFor(g: FlowGraph, kind: FlowKind, id: string, sysHints: Record<string, string>, loopHints: [string, string], env: { name: string; type: string }[] = []): Var[] {
   const out: Var[] = [];
   const self = g.nodes.find((n) => n.id === id);
   for (const a of ancestors(g, id)) {
@@ -245,8 +246,9 @@ export function variablesFor(g: FlowGraph, kind: FlowKind, id: string, sysHints:
     }
     for (const o of outputsOf(a)) out.push({ ref: `${a.id}.${o.name}`, node: a.id, nodeTitle: a.title, field: o.name, type: o.type });
   }
-  const sys = kind === "chat" ? ["query", "conversation_id", "user", "run_id", "now"] : ["user", "run_id", "flow_id", "now"];
-  for (const s of sys) out.push({ ref: `sys.${s}`, node: "sys", nodeTitle: "sys", field: s, type: "string", hint: sysHints[s] });
+  for (const s of systemVarsFor(kind)) out.push({ ref: `sys.${s.name}`, node: "sys", nodeTitle: "sys", field: s.name, type: s.type, hint: sysHints[s.name] });
+  // The environment: fixed values of the flow. A secret is listed too, but its value is never shown.
+  for (const v of env) out.push({ ref: `env.${v.name}`, node: "env", nodeTitle: "env", field: v.name, type: v.type === "number" ? "number" : "string", hint: v.type === "secret" ? "secret" : undefined });
   return out;
 }
 

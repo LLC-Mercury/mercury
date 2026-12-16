@@ -95,14 +95,19 @@ func (s *Service) RunStep(ctx context.Context, orbitID, actor, id, nodeID string
 		}
 	}
 	root := newScope(nil)
-	sys := map[string]any{"query": in.Query, "conversation_id": "", "user": actor, "run_id": runID,
-		"flow_id": id, "now": started.UTC().Format(time.RFC3339)}
+	sys := sysInput{runID: runID, flowID: id, source: "console", user: actor, query: in.Query, appVersion: "draft", started: started, dialogue: 1}.values()
 	for k, v := range in.Values["sys"] {
 		sys[k] = v
 	}
 	root.set("sys", sys)
+	env, secretVals, err := s.openEnv(ctx, orbitID, id, f.Graph.Env)
+	if err != nil {
+		return nil, validation("env", "unreadable", err.Error())
+	}
+	root.set("env", env)
+	rs.red = newRedactor(secretVals)
 	for k, v := range in.Values {
-		if k != "sys" {
+		if k != "sys" && k != "env" {
 			root.set(k, v)
 		}
 	}
@@ -187,5 +192,6 @@ func (s *Service) Version(ctx context.Context, orbitID, actor, id, versionID str
 	if v.Graph, err = ParseGraph([]byte(raw)); err != nil {
 		return nil, err
 	}
+	v.Graph = v.Graph.Masked()
 	return &v, nil
 }

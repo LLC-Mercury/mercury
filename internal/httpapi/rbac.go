@@ -175,6 +175,8 @@ var orbitRules = map[string]rule{
 	"GET /flows/{flowID}/api-keys":                               byVerb(aFlows),
 	"POST /flows/{flowID}/api-keys":                              byVerb(aFlows),
 	"DELETE /flows/{flowID}/api-keys/{keyID}":                    byVerb(aFlows),
+	"GET /flows/{flowID}/env":                                    byVerb(aFlows),
+	"PUT /flows/{flowID}/env":                                    byVerb(aFlows),
 	"GET /flows/{flowID}/collab":                                 byVerb(aFlows),
 	"POST /flows/{flowID}/collab":                                byVerb(aFlows),
 	"GET /flows/{flowID}/triggers":                               byVerb(aFlows),
@@ -238,6 +240,9 @@ var orbitRules = map[string]rule{
 	// assistant or a flow.
 	"GET /apps/{appID}/site":                          byVerb(aLaunch),
 	"PUT /apps/{appID}/site":                          byVerb(aLaunch),
+	"GET /apps/{appID}/moderation":                    anyView(aAssistants, aFlows),
+	"PUT /apps/{appID}/moderation":                    rule{areas: []string{aAssistants, aFlows}, anyOf: true},
+	"POST /apps/{appID}/moderation/test":              rule{areas: []string{aAssistants, aFlows}, anyOf: true, level: identity.AccessEdit},
 	"GET /apps/{appID}/annotations":                   byVerb(aLaunch),
 	"POST /apps/{appID}/annotations":                  byVerb(aLaunch),
 	"PUT /apps/{appID}/annotations/{annotationID}":    byVerb(aLaunch),

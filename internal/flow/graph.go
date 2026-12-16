@@ -13,6 +13,8 @@ type Graph struct {
 	Nodes []Node `json:"nodes"`
 	Edges []Edge `json:"edges"`
 	Notes []Note `json:"notes"`
+	// Env is the flow's environment variables (see env.go).
+	Env []EnvVar `json:"env"`
 }
 
 // Point is a position on the canvas.
@@ -92,7 +94,7 @@ const (
 var nodeIDRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,39}$`)
 
 // reserved ids cannot name nodes: they are the namespaces of references.
-var reserved = map[string]bool{"sys": true, "loop": true, "item": true, "index": true}
+var reserved = map[string]bool{"sys": true, "env": true, "loop": true, "item": true, "index": true}
 
 // cnode is a node ready to run.
 type cnode struct {
@@ -111,6 +113,7 @@ type compiled struct {
 	order  []*cnode // as in the graph
 	start  *cnode
 	stream map[string]*streamPlan // llm node id -> answer it streams into
+	env    map[string]EnvVar      // environment variables by name
 }
 
 // streamPlan lets an Answer node right after an LLM node stream the model's
@@ -167,6 +170,9 @@ func ParseGraph(raw []byte) (*Graph, error) {
 	if g.Notes == nil {
 		g.Notes = []Note{}
 	}
+	if g.Env == nil {
+		g.Env = []EnvVar{}
+	}
 	return &g, nil
 }
 
@@ -180,7 +186,13 @@ func Check(g *Graph, kind string) []Issue {
 // are errors.
 func compile(g *Graph, kind string) (*compiled, []Issue) {
 	c := &checker{}
-	cg := &compiled{kind: kind, nodes: map[string]*cnode{}, stream: map[string]*streamPlan{}}
+	cg := &compiled{kind: kind, nodes: map[string]*cnode{}, stream: map[string]*streamPlan{}, env: map[string]EnvVar{}}
+	if err := validateEnv(g.Env); err != nil {
+		c.err("bad_env", "", "env", err.Error())
+	}
+	for _, v := range g.Env {
+		cg.env[v.Name] = v
+	}
 	if len(g.Nodes) > maxNodes {
 		c.err("too_many_nodes", "", "", fmt.Sprintf("at most %d nodes", maxNodes))
 	}
@@ -419,13 +431,18 @@ func checkRefs(c *checker, n *cnode, cg *compiled, field, text string) {
 	for _, r := range Refs(text) {
 		ref := r.String()
 		switch {
+		case r.Node == "env":
+			if _, ok := cg.env[r.Path[0]]; !ok {
+				c.issues = append(c.issues, Issue{Severity: "warning", Code: "unknown_ref", Node: n.ID, Field: field, Ref: ref,
+					Message: "there is no environment variable " + r.Path[0]})
+			}
 		case r.Node == "sys":
 			if !sysVars[r.Path[0]] {
 				c.issues = append(c.issues, Issue{Severity: "warning", Code: "unknown_ref", Node: n.ID, Field: field, Ref: ref,
 					Message: "there is no system value " + r.Path[0]})
-			} else if r.Path[0] == "query" && cg.kind != "chat" {
+			} else if chatOnlySys[r.Path[0]] && cg.kind != "chat" {
 				c.issues = append(c.issues, Issue{Severity: "warning", Code: "unknown_ref", Node: n.ID, Field: field, Ref: ref,
-					Message: "sys.query exists only in chat flows"})
+					Message: "sys." + r.Path[0] + " exists only in chat flows"})
 			}
 		case cg.nodes[r.Node] == nil:
 			c.issues = append(c.issues, Issue{Severity: "error", Code: "missing_ref", Node: n.ID, Field: field, Ref: ref,
@@ -466,8 +483,20 @@ func errorOutput(n *cnode, name string) bool {
 	return n.OnError != nil && n.OnError.Strategy == "branch" && (name == "error" || name == "error_code")
 }
 
-// sysVars are the system values every run has.
-var sysVars = map[string]bool{"query": true, "conversation_id": true, "user": true, "run_id": true, "flow_id": true, "now": true}
+// sysVars are the system values every run has (see SystemVariables).
+var sysVars = map[string]bool{}
+
+// chatOnlySys are the system values only chat flows have.
+var chatOnlySys = map[string]bool{}
+
+func init() {
+	for _, v := range SystemVariables() {
+		sysVars[v.Name] = true
+		if v.ChatOnly {
+			chatOnlySys[v.Name] = true
+		}
+	}
+}
 
 // planStreams finds Answer nodes that can stream an LLM node's text: the
 // answer's only input is that LLM node, the model's failure stops the run,

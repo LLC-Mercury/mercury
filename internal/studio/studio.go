@@ -22,6 +22,7 @@ import (
 	"mercury/internal/egress"
 	"mercury/internal/identity"
 	"mercury/internal/llm"
+	"mercury/internal/moderation"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
 )
@@ -61,6 +62,7 @@ type Service struct {
 	toolbox   Toolbox
 	annotator Annotator
 	blobs     blob.Store
+	guard     moderation.Guard
 
 	// Active counts generations in progress (exported as a metric).
 	Active atomic.Int64

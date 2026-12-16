@@ -508,7 +508,7 @@ func (t *templateNode) check(c *checker, n *cnode, cg *compiled) {
 	}
 	var refs []string
 	for _, r := range Refs(t.Template) {
-		if !own[r.Node] && (cg.nodes[r.Node] != nil || r.Node == "sys") {
+		if !own[r.Node] && (cg.nodes[r.Node] != nil || r.Node == "sys" || r.Node == "env") {
 			refs = append(refs, "{{"+r.String()+"}}")
 		}
 	}
@@ -584,7 +584,7 @@ func (m *mergeNode) run(_ context.Context, x *exec) (*result, error) {
 		refs := Refs(s)
 		ran := len(refs) > 0
 		for _, r := range refs {
-			if _, ok := x.sc.get(r.Node); !ok && r.Node != "sys" {
+			if _, ok := x.sc.get(r.Node); !ok && r.Node != "sys" && r.Node != "env" {
 				ran = false
 			}
 		}

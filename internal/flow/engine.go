@@ -211,6 +211,13 @@ type runState struct {
 	steps atomic.Int64
 	seq   atomic.Int64
 
+	// red hides the values of secret variables in everything the run records
+	// or streams; nil when the flow has no secret with a value.
+	red *redactor
+	// hold keeps the answer from streaming: it is released after the output
+	// has been checked by content moderation (see Service.moderateOutput).
+	hold bool
+
 	mu       sync.Mutex
 	usage    llm.Usage
 	cost     int64
@@ -233,6 +240,9 @@ func (r *runState) send(e Event) {
 	if r.emit == nil {
 		return
 	}
+	if r.red != nil && e.Type == "node" {
+		e.Node = r.red.event(e.Node)
+	}
 	r.emitMu.Lock()
 	defer r.emitMu.Unlock()
 	r.emit(e)
@@ -243,9 +253,35 @@ func (r *runState) addAnswer(s string) {
 		return
 	}
 	r.mu.Lock()
+	if r.red != nil {
+		// A secret may arrive split over two chunks: text that might start
+		// one waits until the next chunk shows what it is.
+		if s = r.red.feed(s); s == "" {
+			r.mu.Unlock()
+			return
+		}
+	}
 	r.answer.WriteString(s)
+	hold := r.hold
 	r.mu.Unlock()
-	r.send(Event{Type: "answer", Answer: s})
+	if !hold {
+		r.send(Event{Type: "answer", Answer: s})
+	}
+}
+
+// flushAnswer releases the answer text held back for redaction.
+func (r *runState) flushAnswer() {
+	if r.red == nil {
+		return
+	}
+	r.mu.Lock()
+	tail := r.red.flush()
+	r.answer.WriteString(tail)
+	hold := r.hold
+	r.mu.Unlock()
+	if tail != "" && !hold {
+		r.send(Event{Type: "answer", Answer: tail})
+	}
 }
 
 func (r *runState) charge(res *result) {
@@ -438,8 +474,8 @@ func (r *runState) runNode(ctx context.Context, n *cnode, sc *scope, iteration *
 		r.charge(res)
 		ev.MS = time.Since(ev.StartedAt).Milliseconds()
 		if res != nil {
-			ev.Inputs = clipMap(res.inputs)
-			ev.Logs = res.logs
+			ev.Inputs = clipMap(r.red.mapValue(res.inputs))
+			ev.Logs = r.red.text(res.logs)
 			ev.TokensIn, ev.TokensOut = res.usage.InputTokens, res.usage.OutputTokens
 		}
 		if err == nil {
@@ -448,12 +484,12 @@ func (r *runState) runNode(ctx context.Context, n *cnode, sc *scope, iteration *
 			}
 			sc.set(n.ID, res.outputs)
 			ev.Status, ev.Handle = "succeeded", res.handle
-			ev.Outputs, ev.full = clipOut(res.outputs)
+			ev.Outputs, ev.full = clipOut(r.red.mapValue(res.outputs))
 			ev.Seq = r.seq.Add(1)
 			r.send(Event{Type: "node", Node: ev})
 			return res.handle, nil
 		}
-		ev.Error = errText(err)
+		ev.Error = r.red.text(errText(err))
 		if ctx.Err() != nil {
 			ev.Status, ev.Seq = "stopped", r.seq.Add(1)
 			r.send(Event{Type: "node", Node: ev})
@@ -487,13 +523,13 @@ func (r *runState) runNode(ctx context.Context, n *cnode, sc *scope, iteration *
 			}
 			out["error"], out["error_code"] = errText(err), code
 			sc.set(n.ID, out)
-			ev.Outputs = clipMap(out)
+			ev.Outputs = clipMap(r.red.mapValue(out))
 			r.send(Event{Type: "node", Node: ev})
 			return "", nil
 		case "branch":
 			out := map[string]any{"error": errText(err), "error_code": code}
 			sc.set(n.ID, out)
-			ev.Outputs, ev.Handle = out, "error"
+			ev.Outputs, ev.Handle = r.red.mapValue(out), "error"
 			r.send(Event{Type: "node", Node: ev})
 			return "error", nil
 		}

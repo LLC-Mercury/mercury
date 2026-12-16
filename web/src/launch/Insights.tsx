@@ -4,6 +4,8 @@ import type { Orbit } from "../api";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { launchApi, type AppKind, type Day, type LogQuery, type Stats, type Turn } from "./client";
+import "../moderation/moderation.css";
+import { useModerationLogText } from "../moderation/moderationStrings";
 import { useLaunchText } from "./strings";
 
 type AppRef = { id: string; name: string; kind: AppKind };
@@ -323,6 +325,7 @@ function AppTable({ apps, onPick }: { apps: Stats["apps"]; onPick: (id: string) 
 
 function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
   const lt = useLaunchText();
+  const mt = useModerationLogText();
   const { t, lang } = useI18n();
   const [filter, setFilter] = useState<LogQuery>({});
   const [q, setQ] = useState("");
@@ -349,7 +352,7 @@ function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
     const id = window.setTimeout(() => load(), q ? 300 : 0);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orbit.id, app, q, filter.source, filter.rating, filter.status]);
+  }, [orbit.id, app, q, filter.source, filter.rating, filter.status, filter.moderated]);
 
   return (
     <section className="insights-logs" aria-labelledby="logs-title">
@@ -373,6 +376,10 @@ function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
           <input type="checkbox" checked={filter.status === "error"} onChange={(e) => setFilter({ ...filter, status: e.target.checked ? "error" : "" })} />
           {lt.onlyErrors}
         </label>
+        <label className="check">
+          <input type="checkbox" checked={filter.moderated === "1"} onChange={(e) => setFilter({ ...filter, moderated: e.target.checked ? "1" : "" })} />
+          {mt.filter}
+        </label>
       </div>
       {error && (
         <p className="form-error" role="alert">
@@ -392,6 +399,11 @@ function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
                   {x.rating === 1 && <span title={lt.liked}>👍</span>}
                   {x.rating === -1 && <span title={lt.disliked}>👎</span>}
                   {x.annotated && <span className="chat-ready">{lt.readyMark}</span>}
+                  {x.moderated && (
+                    <span className="mod-badge" title={x.moderation_note || undefined}>
+                      {mt.badge[x.moderated] ?? mt.badge.any}
+                    </span>
+                  )}
                   {x.status !== "done" && x.status !== "succeeded" && <span className="log-bad">{lt.status[x.status] ?? x.status}</span>}
                 </span>
               </button>
@@ -417,6 +429,7 @@ function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
 
 function LogDetail({ orbit, turn }: { orbit: Orbit; turn: Turn }) {
   const lt = useLaunchText();
+  const mt = useModerationLogText();
   const { t } = useI18n();
   const [conv, setConv] = useState<Turn[] | null>(null);
   const [fix, setFix] = useState<{ question: string; answer: string } | null>(null);
@@ -455,6 +468,12 @@ function LogDetail({ orbit, turn }: { orbit: Orbit; turn: Turn }) {
       {turn.query && <p className="chat-query">{turn.query}</p>}
       <div className={`chat-answer status-${turn.status}`}>{turn.answer || turn.error}</div>
       {turn.comment && <p className="log-comment">“{turn.comment}”</p>}
+      {(turn.moderated || turn.moderation_note) && (
+        <p className="muted log-moderation">
+          {turn.moderated ? mt.badge[turn.moderated] : mt.filter}
+          {turn.moderation_note ? `: ${turn.moderation_note}` : ""}
+        </p>
+      )}
       <p className="chat-meta">{meta.join(", ")}</p>
       <div className="access-actions">
         {turn.conversation_id && !conv && (

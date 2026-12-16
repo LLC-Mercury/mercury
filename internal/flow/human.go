@@ -203,7 +203,7 @@ type newWait struct {
 func (r *runState) waitFor(n *cnode, sc *scope) string {
 	h := n.spec.(*humanNode)
 	r.steps.Add(1)
-	w := &newWait{id: newID(), nodeID: n.ID, title: oneLine(sc.render(h.Title)), message: sc.render(h.Message),
+	w := &newWait{id: newID(), nodeID: n.ID, title: oneLine(r.red.text(sc.render(h.Title))), message: r.red.text(sc.render(h.Message)),
 		fields: h.Fields, submitLabel: strings.TrimSpace(h.SubmitLabel), onTimeout: h.onTimeout(), timeout: h.timeout(),
 		emails: notifyEmails(sc.render(h.Notify.Email)), telegram: strings.TrimSpace(sc.render(h.Notify.TelegramChat)),
 		createdAt: r.clock()}

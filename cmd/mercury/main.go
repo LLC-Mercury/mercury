@@ -35,6 +35,7 @@ import (
 	"mercury/internal/library"
 	"mercury/internal/memlimit"
 	"mercury/internal/metrics"
+	"mercury/internal/moderation"
 	"mercury/internal/notify"
 	"mercury/internal/oidc"
 	"mercury/internal/pysidecar"
@@ -169,6 +170,10 @@ func run(args []string) error {
 	fileScan := filescan.New(db, ids, filescan.Options{ClamAddr: cfg.ClamAVAddr, ClamTimeout: cfg.ClamAVTimeout, Log: log})
 	librarySvc.SetFileGuard(httpapi.FileGuard(fileScan, int64(max(cfg.MaxUploadMB, 1))<<20))
 	studioSvc.SetAnnotator(launchSvc)
+	// Content moderation of apps: the "api" checker follows the egress policy; the "model" one goes through the studio's providers.
+	moderationSvc := moderation.New(db, keys, ids, moderation.Options{
+		Client: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}), Models: studioSvc, Log: log})
+	studioSvc.SetModerator(moderationSvc)
 	billingSvc := billing.New(db, billingClient(cfg.AllowPrivateEgress, roots), billing.Options{
 		OperatorEmails: cfg.OperatorEmails,
 		Stripe: billing.StripeOptions{SecretKey: cfg.Stripe.SecretKey, WebhookSecret: cfg.Stripe.WebhookSecret,
@@ -194,7 +199,7 @@ func run(args []string) error {
 	flow.SetPythonAvailable(pySidecar != nil)
 	flowSvc := flow.New(db, ids, &flowServices{studio: studioSvc, connectors: connectorSvc, box: box, py: pySidecar,
 		private: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
-		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log, PublicURL: cfg.PublicURL, Notifier: waitNotifier,
+		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log, PublicURL: cfg.PublicURL, Notifier: waitNotifier, Keys: keys, Moderator: moderationSvc,
 		Blobs: blob.Prefix(files, "flow-outputs/")})
 	flowTools.flows = flowSvc
 	registerMaintenance(queue, ids, launchSvc, flowSvc, connectorSvc, log)
@@ -249,7 +254,7 @@ func run(args []string) error {
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup, PythonEnabled: pySidecar != nil,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken, VisitorKey: keys.DeriveKey("visitor-pseudonym-v1"),
 			Notify: notifySvc, SSO: sso, MarketIndexes: cfg.MarketplaceIndexes,
-			FileScan: fileScan,
+			FileScan: fileScan, Moderation: moderationSvc,
 		})
 		srv = &http.Server{
 			Handler:           handler,

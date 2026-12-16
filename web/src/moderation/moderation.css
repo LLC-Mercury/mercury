@@ -1,0 +1,97 @@
+.mod-card {
+  display: grid;
+  gap: 16px;
+  max-width: 720px;
+}
+
+.mod-checks {
+  display: grid;
+  gap: 10px;
+}
+
+.mod-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.mod-check input {
+  margin-top: 4px;
+}
+
+.mod-check .field-hint {
+  display: block;
+  margin: 2px 0 0;
+}
+
+.mod-keywords {
+  min-height: 120px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.mod-count {
+  font-size: 0.8125rem;
+}
+
+.mod-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mod-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.mod-test {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.mod-test h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.mod-verdict {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+
+.mod-verdict[data-flagged="true"] {
+  border-color: var(--danger, #c0392b);
+}
+
+.mod-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border: 1px solid var(--danger, #c0392b);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  color: var(--danger, #c0392b);
+}
+
+.mod-card .field textarea,
+.mod-card .field select {
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font: inherit;
+  resize: vertical;
+}
+
+.mod-card .field select {
+  height: 44px;
+  padding: 0 14px;
+}

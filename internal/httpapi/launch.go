@@ -180,7 +180,7 @@ func logFilter(r *http.Request) launch.LogFilter {
 	q := r.URL.Query()
 	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
 	return launch.LogFilter{AppID: q.Get("app"), Source: q.Get("source"), Rating: q.Get("rating"), Status: q.Get("status"),
-		Query: q.Get("q"), Before: before, BeforeID: q.Get("before_id"), Limit: queryInt(r, "limit")}
+		Moderated: q.Get("moderated") == "1", Query: q.Get("q"), Before: before, BeforeID: q.Get("before_id"), Limit: queryInt(r, "limit")}
 }
 
 func (s *Server) insightLogs(w http.ResponseWriter, r *http.Request) {

@@ -34,12 +34,14 @@ export function NodePanel(props: {
   flowId: string;
   view: RunView;
   beforeRun: () => Promise<boolean>;
+  /** The flow's environment variables, offered as {{env.NAME}} in every field. */
+  env?: { name: string; type: string }[];
 }) {
-  const { orbitId, providers, graph, kind, node, issues, readOnly, onChange, onRename, onDelete, onDuplicate, flowId, view, beforeRun } = props;
+  const { orbitId, providers, graph, kind, node, issues, readOnly, onChange, onRename, onDelete, onDuplicate, flowId, view, beforeRun, env } = props;
   const ft = useFlowText();
   const vars = useMemo(
-    () => variablesFor(graph, kind, node.id, ft.sys, [ft.loopItem, ft.loopIndex]),
-    [graph, kind, node.id, ft],
+    () => variablesFor(graph, kind, node.id, ft.sys, [ft.loopItem, ft.loopIndex], env),
+    [graph, kind, node.id, ft, env],
   );
   const d = node.data;
   const set = (patch: D) => onChange({ ...node, data: { ...d, ...patch } });

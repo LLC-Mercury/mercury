@@ -401,7 +401,9 @@ export type FlowNode = {
 };
 export type FlowEdge = { id: string; source: string; source_handle?: string; target: string };
 export type FlowNote = { id: string; text: string; color?: string; position: FlowPoint; size: { w: number; h: number } };
-export type FlowGraph = { nodes: FlowNode[]; edges: FlowEdge[]; notes: FlowNote[] };
+/** The draft's environment variables ride along with the graph on reads (secrets masked). Saving the graph never changes them: use saveFlowEnv. */
+export type FlowGraph = { nodes: FlowNode[]; edges: FlowEdge[]; notes: FlowNote[]; env?: FlowEnvVar[] };
+export type FlowEnvVar = { id?: string; name: string; type: "string" | "number" | "secret"; value: string; has_value?: boolean };
 export type FlowIssue = { severity: "error" | "warning"; code: string; node?: string; field?: string; ref?: string; message: string };
 export type FlowVersion = { id: string; number: number; notes?: string; published_at: string; published_by?: string };
 export type FlowVersionDetail = FlowVersion & { graph: FlowGraph };
@@ -826,6 +828,11 @@ export const api = {
   flow: (orbitId: string, id: string) => call<Flow>("GET", flowPath(orbitId, id)),
   saveFlow: (orbitId: string, id: string, b: { revision: number; graph?: FlowGraph; name?: string; description?: string }) =>
     call<Flow>("PATCH", flowPath(orbitId, id), b),
+  /** The draft's environment variables (secrets masked) and the system variables. */
+  flowEnv: (orbitId: string, id: string) => call<{ env: FlowEnvVar[]; revision: number }>("GET", `${flowPath(orbitId, id)}/env`),
+  /** Replaces the draft's variables. A secret sent without a value keeps its stored one. Bumps the draft revision. */
+  saveFlowEnv: (orbitId: string, id: string, env: FlowEnvVar[]) =>
+    call<{ env: FlowEnvVar[]; revision: number }>("PUT", `${flowPath(orbitId, id)}/env`, { env }),
   deleteFlow: (orbitId: string, id: string) => call<void>("DELETE", flowPath(orbitId, id)),
   publishFlow: (orbitId: string, id: string, notes = "") => call<Flow>("POST", `${flowPath(orbitId, id)}/publish`, { notes }),
   flowVersions: (orbitId: string, id: string) =>

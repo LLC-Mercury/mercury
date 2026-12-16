@@ -11,6 +11,7 @@ import (
 
 	"mercury/internal/identity"
 	"mercury/internal/llm"
+	"mercury/internal/moderation"
 	"mercury/internal/varspec"
 )
 
@@ -73,6 +74,9 @@ type ChatResult struct {
 	Citations []Citation `json:"citations,omitempty"`
 	Steps     []Step     `json:"steps,omitempty"`
 	Annotated bool       `json:"annotated,omitempty"`
+	// Moderated is "input" when the question was refused and "output" when the
+	// answer was replaced by the app's preset reply (see package moderation).
+	Moderated string `json:"moderated,omitempty"`
 }
 
 // owner says whose conversations these are: a console account, or an end user
@@ -373,8 +377,27 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	if err := onStart(res.ConversationID, res.MessageID); err != nil {
 		return nil, err
 	}
+	// Content moderation: a flagged question never reaches the model.
+	var modIn, modOut bool
+	var modNotes []string
+	if s.guard != nil {
+		modIn, modOut = s.guard.Active(ctx, rt.orbitID, rt.assistantID)
+	}
+	if modIn {
+		v := s.guard.Check(ctx, rt.orbitID, rt.assistantID, moderation.PointInput, query)
+		if v.Flagged {
+			return s.answerModerated(ctx, rt, o, conv.ID, query, res, v, onDelta)
+		}
+		modNotes = append(modNotes, labelled(moderation.PointInput, v))
+	}
 	if ready != nil {
 		return s.answerReady(ctx, rt, o, conv.ID, query, res, ready, onDelta)
+	}
+	// With output checking on, the answer is held back until it has been
+	// checked once, whole: nothing unchecked reaches the end user.
+	emit := onDelta
+	if modOut {
+		onDelta = func(string) error { return nil }
 	}
 
 	s.Active.Add(1)
@@ -460,6 +483,23 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 		res.Status = "error"
 		errText = genErr.Error()
 	}
+	if modOut {
+		if res.Answer != "" {
+			v := s.guard.Check(context.WithoutCancel(ctx), rt.orbitID, rt.assistantID, moderation.PointOutput, res.Answer)
+			if v.Flagged {
+				res.Answer, res.Moderated, res.Citations = v.Reply, moderation.PointOutput, nil
+				if res.Status == "error" {
+					res.Status, errText = "done", ""
+				}
+			}
+			modNotes = append(modNotes, labelled(moderation.PointOutput, v))
+		}
+		if res.Answer != "" {
+			if err := emit(res.Answer); err != nil && ctx.Err() == nil && genErr == nil {
+				genErr = err
+			}
+		}
+	}
 
 	// Record the turn even when the client went away mid-answer.
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -480,9 +520,10 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 		stepsJSON, _ = json.Marshal(steps)
 	}
 	err = s.db.TxCommitted(saveCtx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(saveCtx, `INSERT INTO messages(id, conversation_id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, citations_json, steps_json, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, res.MessageID, conv.ID, query, res.Answer, res.Status, errText,
-			res.Model, usage.InputTokens, usage.OutputTokens, res.LatencyMS, costCol, string(citesJSON), string(stepsJSON), at.UnixMilli()); err != nil {
+		if _, err := tx.ExecContext(saveCtx, `INSERT INTO messages(id, conversation_id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, citations_json, steps_json, moderated, moderation_note, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, res.MessageID, conv.ID, query, res.Answer, res.Status, errText,
+			res.Model, usage.InputTokens, usage.OutputTokens, res.LatencyMS, costCol, string(citesJSON), string(stepsJSON),
+			res.Moderated, noteOf(modNotes...), at.UnixMilli()); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(saveCtx, `UPDATE conversations SET updated_at = ? WHERE id = ?`, at.UnixMilli(), conv.ID); err != nil {

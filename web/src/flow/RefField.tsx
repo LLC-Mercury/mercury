@@ -94,7 +94,7 @@ export function RefField(props: {
   const groups = useMemo(() => {
     const g = new Map<string, Var[]>();
     for (const v of matches) {
-      const k = v.node === "sys" ? "sys" : v.nodeTitle || v.node;
+      const k = v.node === "sys" || v.node === "env" ? v.node : v.nodeTitle || v.node;
       g.set(k, [...(g.get(k) ?? []), v]);
     }
     return [...g.entries()];
