@@ -12,6 +12,7 @@ import { useI18n } from "../i18n";
 import { Sources } from "../components/Sources";
 import { Steps } from "../components/Steps";
 import { useLaunchText } from "../launch/strings";
+import { MicIcon, recordingSupported, useReadAloud, useRecorder } from "../launch/voice";
 
 type Props = {
   backend: ChatBackend;
@@ -33,6 +34,10 @@ export type Extras = {
   rate?: (messageId: string, rating: number) => Promise<void>;
   followUps?: (messageId: string) => Promise<string[]>;
   readAloud?: boolean;
+  /** The page's speech model; without it the browser's voice reads aloud. */
+  speak?: (text: string) => Promise<Blob>;
+  /** The page's speech-to-text model: adds a microphone button. */
+  transcribe?: (audio: Blob, lang: string) => Promise<string>;
 };
 
 /** A chat window: streams answers, keeps conversations, can stop mid-answer. */
@@ -50,7 +55,7 @@ export function Chat({
   const { t, lang } = useI18n();
   const lt = useLaunchText();
   const [next, setNext] = useState<{ id: string; list: string[] } | null>(null);
-  const [speaking, setSpeaking] = useState<string | null>(null);
+  const reader = useReadAloud(extras?.speak, lang);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [convId, setConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -205,21 +210,15 @@ export function Chat({
   }
 
   function speak(msg: ChatMessage) {
-    const synth = window.speechSynthesis;
-    if (!synth) return;
-    synth.cancel();
-    if (speaking === msg.id) {
-      setSpeaking(null);
-      return;
-    }
-    const u = new SpeechSynthesisUtterance(msg.answer);
-    u.lang = /[а-яё]/i.test(msg.answer) ? "ru-RU" : lang === "ru" ? "ru-RU" : "en-US";
-    u.onend = u.onerror = () => setSpeaking((cur) => (cur === msg.id ? null : cur));
-    setSpeaking(msg.id);
-    synth.speak(u);
+    reader.toggle(msg.id, msg.answer).catch((err) => setError(errorText(t, err)));
   }
 
-  useEffect(() => () => window.speechSynthesis?.cancel(), []);
+  const transcribe = extras?.transcribe;
+  const mic = useRecorder(
+    (audio) => transcribe!(audio, lang),
+    (said) => said && setText((cur) => (cur.trim() ? `${cur.trimEnd()} ${said}` : said)),
+    (err) => setError(err instanceof DOMException ? lt.micDenied : errorText(t, err)),
+  );
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -328,15 +327,16 @@ export function Chat({
                     </button>
                   </>
                 )}
-                {extras.readAloud && "speechSynthesis" in window && (
+                {extras.readAloud && reader.available && (
                   <button
                     className="chat-tool"
-                    aria-pressed={speaking === msg.id}
-                    aria-label={speaking === msg.id ? lt.stopReading : lt.readAloudButton}
-                    title={speaking === msg.id ? lt.stopReading : lt.readAloudButton}
+                    aria-pressed={reader.playing === msg.id}
+                    aria-busy={reader.loading === msg.id}
+                    aria-label={reader.playing === msg.id ? lt.stopReading : lt.readAloudButton}
+                    title={reader.playing === msg.id ? lt.stopReading : lt.readAloudButton}
                     onClick={() => speak(msg)}
                   >
-                    <Speaker on={speaking === msg.id} />
+                    <Speaker on={reader.playing === msg.id} />
                   </button>
                 )}
               </div>
@@ -409,23 +409,39 @@ export function Chat({
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKey}
         />
-        {ctrl ? (
-          <button
-            type="button"
-            className="btn btn-quiet"
-            onClick={() => ctrl.abort()}
-          >
-            {t.stop}
-          </button>
-        ) : (
-          <button
-            type="submit"
-            className="btn btn-primary"
-            disabled={!ready || !text.trim()}
-          >
-            {t.send}
-          </button>
-        )}
+        <div className="chat-compose-actions">
+          {transcribe && recordingSupported() && (
+            <button
+              type="button"
+              className="chat-mic"
+              aria-pressed={mic.state === "recording"}
+              aria-busy={mic.state === "working"}
+              aria-label={mic.state === "recording" ? lt.micStop : mic.state === "working" ? lt.micWorking : lt.micStart}
+              title={mic.state === "recording" ? lt.micStop : mic.state === "working" ? lt.micWorking : lt.micStart}
+              disabled={!ready || !!ctrl || mic.state === "working"}
+              onClick={() => (mic.state === "recording" ? mic.stop() : mic.start())}
+            >
+              <MicIcon recording={mic.state === "recording"} />
+            </button>
+          )}
+          {ctrl ? (
+            <button
+              type="button"
+              className="btn btn-quiet"
+              onClick={() => ctrl.abort()}
+            >
+              {t.stop}
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={!ready || !text.trim()}
+            >
+              {t.send}
+            </button>
+          )}
+        </div>
       </form>
     </div>
   );

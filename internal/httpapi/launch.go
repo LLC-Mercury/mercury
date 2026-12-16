@@ -53,6 +53,8 @@ func (s *Server) registerLaunch(api *http.ServeMux) {
 	api.HandleFunc("DELETE "+p+"/conversations/{convID}", s.page(s.pageDeleteConversation))
 	api.HandleFunc("POST "+p+"/feedback", s.page(s.pageFeedback))
 	api.HandleFunc("POST "+p+"/messages/{messageID}/follow-ups", s.page(s.pageFollowUps))
+	api.HandleFunc("POST "+p+"/tts", s.page(s.pageSpeak))
+	api.HandleFunc("POST "+p+"/stt", s.page(s.pageTranscribe))
 }
 
 func (s *Server) launchError(w http.ResponseWriter, r *http.Request, err error) {
@@ -306,9 +308,12 @@ func validVisitorID(id string) bool {
 // only for orbit members, and names the visitor.
 func (s *Server) page(h pageHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && !s.appLimit.allow("ip:"+s.clientIP(r)) {
+		limited := func() {
 			w.Header().Set("Retry-After", "60")
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many messages, try again in a minute")
+		}
+		if r.Method == http.MethodPost && !s.appLimit.allow("ip:"+s.clientIP(r)) {
+			limited()
 			return
 		}
 		code := r.PathValue("code")
@@ -348,13 +353,20 @@ func (s *Server) page(h pageHandler) http.HandlerFunc {
 		} else {
 			v.name = s.pseudonym(p.ID, v.id)
 		}
+		// One visitor cannot use up the page's share of an address.
+		if r.Method == http.MethodPost && !s.appLimit.allow("vis:"+p.ID+":"+v.name) {
+			limited()
+			return
+		}
 		h(w, r, v)
 	}
 }
 
 // pageInfo is everything the page needs to draw itself.
 func (s *Server) pageInfo(w http.ResponseWriter, r *http.Request, v visitor) {
-	out := map[string]any{"kind": v.page.Kind, "name": v.page.Name, "site": v.page.Site}
+	voice := v.page.Site.Voice
+	out := map[string]any{"kind": v.page.Kind, "name": v.page.Name, "site": v.page.Site.Public(),
+		"voice": map[string]bool{"tts": voice.TTS != nil, "stt": voice.STT != nil}}
 	if v.page.Kind == launch.KindAssistant {
 		app, err := s.d.Studio.AppInfo(r.Context(), v.studio())
 		if err != nil {

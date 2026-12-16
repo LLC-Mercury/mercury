@@ -3,11 +3,14 @@ package httpapi
 import (
 	"net/http"
 	"regexp"
+	"strings"
 )
 
-// embedJS puts a chat button on any website. It is plain JavaScript and CSS
-// with no dependencies (about 3 KB); the chat itself is the app's public page
-// in a frame, so it stays isolated from the host page.
+// embedJS is the built-in widget, used when the Preact widget (web/src/widget)
+// has not been built into this binary. It is plain JavaScript and CSS with no
+// dependencies (about 4 KB); the chat itself is the app's public page in a
+// frame, so it stays isolated from the host page. It is the same thing the
+// Preact widget does in data-mode="iframe".
 //
 //	<script src="https://mercury.example.com/embed.js" data-mercury="CODE"
 //	        data-color="#4f46e5" data-icon="💬" data-label="Ask us" defer></script>
@@ -57,7 +60,7 @@ const embedJS = `(function () {
     if (open && !frame) {
       frame = document.createElement("iframe");
       frame.title = label;
-      frame.allow = "clipboard-write";
+      frame.allow = "clipboard-write; microphone";
       frame.src = origin + "/c/" + encodeURIComponent(code) + "?embed=1";
       panel.appendChild(frame);
     }
@@ -81,7 +84,20 @@ func (s *Server) embedScript(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", "text/javascript; charset=utf-8")
 	h.Set("Cache-Control", "public, max-age=3600")
 	h.Set("Cross-Origin-Resource-Policy", "cross-origin")
-	_, _ = w.Write([]byte(embedJS))
+	body := []byte(embedJS)
+	if raw := s.d.EmbedJS[""]; len(raw) > 0 {
+		body = raw
+		h.Add("Vary", "Accept-Encoding")
+		accept := r.Header.Get("Accept-Encoding")
+		for _, enc := range []struct{ key, name string }{{"br", "br"}, {"gzip", "gzip"}} {
+			if z := s.d.EmbedJS[enc.key]; len(z) > 0 && strings.Contains(accept, enc.name) {
+				h.Set("Content-Encoding", enc.name)
+				body = z
+				break
+			}
+		}
+	}
+	_, _ = w.Write(body)
 }
 
 // framable reports pages other sites may show in a frame: public app pages.

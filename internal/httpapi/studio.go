@@ -51,6 +51,10 @@ func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) 
 		writeError(w, http.StatusConflict, "assistant_not_configured", "choose a provider and a model for this assistant first")
 	case errors.Is(err, studio.ErrLocalOnly):
 		writeError(w, http.StatusConflict, "local_only", "this orbit only allows providers in the local network")
+	case errors.Is(err, studio.ErrTooLong):
+		writeError(w, http.StatusRequestEntityTooLarge, "text_too_long", "the text is too long to read aloud (4000 characters at most)")
+	case errors.Is(err, studio.ErrNoAudioModel):
+		writeError(w, http.StatusUnprocessableEntity, "provider_no_audio", "this provider has no speech models")
 	case errors.Is(err, studio.ErrSpendLimit):
 		writeError(w, http.StatusPaymentRequired, "spend_limit_reached", "the orbit has reached its monthly spend limit")
 	case errors.Is(err, studio.ErrStepLimit):

@@ -9,6 +9,7 @@ import { pageClient, type InputField, type PageClient, type PageInfo } from "./c
 import { FormField as Field, inputValue } from "./FormFields";
 import { parseCSV, saveText, toCSV, toRecords } from "./csv";
 import { useLaunchText } from "./strings";
+import { useReadAloud } from "./voice";
 
 type State = { kind: "loading" } | { kind: "gone" } | { kind: "members" } | { kind: "ready"; page: PageInfo };
 
@@ -68,7 +69,10 @@ export function PublicApp({ code, embed }: { code: string; embed: boolean }) {
     rate: site.feedback ? (id, r) => client.rate(id, r) : undefined,
     followUps: page.kind === "assistant" && site.follow_ups ? (id) => client.followUps(id) : undefined,
     readAloud: site.read_aloud,
+    speak: page.voice?.tts ? (text) => client.speak(text) : undefined,
+    transcribe: page.voice?.stt ? (audio, lang) => client.transcribe(audio, lang) : undefined,
   };
+  const tts = !!page.voice?.tts;
 
   return (
     <main className={`public-page ${embed ? "is-embed" : ""} ${page.kind === "flow" || writer ? "is-form" : ""}`} data-accent={site.accent}>
@@ -89,9 +93,9 @@ export function PublicApp({ code, embed }: { code: string; embed: boolean }) {
         )}
       </header>
       {page.kind === "flow" ? (
-        <FlowForm client={client} fields={page.inputs ?? []} site={site} />
+        <FlowForm client={client} fields={page.inputs ?? []} site={site} tts={tts} />
       ) : writer ? (
-        <Writer client={client} variables={page.variables ?? []} site={site} />
+        <Writer client={client} variables={page.variables ?? []} site={site} tts={tts} />
       ) : (
         <Chat
           backend={page.kind === "chat_flow" ? client.flowChat : client.chat}
@@ -111,13 +115,12 @@ export function PublicApp({ code, embed }: { code: string; embed: boolean }) {
 type Site = PageInfo["site"];
 
 /** Answer tools under a finished text: copy, rate, read aloud. */
-function Tools({ text, id, rating, site, client, onRated }: { text: string; id: string; rating?: number; site: Site; client: PageClient; onRated: (r: number) => void }) {
+function Tools({ text, id, rating, site, client, tts, onRated }: { text: string; id: string; rating?: number; site: Site; client: PageClient; tts: boolean; onRated: (r: number) => void }) {
   const lt = useLaunchText();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [copied, setCopied] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => () => window.speechSynthesis?.cancel(), []);
+  const reader = useReadAloud(tts ? (x) => client.speak(x) : undefined, lang);
 
   const rate = async (r: number) => {
     const v = rating === r ? 0 : r;
@@ -151,22 +154,14 @@ function Tools({ text, id, rating, site, client, onRated }: { text: string; id: 
           </button>
         </>
       )}
-      {site.read_aloud && "speechSynthesis" in window && (
+      {site.read_aloud && reader.available && (
         <button
           className="chat-tool chat-tool-text"
-          aria-pressed={speaking}
-          onClick={() => {
-            const synth = window.speechSynthesis;
-            synth.cancel();
-            if (speaking) return setSpeaking(false);
-            const u = new SpeechSynthesisUtterance(text);
-            u.lang = /[а-яё]/i.test(text) ? "ru-RU" : "en-US";
-            u.onend = u.onerror = () => setSpeaking(false);
-            setSpeaking(true);
-            synth.speak(u);
-          }}
+          aria-pressed={reader.playing === id}
+          aria-busy={reader.loading === id}
+          onClick={() => reader.toggle(id, text).catch((e) => setError(errorText(t, e)))}
         >
-          {speaking ? lt.stopReading : lt.readAloudButton}
+          {reader.playing === id ? lt.stopReading : lt.readAloudButton}
         </button>
       )}
       {error && <span className="form-error">{error}</span>}
@@ -191,7 +186,7 @@ function Tabs({ mode, onMode }: { mode: "one" | "batch"; onMode: (m: "one" | "ba
 type Written = { id: string; text: string; status: "streaming" | "done" | "stopped" | "error"; error?: string; rating?: number; annotated?: boolean };
 
 /** Writer: a form and one finished text per request. Every request starts afresh. */
-function Writer({ client, variables, site }: { client: PageClient; variables: string[]; site: Site }) {
+function Writer({ client, variables, site, tts }: { client: PageClient; variables: string[]; site: Site; tts: boolean }) {
   const lt = useLaunchText();
   const { t } = useI18n();
   const [mode, setMode] = useState<"one" | "batch">("one");
@@ -292,7 +287,7 @@ function Writer({ client, variables, site }: { client: PageClient; variables: st
                   {out.status === "done" && out.id && (
                     <>
                       {out.annotated && <span className="chat-ready">{lt.readyMark}</span>}
-                      <Tools text={out.text} id={out.id} rating={out.rating} site={site} client={client} onRated={(r) => setOut({ ...out, rating: r })} />
+                      <Tools text={out.text} id={out.id} rating={out.rating} site={site} client={client} tts={tts} onRated={(r) => setOut({ ...out, rating: r })} />
                     </>
                   )}
                 </m.div>
@@ -328,7 +323,7 @@ function show(v: unknown): string {
 }
 
 /** FlowForm: the flow's start form, the steps as they run, and the result. */
-function FlowForm({ client, fields, site }: { client: PageClient; fields: InputField[]; site: Site }) {
+function FlowForm({ client, fields, site, tts }: { client: PageClient; fields: InputField[]; site: Site; tts: boolean }) {
   const lt = useLaunchText();
   const { t } = useI18n();
   const [mode, setMode] = useState<"one" | "batch">("one");
@@ -468,6 +463,7 @@ function FlowForm({ client, fields, site }: { client: PageClient; fields: InputF
                     rating={result.rating}
                     site={site}
                     client={client}
+                    tts={tts}
                     onRated={(r) => setResult({ ...result, rating: r })}
                   />
                 )}
