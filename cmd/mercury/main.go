@@ -72,11 +72,14 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	db, err := store.Open(ctx, cfg.DatabasePath)
+	db, err := store.OpenWith(ctx, cfg.DatabasePath, store.Options{
+		MaxConns: cfg.DBMaxConns, MaxIdle: cfg.DBMaxIdle, ConnMaxLifetime: cfg.DBConnLifetime, Isolation: cfg.DBIsolation,
+	})
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+	log.Info("database", "backend", db.Dialect)
 	if n, err := db.Migrate(ctx); err != nil {
 		return err
 	} else if n > 0 {

@@ -43,3 +43,19 @@ func TestScaleRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestPostgresSettings(t *testing.T) {
+	c, err := loadWith(t, map[string]string{"MERCURY_DB": "postgres://u:p@db:5432/m", "MERCURY_DB_MAX_CONNS": "40",
+		"MERCURY_DB_MAX_IDLE": "5", "MERCURY_DB_CONN_MAX_LIFETIME": "10m", "MERCURY_DB_ISOLATION": "Repeatable"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.DatabasePath != "postgres://u:p@db:5432/m" || c.DBMaxConns != 40 || c.DBMaxIdle != 5 || c.DBConnLifetime.Minutes() != 10 || c.DBIsolation != "repeatable" {
+		t.Fatalf("%+v", c)
+	}
+	for _, bad := range []map[string]string{{"MERCURY_DB_ISOLATION": "chaos"}, {"MERCURY_DB_CONN_MAX_LIFETIME": "soon"}} {
+		if _, err := loadWith(t, bad); err == nil {
+			t.Fatalf("%v accepted", bad)
+		}
+	}
+}

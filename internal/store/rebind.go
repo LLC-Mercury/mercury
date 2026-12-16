@@ -123,7 +123,7 @@ func rebind(q string) string {
 				j2 := whenParam(q, k)
 				b.WriteString(w + " ")
 				b.WriteString(paramText(q[k:j2], &n))
-				b.WriteString(" <> 0 ")
+				b.WriteString(" <> 0")
 				i = j2
 				continue
 			case lw == "like":

@@ -199,6 +199,15 @@ func (s *shared) flush(ctx context.Context) error {
 		return nil
 	}
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		if s.db.PG() {
+			// Tailing reads "id > last", so rows must become visible in id order. Two
+			// concurrent writers would not: a later id could commit first and the
+			// earlier one then be skipped. One writer at a time (lock held to
+			// commit) makes commit order the id order.
+			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(7264329102)`); err != nil {
+				return err
+			}
+		}
 		st, err := tx.PrepareContext(ctx, `INSERT INTO bus_events(topic, type, data, origin, created_at) VALUES (?, ?, ?, ?, ?)`)
 		if err != nil {
 			return err

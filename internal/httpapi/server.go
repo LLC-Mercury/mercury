@@ -209,7 +209,7 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 		Database part   `json:"database"`
 		Storage  *part  `json:"storage,omitempty"`
 		Events   part   `json:"events"`
-	}{Status: "ready", Mode: s.d.Mode, Database: part{Backend: "sqlite", Status: "ok"}}
+	}{Status: "ready", Mode: s.d.Mode, Database: part{Backend: string(s.d.DB.Dialect), Status: "ok"}}
 	down := func(p *part, what string, err error) {
 		p.Status = "unavailable"
 		res.Status = "unavailable"

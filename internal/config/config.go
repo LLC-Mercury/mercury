@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Mode selects which parts of Mercury run in this process.
@@ -29,18 +30,25 @@ const (
 
 // Config holds every runtime setting.
 type Config struct {
-	Mode          Mode
-	Addr          string
-	DataDir       string
-	DatabasePath  string
-	PublicURL     string
-	LogLevel      string
-	LogFormat     string
-	Workers       int
-	AllowSignup   bool
-	TrustProxy    bool
-	SecureCookies bool
-	MetricsToken  string
+	Mode    Mode
+	Addr    string
+	DataDir string
+	// DatabasePath is MERCURY_DB: a SQLite file ("sqlite://path" or a bare path)
+	// or a PostgreSQL address ("postgres://…", which may hold a password and
+	// must never be logged).
+	DatabasePath string
+	// Pool settings for PostgreSQL (MERCURY_DB_*); zero means the store's default.
+	DBMaxConns, DBMaxIdle int
+	DBConnLifetime        time.Duration
+	DBIsolation           string
+	PublicURL             string
+	LogLevel              string
+	LogFormat             string
+	Workers               int
+	AllowSignup           bool
+	TrustProxy            bool
+	SecureCookies         bool
+	MetricsToken          string
 	// AllowPrivateEgress lets provider URLs point at private networks
 	// (a local Ollama). Off by default: it would expose internal services.
 	AllowPrivateEgress bool
@@ -147,7 +155,7 @@ func Load(args []string) (*Config, error) {
 	mode := fs.String("mode", env("MERCURY_MODE", string(ModeAll)), "all | api | worker")
 	fs.StringVar(&c.Addr, "addr", env("MERCURY_ADDR", ":8080"), "HTTP listen address")
 	fs.StringVar(&c.DataDir, "data", env("MERCURY_DATA_DIR", "./data"), "data directory (database, master key)")
-	fs.StringVar(&c.DatabasePath, "db", env("MERCURY_DB", ""), "SQLite database file (default: <data>/mercury.db)")
+	fs.StringVar(&c.DatabasePath, "db", env("MERCURY_DB", ""), "database: SQLite file or postgres://… address (default: <data>/mercury.db)")
 	fs.StringVar(&c.PublicURL, "public-url", env("MERCURY_PUBLIC_URL", "http://localhost:8080"), "public base URL")
 	fs.StringVar(&c.LogLevel, "log-level", env("MERCURY_LOG_LEVEL", "info"), "debug | info | warn | error")
 	fs.StringVar(&c.LogFormat, "log-format", env("MERCURY_LOG_FORMAT", "json"), "json | text")
@@ -392,6 +400,21 @@ func (c *Config) loadStdio() error {
 
 // loadScale reads MERCURY_EVENTS, MERCURY_STORAGE and MERCURY_S3_*.
 func (c *Config) loadScale() error {
+	c.DBMaxConns = envInt("MERCURY_DB_MAX_CONNS", 0)
+	c.DBMaxIdle = envInt("MERCURY_DB_MAX_IDLE", 0)
+	if v := strings.TrimSpace(os.Getenv("MERCURY_DB_CONN_MAX_LIFETIME")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("MERCURY_DB_CONN_MAX_LIFETIME must be a duration like 30m, not %q", v)
+		}
+		c.DBConnLifetime = d
+	}
+	c.DBIsolation = strings.ToLower(strings.TrimSpace(os.Getenv("MERCURY_DB_ISOLATION")))
+	switch c.DBIsolation {
+	case "", "serializable", "repeatable", "committed":
+	default:
+		return fmt.Errorf("MERCURY_DB_ISOLATION must be serializable, repeatable or committed, not %q", c.DBIsolation)
+	}
 	c.Events = strings.ToLower(strings.TrimSpace(env("MERCURY_EVENTS", "memory")))
 	switch c.Events {
 	case "memory", "db":
