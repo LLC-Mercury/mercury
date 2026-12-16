@@ -10,7 +10,20 @@ import { useTemplateText } from "./strings";
  * for the server's operator, for every orbit. Publishing the same app again
  * updates its template and raises the version.
  */
-export function PublishTemplate({ orbitId, appId, appName, canEdit }: { orbitId: string; appId: string; appName: string; canEdit: boolean }) {
+export function PublishTemplate({
+  orbitId,
+  appId,
+  appName,
+  canEdit,
+  onPublished,
+}: {
+  orbitId: string;
+  appId: string;
+  appName: string;
+  canEdit: boolean;
+  /** Called after a template was published or updated. */
+  onPublished?: () => void;
+}) {
   const x = useTemplateText();
   const { t, lang } = useI18n();
   const [open, setOpen] = useState(false);
@@ -50,6 +63,7 @@ export function PublishTemplate({ orbitId, appId, appName, canEdit }: { orbitId:
         category: category || undefined,
       });
       setDone(x.published(r.template.version ?? 1, r.created));
+      onPublished?.();
     } catch (err) {
       setError(err instanceof ApiError && err.code === "too_many_templates" ? x.tooMany : errorText(t, err));
     } finally {

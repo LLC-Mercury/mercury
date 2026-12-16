@@ -24,6 +24,7 @@ import (
 	"mercury/internal/identity"
 	"mercury/internal/launch"
 	"mercury/internal/library"
+	"mercury/internal/marketplace"
 	"mercury/internal/metrics"
 	"mercury/internal/notify"
 	"mercury/internal/store"
@@ -51,6 +52,10 @@ type Deps struct {
 	Launch *launch.Service
 	// Catalog keeps the templates people publish; built on DB when nil.
 	Catalog *blueprint.Catalog
+	// Market is the marketplace catalog; built from MarketIndexes when nil.
+	Market *marketplace.Service
+	// MarketIndexes are the extra marketplace indexes the operator configured.
+	MarketIndexes []string
 	// Notify sends email and Telegram messages; nil turns the endpoints off.
 	Notify *notify.Service
 	// SSO turns on sign-in through an OpenID Connect issuer; nil keeps passwords only.
@@ -115,6 +120,9 @@ func build(d Deps) (*Server, http.Handler) {
 	if d.Catalog == nil && d.DB != nil {
 		d.Catalog = blueprint.NewCatalog(d.DB)
 	}
+	if d.Market == nil && d.DB != nil {
+		d.Market = newMarket(d)
+	}
 	s := &Server{d: d, authLimit: newRateLimiter(10, time.Minute, 5),
 		appLimit: newRateLimiter(20, time.Minute, 10), keyLimit: newRateLimiter(600, time.Minute, 120),
 		newKeyLimit: newRateLimiter(120, time.Minute, 60),
@@ -164,6 +172,7 @@ func build(d Deps) (*Server, http.Handler) {
 	s.registerLibrary(api)
 	s.registerLibrarySources(api)
 	s.registerConnectors(api)
+	s.registerMarketplace(api)
 	s.registerLaunch(api)
 	s.registerNotify(api)
 	if d.Flows != nil {

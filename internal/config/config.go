@@ -75,6 +75,9 @@ type Config struct {
 	// OperatorEmails run this instance (MERCURY_OPERATOR_EMAILS, comma
 	// separated): they manage plans and see every orbit's usage.
 	OperatorEmails []string
+	// MarketplaceIndexes are extra marketplace catalogs (MERCURY_MARKETPLACE_INDEXES,
+	// comma separated http(s) addresses of JSON indexes, see docs/marketplace.md).
+	MarketplaceIndexes []string
 	// Stripe turns on paid plans (MERCURY_STRIPE_*); see Stripe.Enabled.
 	Stripe Stripe
 
@@ -212,6 +215,14 @@ func Load(args []string) (*Config, error) {
 				return nil, fmt.Errorf("MERCURY_OPERATOR_EMAILS: %q is not an email address", e)
 			}
 			c.OperatorEmails = append(c.OperatorEmails, e)
+		}
+	}
+	for _, u := range strings.Split(os.Getenv("MERCURY_MARKETPLACE_INDEXES"), ",") {
+		if u = strings.TrimSpace(u); u != "" {
+			if pu, err := url.Parse(u); err != nil || (pu.Scheme != "https" && pu.Scheme != "http") || pu.Host == "" || pu.User != nil {
+				return nil, fmt.Errorf("invalid MERCURY_MARKETPLACE_INDEXES entry %q: use an http or https address", u)
+			}
+			c.MarketplaceIndexes = append(c.MarketplaceIndexes, u)
 		}
 	}
 	c.Stripe = Stripe{

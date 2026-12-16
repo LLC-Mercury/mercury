@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "Mercury",
+  "entries": [
+    {
+      "id": "support-starter",
+      "kind": "bundle",
+      "name": {
+        "ru": "Стартовый набор для поддержки",
+        "en": "Support starter kit"
+      },
+      "description": {
+        "ru": "Бот поддержки по базе знаний и процесс разбора обращений: ставятся одним нажатием.",
+        "en": "A knowledge-base support bot and a ticket triage flow, installed in one click."
+      },
+      "author": "Mercury",
+      "version": "1.0.0",
+      "tags": [
+        "support",
+        "starter"
+      ],
+      "icon": "🎁",
+      "source": {
+        "items": [
+          "support-kb",
+          "ticket-triage"
+        ]
+      }
+    }
+  ]
+}

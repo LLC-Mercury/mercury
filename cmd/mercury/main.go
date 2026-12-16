@@ -245,7 +245,7 @@ func run(args []string) error {
 			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, Triggers: triggerSvc, Launch: launchSvc, Billing: billingSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Storage: files, Mode: string(cfg.Mode), Metrics: reg, SPA: web.Handler(), EmbedJS: web.EmbedScript(),
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup, PythonEnabled: pySidecar != nil,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken, VisitorKey: keys.DeriveKey("visitor-pseudonym-v1"),
-			Notify: notifySvc, SSO: sso,
+			Notify: notifySvc, SSO: sso, MarketIndexes: cfg.MarketplaceIndexes,
 		})
 		srv = &http.Server{
 			Handler:           handler,

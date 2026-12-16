@@ -9,7 +9,7 @@ import (
 func loadWith(t *testing.T, vars map[string]string) (*Config, error) {
 	t.Helper()
 	for _, k := range []string{"MERCURY_SMTP_HOST", "MERCURY_SMTP_PORT", "MERCURY_SMTP_USER", "MERCURY_SMTP_PASSWORD",
-		"MERCURY_SMTP_FROM", "MERCURY_SMTP_TLS", "MERCURY_TELEGRAM_API_URL", "MERCURY_PYTHON_SIDECAR_URL", "MERCURY_PYTHON_SIDECAR_TOKEN"} {
+		"MERCURY_SMTP_FROM", "MERCURY_SMTP_TLS", "MERCURY_TELEGRAM_API_URL", "MERCURY_PYTHON_SIDECAR_URL", "MERCURY_PYTHON_SIDECAR_TOKEN", "MERCURY_MARKETPLACE_INDEXES"} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("MERCURY_MASTER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
@@ -82,6 +82,21 @@ func TestPythonSidecar(t *testing.T) {
 	}
 	for _, bad := range []string{"ftp://x", "127.0.0.1:8800", "http://"} {
 		if _, err := loadWith(t, map[string]string{"MERCURY_PYTHON_SIDECAR_URL": bad}); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestMarketplaceIndexes(t *testing.T) {
+	c, err := loadWith(t, map[string]string{"MERCURY_MARKETPLACE_INDEXES": " https://a.example.com/i.json, http://b.example.org/x.json ,"})
+	if err != nil || len(c.MarketplaceIndexes) != 2 || c.MarketplaceIndexes[1] != "http://b.example.org/x.json" {
+		t.Fatalf("indexes: %v %v", c.MarketplaceIndexes, err)
+	}
+	if c, err = loadWith(t, nil); err != nil || len(c.MarketplaceIndexes) != 0 {
+		t.Fatalf("default: %v %v", c.MarketplaceIndexes, err)
+	}
+	for _, bad := range []string{"ftp://a.example.com/i.json", "not a url", "https://user:pw@a.example.com/i.json"} {
+		if _, err := loadWith(t, map[string]string{"MERCURY_MARKETPLACE_INDEXES": bad}); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}
