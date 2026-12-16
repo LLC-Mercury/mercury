@@ -339,10 +339,12 @@ function OrbitWorkspace(props: {
   // The main menu. A custom role may take whole areas away (`areas`: any of them opens the
   // section); the server refuses them too, this only decides what is shown.
   type Section = { id: Tab; label: string; icon: NavItem["icon"]; count: number; areas: Area[] };
+  // Agents are assistants of their own kind and have a section of their own.
+  const agentCount = assistants.filter((a) => (a.config as { kind?: string }).kind === "agent").length;
   const sections: Section[] = [
     { id: "home", label: st.navHome, icon: "home", count: 0, areas: [] },
-    { id: "studio", label: st.navStudio, icon: "studio", count: assistants.length + flows.length, areas: ["assistants", "flows"] },
-    { id: "agents", label: st.navAgents, icon: "agents", count: 0, areas: ["assistants"] },
+    { id: "studio", label: st.navStudio, icon: "studio", count: assistants.length - agentCount + flows.length, areas: ["assistants", "flows"] },
+    { id: "agents", label: st.navAgents, icon: "agents", count: agentCount, areas: ["assistants"] },
     { id: "knowledge", label: st.navKnowledge, icon: "libraries", count: libraries.length, areas: ["libraries"] },
     { id: "integrations", label: st.navIntegrations, icon: "integrations", count: 0, areas: ["settings", "tools", "flows"] },
     // Templates make assistants and flows, so either area opens them.
