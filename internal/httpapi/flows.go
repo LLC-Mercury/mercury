@@ -215,6 +215,19 @@ func (s *Server) saveFlow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orbitID := r.PathValue("orbitID")
+	if libs, apps := graphRefs(in.Graph); len(libs)+len(apps) > 0 {
+		// A role limited to chosen items may not point a step at one outside its lists.
+		var bl, ba []string
+		if cur, err := s.d.Flows.Get(r.Context(), orbitID, accountID(r), r.PathValue("flowID")); err == nil && cur.Graph != nil {
+			if raw, err := json.Marshal(cur.Graph); err == nil {
+				bl, ba = graphRefs(raw)
+			}
+		}
+		if !s.roleRefsAllowed(r, libs, apps, bl, ba) {
+			writeError(w, http.StatusForbidden, "role_forbids", "your role does not reach a library or app a step points at")
+			return
+		}
+	}
 	f, err := s.d.Flows.Save(r.Context(), orbitID, accountID(r), r.PathValue("flowID"), in)
 	if err != nil {
 		s.flowError(w, r, err)

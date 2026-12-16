@@ -198,6 +198,17 @@ func (s *Server) updateAssistant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orbitID := r.PathValue("orbitID")
+	if len(in.Config.Knowledge.Libraries) > 0 {
+		// A role limited to chosen libraries may not add one outside its list.
+		var before []string
+		if cur, err := s.d.Studio.GetAssistant(r.Context(), orbitID, accountID(r), r.PathValue("assistantID")); err == nil {
+			before = cur.Config.Knowledge.Libraries
+		}
+		if !s.roleRefsAllowed(r, in.Config.Knowledge.Libraries, nil, before, nil) {
+			writeError(w, http.StatusForbidden, "role_forbids", "your role does not reach one of the chosen libraries")
+			return
+		}
+	}
 	a, err := s.d.Studio.UpdateAssistant(r.Context(), orbitID, accountID(r), r.PathValue("assistantID"), in.Name, in.Config)
 	if err != nil {
 		s.studioError(w, r, err)

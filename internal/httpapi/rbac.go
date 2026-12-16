@@ -530,6 +530,79 @@ func (s *Server) appVisible(r *http.Request, appID string) bool {
 	return s.itemsAllowed(r.Context(), role, orbitID, map[string]string{"appID": appID})
 }
 
+// roleRefsAllowed stops a member whose custom role is limited to chosen items
+// from reaching, through an app they may edit, an item the role does not list:
+// an assistant that searches another library, a flow with a knowledge step on
+// it or a step that runs another app. Only references the save adds are
+// checked, so a role can still save an app that already pointed outside its
+// list (set by someone with wider access). libs and apps are the references
+// after the save; before are the ones the item has now.
+func (s *Server) roleRefsAllowed(r *http.Request, libs, apps, beforeLibs, beforeApps []string) bool {
+	role, err := s.memberRole(r.Context(), r.PathValue("orbitID"), accountID(r))
+	if err != nil {
+		return false
+	}
+	if role == nil {
+		return true
+	}
+	ok := func(area string, now, before []string) bool {
+		only := role.Only[area]
+		if len(only) == 0 {
+			return true
+		}
+		allowed, had := toSet(only), toSet(before)
+		for _, id := range now {
+			if !allowed[id] && !had[id] {
+				return false
+			}
+		}
+		return true
+	}
+	// A step that runs an app may name an assistant or a flow; either list
+	// must allow it.
+	for _, id := range apps {
+		if len(role.Only[aAssistants]) == 0 && len(role.Only[aFlows]) == 0 {
+			break
+		}
+		if !toSet(role.Only[aAssistants])[id] && !toSet(role.Only[aFlows])[id] && !toSet(beforeApps)[id] {
+			return false
+		}
+	}
+	return ok(aLibraries, libs, beforeLibs)
+}
+
+// graphRefs lists the libraries and apps the steps of a flow graph point at.
+func graphRefs(raw []byte) (libs, apps []string) {
+	var g struct {
+		Nodes []struct {
+			Type string          `json:"type"`
+			Data json.RawMessage `json:"data"`
+		} `json:"nodes"`
+	}
+	if json.Unmarshal(raw, &g) != nil {
+		return nil, nil
+	}
+	for _, n := range g.Nodes {
+		switch n.Type {
+		case "knowledge":
+			var d struct {
+				Libraries []string `json:"libraries"`
+			}
+			if json.Unmarshal(n.Data, &d) == nil {
+				libs = append(libs, d.Libraries...)
+			}
+		case "agent_app":
+			var d struct {
+				AgentID string `json:"agent_id"`
+			}
+			if json.Unmarshal(n.Data, &d) == nil && d.AgentID != "" {
+				apps = append(apps, d.AgentID)
+			}
+		}
+	}
+	return libs, apps
+}
+
 func toSet(ids []string) map[string]bool {
 	m := make(map[string]bool, len(ids))
 	for _, id := range ids {
