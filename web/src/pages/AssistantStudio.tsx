@@ -9,13 +9,13 @@ import {
   type Orbit,
   type Provider,
 } from "../api";
-import { navigate, orbitPath, useTitle } from "../router";
+import { appPath, navigate, orbitPath, useTitle } from "../router";
 import { NotFound } from "../router/NotFound";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { VarEditor, specsOf, variablesOf } from "../components/VarEditor";
-import { Access } from "./Access";
-import { SitePanel } from "../launch/SitePanel";
+import { AccessPoint } from "../launch/AccessPoint";
+import { AnnotationsPage } from "../launch/Annotations";
 import { Chat } from "./Chat";
 import { Compare } from "./Compare";
 import { KnowledgePicker } from "./KnowledgePicker";
@@ -23,6 +23,8 @@ import { ToolsPicker } from "./ToolsPicker";
 import { ModelPicker } from "./ModelPicker";
 import { AppFrame, type AppNavProps, type AppSection } from "../shell/AppNav";
 import { useShellText } from "../shell/shellStrings";
+import { PublishMenu } from "../shell/PublishMenu";
+import { useAppMenu } from "../shell/appActions";
 import { AppLogsPage, AppMetricsPage } from "../launch/AppInsights";
 
 type Draft = { name: string; config: AssistantConfig };
@@ -33,7 +35,7 @@ type SaveState =
   | { kind: "error"; text: string; field?: string };
 
 
-type View = "setup" | "access" | "site" | "logs" | "monitoring";
+type View = "setup" | "access" | "logs" | "annotations" | "monitoring";
 
 /**
  * One assistant: its own panel of sections on the left (setup, access, page,
@@ -58,17 +60,13 @@ export function AssistantStudio(props: {
   const [loadError, setLoadError] = useState<string | null>(null);
   const st = useShellText();
   const pane = (view ?? "setup") as View;
-  const base = orbitPath(orbit.id, "assistants", assistantId);
+  const base = appPath(orbit.id, assistantId);
   const sections: (AppSection & { id: View })[] = [
-    { id: "setup", to: base, label: st.secSetup, icon: "settings" },
-    { id: "access", to: `${base}/access`, label: st.secAccess, icon: "key" },
-    { id: "site", to: `${base}/site`, label: st.secSite, icon: "site" },
-    ...(insights
-      ? ([
-          { id: "logs", to: `${base}/logs`, label: st.secLogs, icon: "chat" },
-          { id: "monitoring", to: `${base}/monitoring`, label: st.secMetrics, icon: "pulse" },
-        ] as const)
-      : []),
+    { id: "setup", to: base, label: st.secOrchestrate, icon: "settings" },
+    { id: "access", to: appPath(orbit.id, assistantId, "access"), label: st.secAccessPoint, icon: "key" },
+    ...(insights ? ([{ id: "logs", to: appPath(orbit.id, assistantId, "logs"), label: st.secJournal, icon: "chat" }] as const) : []),
+    { id: "annotations", to: appPath(orbit.id, assistantId, "annotations"), label: st.secAnnotations, icon: "annotate" },
+    ...(insights ? ([{ id: "monitoring", to: appPath(orbit.id, assistantId, "monitoring"), label: st.secMonitoring, icon: "pulse" }] as const) : []),
   ];
   const current = sections.find((x) => x.id === pane);
   useTitle(draft?.name && current ? `${current.label} — ${draft.name}` : draft?.name);
@@ -136,13 +134,25 @@ export function AssistantStudio(props: {
   const setConfig = (patch: Partial<AssistantConfig>) =>
     update((d) => ({ ...d, config: { ...d.config, ...patch } }));
 
+  const menu = useAppMenu({
+    orbit,
+    appId: assistantId,
+    kind: "assistant",
+    beforeDelete: () => {
+      window.clearTimeout(timer.current);
+      dirty.current = false;
+    },
+    onDeleted: onClose,
+    onError: (text) => setSave({ kind: "error", text }),
+  });
   const navFor = (name?: string, status?: AppNavProps["status"]): AppNavProps => ({
-    back: { to: orbitPath(orbit.id, "assistants"), label: st.backAssistants, before: () => flush() },
+    back: { to: orbitPath(orbit.id, "studio"), label: st.backStudio, before: () => flush() },
     glyph: "assistants",
     name,
     kind: st.kindAssistant,
     status,
     sections,
+    menu: name === undefined ? undefined : menu,
     activeId: current?.id ?? "setup",
     navLabel: st.appNavLabel,
   });
@@ -232,22 +242,24 @@ export function AssistantStudio(props: {
             <span className="publish-dot" aria-hidden="true" />
             {status}
           </span>
-          {canEdit && (
-            <button
-              className="btn btn-primary"
-              title={t.publishHint}
-              disabled={
-                publishing ||
-                !ready ||
-                (Boolean(assistant.live) &&
-                  !assistant.changed &&
-                  save.kind !== "saving")
-              }
-              onClick={publish}
-            >
-              {publishing ? t.publishing : t.publish}
-            </button>
-          )}
+          <PublishMenu
+            publish={
+              canEdit
+                ? {
+                    label: publishing ? t.publishing : t.publish,
+                    title: t.publishHint,
+                    disabled: publishing || !ready || (Boolean(assistant.live) && !assistant.changed && save.kind !== "saving"),
+                    onClick: publish,
+                  }
+                : undefined
+            }
+            items={[
+              ...(assistant.public.enabled && assistant.public.code
+                ? [{ id: "open", label: st.pmOpenWebApp, icon: "external" as const, href: `/c/${assistant.public.code}` }]
+                : []),
+              { id: "access", label: st.pmAccess, icon: "key" as const, to: appPath(orbit.id, assistantId, "access") },
+            ]}
+          />
         </div>
       </header>
 
@@ -258,17 +270,10 @@ export function AssistantStudio(props: {
           ) : (
             <>
               <h2 className="app-page-title">{current.label}</h2>
-              {pane === "site" ? (
-                <SitePanel
-                  orbitId={orbit.id}
-                  appId={assistant.id}
-                  kind="assistant"
-                  canEdit={canEdit}
-                  code={assistant.public.enabled ? assistant.public.code : undefined}
-                  appName={assistant.name}
-                />
-              ) : pane === "access" ? (
-                <Access orbit={orbit} assistant={assistant} onChange={adopt} />
+              {pane === "access" ? (
+                <AccessPoint orbit={orbit} canEdit={canEdit} kind="assistant" assistant={assistant} onAssistant={adopt} />
+              ) : pane === "annotations" ? (
+                <AnnotationsPage orbitId={orbit.id} appId={assistant.id} canEdit={canEdit} />
               ) : pane === "logs" && insights ? (
                 <AppLogsPage orbit={insights} appId={assistant.id} />
               ) : insights ? (
@@ -438,24 +443,6 @@ export function AssistantStudio(props: {
                 </div>
               </fieldset>
 
-              {canEdit && (
-                <button
-                  className="btn-text danger-text"
-                  onClick={async () => {
-                    if (!window.confirm(t.confirmDelete)) return;
-                    window.clearTimeout(timer.current);
-                    dirty.current = false;
-                    try {
-                      await api.deleteAssistant(orbit.id, assistantId);
-                      onClose();
-                    } catch (e) {
-                      setSave({ kind: "error", text: errorText(t, e) });
-                    }
-                  }}
-                >
-                  {t.deleteAssistant}
-                </button>
-              )}
           </>
         </section>
 

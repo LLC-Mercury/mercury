@@ -4,64 +4,17 @@ import {
   api,
   type APIKey,
   type Assistant,
-  type Orbit,
   type Version,
 } from "../api";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 
-/** Where people reach a published assistant: the public link, API keys, and versions. */
-export function Access(props: {
-  orbit: Orbit;
-  assistant: Assistant;
-  onChange: (a: Assistant) => void;
-}) {
-  const { orbit, assistant, onChange } = props;
-  const { t } = useI18n();
-  const [error, setError] = useState<string | null>(null);
-  const canEdit = orbit.role !== "viewer";
+// The pieces of an assistant's access: the public link, API keys and published versions.
+// launch/AccessPoint.tsx puts them on one page.
 
-  const run = async (fn: () => Promise<Assistant | void>) => {
-    setError(null);
-    try {
-      const a = await fn();
-      if (a) onChange(a);
-    } catch (e) {
-      setError(errorText(t, e));
-    }
-  };
+export type Run = (fn: () => Promise<Assistant | void>) => Promise<void>;
 
-  return (
-    <div className="access">
-      {error && (
-        <p className="form-error" role="alert">
-          {error}
-        </p>
-      )}
-      <PublicLink
-        assistant={assistant}
-        canEdit={canEdit}
-        run={run}
-        orbitId={orbit.id}
-      />
-      <ApiKeys
-        ops={assistantKeys(orbit.id, assistant, t.apiExampleQuery)}
-        canEdit={canEdit}
-        onError={setError}
-      />
-      <Versions
-        orbitId={orbit.id}
-        assistant={assistant}
-        canEdit={canEdit}
-        run={run}
-      />
-    </div>
-  );
-}
-
-type Run = (fn: () => Promise<Assistant | void>) => Promise<void>;
-
-function PublicLink({
+export function PublicLink({
   orbitId,
   assistant,
   canEdit,
@@ -149,7 +102,7 @@ export type KeyOps = {
   placeholder: string;
 };
 
-function assistantKeys(orbitId: string, assistant: Assistant, query: string): KeyOps {
+export function assistantKeys(orbitId: string, assistant: Assistant, query: string): KeyOps {
   return {
     id: assistant.id,
     list: () => api.apiKeys(orbitId, assistant.id),
@@ -293,7 +246,7 @@ export function ApiKeys({
   );
 }
 
-function Versions({
+export function Versions({
   orbitId,
   assistant,
   canEdit,

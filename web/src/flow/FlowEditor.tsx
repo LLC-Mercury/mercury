@@ -22,27 +22,29 @@ import { edgeId, handlesOf, KINDS, kindOf, LOOP_PAD, newNodeId, NODE_W, sortForC
 import { Glyph, nodeTypes, type NoteData, type RunMark, type StepData } from "./NodeCard";
 import { NodePanel } from "./NodePanel";
 import { VersionCompare } from "./VersionCompare";
-import { ApiKeys, type KeyOps } from "../pages/Access";
 import { RunPanel, type RunView } from "./RunPanel";
 import { fieldLabel, useFlowText } from "./strings";
-import { FlowShare } from "../launch/FlowShare";
-import { Triggers } from "./Triggers";
+import { AccessPoint } from "../launch/AccessPoint";
+import { AnnotationsPage } from "../launch/Annotations";
 import { deepEq } from "./collab/doc";
 import { saveDraft } from "./collab/net";
 import { PeerBar, RemoteCursors } from "./collab/Presence";
 import { CollabRoom, type PeerView, type RoomEvents } from "./collab/room";
 import { useCollabText } from "./collab/strings";
-import { navigate, orbitPath, useTitle } from "../router";
+import { appPath, navigate, orbitPath, setQuery, useSearch, useTitle } from "../router";
 import { NotFound } from "../router/NotFound";
 import { AppFrame, type AppNavProps, type AppSection } from "../shell/AppNav";
 import { useShellText } from "../shell/shellStrings";
+import { Icon } from "../shell/icons";
+import { PublishMenu } from "../shell/PublishMenu";
+import { useAppMenu } from "../shell/appActions";
 import { AppLogsPage, AppMetricsPage } from "../launch/AppInsights";
 
 type Props = {
   orbit: Orbit;
   flowId: string;
   providers: Provider[];
-  /** The section from the URL (runs, triggers, api, share, versions, logs, monitoring); absent: the editor. */
+  /** The section from the URL (access, logs, annotations, monitoring); absent: the editor. */
   view?: string;
   /** The orbit as the logs and metrics may see it; absent when the role has no access to them. */
   insights?: Orbit;
@@ -85,23 +87,17 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [graph, setGraph] = useState<FlowGraph>(emptyGraph);
   const [name, setName] = useState("");
-  // The canvas and the run history are the same screen; every other section is a page.
+  // The canvas is the editor (the run history, variables and versions are panels of it);
+  // every other section is a page.
   const sectionId = section ?? "editor";
-  const onCanvas = sectionId === "editor" || sectionId === "runs";
-  const base = orbitPath(orbit.id, "flows", flowId);
+  const onCanvas = sectionId === "editor";
+  const base = appPath(orbit.id, flowId);
   const sections: AppSection[] = [
-    { id: "editor", to: base, label: st.secEditor, icon: "flows" },
-    { id: "runs", to: `${base}/runs`, label: st.secRuns, icon: "history" },
-    { id: "triggers", to: `${base}/triggers`, label: st.secTriggers, icon: "bolt" },
-    { id: "api", to: `${base}/api`, label: st.secApi, icon: "code" },
-    { id: "share", to: `${base}/share`, label: st.secSite, icon: "site" },
-    { id: "versions", to: `${base}/versions`, label: st.secVersions, icon: "versions" },
-    ...(insights
-      ? [
-          { id: "logs", to: `${base}/logs`, label: st.secFlowLogs, icon: "chat" } as const,
-          { id: "monitoring", to: `${base}/monitoring`, label: st.secMetrics, icon: "pulse" } as const,
-        ]
-      : []),
+    { id: "editor", to: base, label: st.secOrchestrate, icon: "flows" },
+    { id: "access", to: appPath(orbit.id, flowId, "access"), label: st.secAccessPoint, icon: "key" },
+    ...(insights ? [{ id: "logs", to: appPath(orbit.id, flowId, "logs"), label: st.secJournal, icon: "chat" } as const] : []),
+    ...(flow?.kind === "chat" ? [{ id: "annotations", to: appPath(orbit.id, flowId, "annotations"), label: st.secAnnotations, icon: "annotate" } as const] : []),
+    ...(insights ? [{ id: "monitoring", to: appPath(orbit.id, flowId, "monitoring"), label: st.secMonitoring, icon: "pulse" } as const] : []),
   ];
   const current = sections.find((x) => x.id === sectionId);
   useTitle(name && current ? `${current.label} — ${name}` : name);
@@ -121,7 +117,15 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
   useEffect(() => {
     api.meta().then((m) => setPython(!!m.python), () => {});
   }, []);
-  const [menu, setMenu] = useState<"add" | "check" | null>(null);
+  const [menu, setMenu] = useState<"add" | "check" | "versions" | null>(null);
+  // An old link to the versions asks for the panel; the history and the variables are read by the run panel.
+  const search = useSearch();
+  useEffect(() => {
+    if (search.get("panel") === "versions") {
+      setMenu("versions");
+      setQuery({ panel: null }, { replace: true });
+    }
+  }, [search]);
   const [view, setView] = useState<RunView>({ nodes: [], live: false });
   const [publishing, setPublishing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -830,14 +834,52 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
     return () => window.clearTimeout(id);
   }, [notice]);
 
+  const appMenu = useAppMenu({
+    orbit,
+    appId: flowId,
+    kind: "flow",
+    beforeDelete: () => {
+      window.clearTimeout(timer.current);
+      dirty.current = false;
+    },
+    onDeleted: onClose,
+    onError: setNotice,
+  });
+
+  // The flow becomes a tool an assistant can use: a connection of kind "flow" to this flow.
+  const addAsTool = async () => {
+    setNotice(null);
+    try {
+      const existing = await api.connectors(orbit.id);
+      if (existing.some((c) => c.kind === "flow" && c.config.flow_id === flowId)) return setNotice(st.pmToolExists);
+      await api.createConnector(orbit.id, { kind: "flow", name: name.trim() || latest.current.name || flowId, config: { auth: "none", flow_id: flowId } });
+      setNotice(st.pmToolAdded);
+    } catch (e) {
+      setNotice(errorText(t, e));
+    }
+  };
+
+  const restoreVersion = (f: Flow) => {
+    const g = normalize(f.graph);
+    roomRef.current?.stopCapturing();
+    put(g);
+    setFlow({ ...f, graph: undefined });
+    latest.current.flow = f;
+    baseGraph.current = g;
+    dirty.current = false;
+    setHistoryTick((x) => x + 1);
+    setMenu(null);
+  };
+
   const navFor = (f?: Flow | null): AppNavProps => ({
     // Save the draft, then leave: the same as the old back button did.
-    back: { to: orbitPath(orbit.id, "flows"), label: st.backFlows, before: () => saveNow() },
+    back: { to: orbitPath(orbit.id, "studio"), label: st.backStudio, before: () => saveNow() },
     glyph: "flows",
     name: f ? name : undefined,
     kind: f?.kind === "chat" ? st.kindChatFlow : st.kindFlow,
     status: f ? { live: Boolean(f.live) && !f.changed, label: f.live ? (f.changed ? ft.liveChanged(f.live.number) : ft.live(f.live.number)) : ft.notLive } : undefined,
     sections,
+    menu: f ? appMenu : undefined,
     activeId: current?.id ?? "editor",
     navLabel: st.appNavLabel,
   });
@@ -893,11 +935,25 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
             <span className="publish-dot" aria-hidden="true" />
             {status}
           </span>
-          {canEdit && (
-            <button className="btn btn-primary" disabled={publishing || errors.length > 0 || save === "conflict" || (Boolean(flow.live) && !flow.changed)} onClick={publish}>
-              {publishing ? ft.publishing : ft.publish}
-            </button>
-          )}
+          <PublishMenu
+            publish={
+              canEdit
+                ? {
+                    label: publishing ? ft.publishing : ft.publish,
+                    disabled: publishing || errors.length > 0 || save === "conflict" || (Boolean(flow.live) && !flow.changed),
+                    onClick: publish,
+                  }
+                : undefined
+            }
+            items={[
+              ...(canEdit
+                ? [{ id: "publish", label: st.pmPublish, icon: "upload" as const, disabled: publishing || errors.length > 0 || save === "conflict" || (Boolean(flow.live) && !flow.changed), onClick: publish }]
+                : []),
+              ...(flow.public?.enabled && flow.public.code ? [{ id: "open", label: st.pmOpenWebApp, icon: "external" as const, href: `/c/${flow.public.code}` }] : []),
+              { id: "access", label: st.pmAccess, icon: "key" as const, to: appPath(orbit.id, flowId, "access") },
+              ...(canEdit && flow.kind === "flow" && flow.live ? [{ id: "tool", label: st.pmUseAsTool, icon: "tool" as const, onClick: addAsTool }] : []),
+            ]}
+          />
         </div>
       </header>
 
@@ -933,29 +989,17 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
           ) : (
             <>
               <h2 className="app-page-title">{current.label}</h2>
-              {sectionId === "share" && (
-                <FlowShare orbitId={orbit.id} flow={flow} canEdit={canEdit} onChange={(pub) => setFlow((cur) => (cur ? { ...cur, public: pub } : cur))} />
-              )}
-              {sectionId === "triggers" && <Triggers orbitId={orbit.id} flow={flow} graph={graph} canEdit={canEdit} />}
-              {sectionId === "api" && <FlowApi orbitId={orbit.id} flow={flow} graph={graph} canEdit={canEdit} />}
-              {sectionId === "versions" && (
-                <Versions
-                  orbitId={orbit.id}
-                  flowId={flowId}
+              {sectionId === "access" && (
+                <AccessPoint
+                  orbit={orbit}
                   canEdit={canEdit}
-                  draft={graph}
-                  onRestore={(f) => {
-                    const g = normalize(f.graph);
-                    roomRef.current?.stopCapturing();
-                    put(g);
-                    setFlow({ ...f, graph: undefined });
-                    latest.current.flow = f;
-                    baseGraph.current = g;
-                    dirty.current = false;
-                    setHistoryTick((x) => x + 1);
-                  }}
+                  kind="flow"
+                  flow={flow}
+                  graph={graph}
+                  onFlowPublic={(pub) => setFlow((cur) => (cur ? { ...cur, public: pub } : cur))}
                 />
               )}
+              {sectionId === "annotations" && <AnnotationsPage orbitId={orbit.id} appId={flow.id} canEdit={canEdit} />}
               {sectionId === "logs" && insights && <AppLogsPage orbit={insights} appId={flow.id} />}
               {sectionId === "monitoring" && insights && <AppMetricsPage orbit={insights} appId={flow.id} />}
             </>
@@ -1043,6 +1087,31 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
               </svg>
             </button>
             <button
+              className="btn-icon"
+              title={st.tbHistory}
+              aria-label={st.tbHistory}
+              onClick={() => {
+                setPane("run");
+                setQuery({ panel: "history", run: null }, { replace: true });
+              }}
+            >
+              <Icon name="history" />
+            </button>
+            <button
+              className="btn-icon"
+              title={st.tbVars}
+              aria-label={st.tbVars}
+              onClick={() => {
+                setPane("run");
+                setQuery({ panel: "vars", run: null }, { replace: true });
+              }}
+            >
+              <Icon name="code" />
+            </button>
+            <button className="btn-icon" title={st.tbVersions} aria-label={st.tbVersions} aria-expanded={menu === "versions"} onClick={() => setMenu(menu === "versions" ? null : "versions")}>
+              <Icon name="versions" />
+            </button>
+            <button
               className="check-button"
               data-state={errors.length ? "error" : issues.length ? "warning" : "ok"}
               aria-expanded={menu === "check"}
@@ -1077,6 +1146,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
                 ))}
               </m.div>
             )}
+            {menu === "versions" && <Versions key="versions" orbitId={orbit.id} flowId={flowId} canEdit={canEdit} draft={graph} onRestore={restoreVersion} />}
             {menu === "check" && (
               <m.div className="flow-pop checklist" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.15 }}>
                 {issues.length === 0 ? (
@@ -1211,45 +1281,6 @@ function Versions({ orbitId, flowId, canEdit, draft, onRestore }: { orbitId: str
             ))}
           </ul>
         </>
-      )}
-    </m.div>
-  );
-}
-
-function FlowApi({ orbitId, flow, graph, canEdit }: { orbitId: string; flow: Flow; graph: FlowGraph; canEdit: boolean }) {
-  const ft = useFlowText();
-  const [error, setError] = useState<string | null>(null);
-  const ops = useMemo<KeyOps>(() => {
-    const start = graph.nodes.find((n) => n.type === "start" && !n.parent);
-    const fields = (Array.isArray(start?.data.inputs) ? start!.data.inputs : []) as { name: string; type: string }[];
-    const inputs = Object.fromEntries(fields.map((f) => [f.name, f.type === "number" ? 1 : f.type === "checkbox" ? true : "…"]));
-    const body =
-      flow.kind === "chat"
-        ? { query: ft.apiQuery, user: "client-42", ...(fields.length ? { inputs } : {}), stream: false }
-        : { inputs, stream: false };
-    return {
-      id: flow.id,
-      list: () => api.flowKeys(orbitId, flow.id),
-      create: (name) => api.createFlowKey(orbitId, flow.id, name),
-      remove: (keyId) => api.deleteFlowKey(orbitId, flow.id, keyId),
-      placeholder: "mf-…",
-      example: (key) =>
-        [
-          `curl ${location.origin}/api/v1/service/flows/run \\`,
-          `  -H "Authorization: Bearer ${key}" \\`,
-          `  -H "Content-Type: application/json" \\`,
-          `  -d '${JSON.stringify(body).replace(/'/g, "'\\''")}'`,
-        ].join("\n"),
-    };
-  }, [orbitId, flow.id, flow.kind, graph.nodes, ft]);
-  return (
-    <m.div className="flow-pop flow-api" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.15 }}>
-      {!flow.live && <p className="access-note">{ft.apiNeedsPublish}</p>}
-      <ApiKeys ops={ops} canEdit={canEdit} onError={setError} />
-      {error && (
-        <p className="form-error" role="alert">
-          {error}
-        </p>
       )}
     </m.div>
   );

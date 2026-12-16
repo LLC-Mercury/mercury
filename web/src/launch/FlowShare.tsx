@@ -11,7 +11,7 @@ import { useLaunchText } from "./strings";
 type Public = Flow["public"];
 
 /** FlowShare turns a flow's public page on or off and sets how it looks. */
-export function FlowShare({ orbitId, flow, canEdit, onChange }: { orbitId: string; flow: Flow; canEdit: boolean; onChange: (p: Public) => void }) {
+export function FlowShare({ orbitId, flow, canEdit, onChange, omit }: { orbitId: string; flow: Flow; canEdit: boolean; onChange: (p: Public) => void; omit?: ("annotations" | "mcp")[] }) {
   const lt = useLaunchText();
   const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +76,7 @@ export function FlowShare({ orbitId, flow, canEdit, onChange }: { orbitId: strin
         canEdit={canEdit}
         code={pub?.enabled ? pub.code : undefined}
         appName={flow.name}
+        omit={omit}
       />
     </m.div>
   );
