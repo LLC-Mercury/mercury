@@ -320,10 +320,10 @@ func compile(g *Graph, kind string) (*compiled, []Issue) {
 		n.spec.check(c, n, cg)
 		if r := n.Retry; r != nil {
 			if r.Max < 0 || r.Max > 5 {
-				c.err("bad_range", n.ID, "retry.max", "retry.max must be between 0 and 5")
+				c.warn("bad_range", n.ID, "retry.max", "retry.max must be between 0 and 5")
 			}
 			if r.Max > 0 && (r.IntervalMS < 100 || r.IntervalMS > 60000) {
-				c.err("bad_range", n.ID, "retry.interval_ms", "retry.interval_ms must be between 100 and 60000")
+				c.warn("bad_range", n.ID, "retry.interval_ms", "retry.interval_ms must be between 100 and 60000")
 			}
 		}
 	}

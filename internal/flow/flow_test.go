@@ -957,8 +957,13 @@ func TestCheckRetryRange(t *testing.T) {
 		{Retry{Max: 9, IntervalMS: 5}, "bad_range@a,bad_range@a"},
 		{Retry{Max: 2, IntervalMS: 70000}, "bad_range@a"},
 	} {
+		// A warning, not an error: graphs saved before the check still run
+		// (the engine clamps the values).
 		g := mk(c.r)
-		if got := codes(Check(&g, "flow")); got != c.want {
+		if got := codes(Check(&g, "flow")); got != "" {
+			t.Errorf("%+v: errors %q, want none", c.r, got)
+		}
+		if got := warnCodes(Check(&g, "flow")); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.r, got, c.want)
 		}
 	}
@@ -972,4 +977,15 @@ func TestCheckRetryRange(t *testing.T) {
 	if strings.Join(fields, ",") != "retry.max,retry.interval_ms" {
 		t.Errorf("fields %v", fields)
 	}
+}
+
+// warnCodes lists the bad_range warnings.
+func warnCodes(issues []Issue) string {
+	var out []string
+	for _, i := range issues {
+		if i.Severity == "warning" && i.Code == "bad_range" {
+			out = append(out, i.Code+"@"+i.Node)
+		}
+	}
+	return strings.Join(out, ",")
 }
