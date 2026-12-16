@@ -44,10 +44,10 @@ Commands:
         -i name:=JSON sends a JSON value (number, list, object) instead of text.
   version
         Print the version.
-
+` + pluginUsage + `
 Configuration:
   -url  server address   (or MERCURY_URL), e.g. http://localhost:8080
-  -key  API key          (or MERCURY_KEY)
+  -key  API key          (or MERCURY_KEY); for plugin debug a debug key (or MERCURY_DEBUG_KEY)
 
 Ctrl+C stops the answer or the run on the server.
 Exit codes: 0 ok (or the run waits for a person), 1 API error or failed run, 2 usage error.
@@ -73,6 +73,7 @@ type options struct {
 	json        bool
 	positionals []string
 	command     string
+	rest        []string // the arguments after the command, for commands with their own flags
 }
 
 type usageError struct{ msg string }
@@ -113,9 +114,12 @@ func parseArgs(args []string, getenv func(string) string) (*options, error) {
 		return nil, &usageError{"no command"}
 	}
 	o.command = rest[0]
+	o.rest = rest[1:]
 	switch o.command {
 	case "version":
 		return o, nil
+	case "plugin":
+		return o, nil // parsed by parsePluginArgs, which has its own flags and key kind
 	case "chat", "run":
 	default:
 		return nil, &usageError{fmt.Sprintf("unknown command %q", o.command)}
@@ -211,6 +215,14 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	if o.command == "version" {
 		fmt.Fprintf(stdout, "mercuryctl %s\n", version)
 		return exitOK
+	}
+	if o.command == "plugin" {
+		po, err := parsePluginArgs(o.rest, getenv, o)
+		if err != nil {
+			fmt.Fprintf(stderr, "mercuryctl: %v\n\n%s", err, usageText)
+			return exitUsage
+		}
+		return runPluginDebug(ctx, po, stdout, stderr)
 	}
 	inputs, err := parseInputs(o.inputs, strings.HasPrefix(o.key, "mf-"))
 	if err != nil {

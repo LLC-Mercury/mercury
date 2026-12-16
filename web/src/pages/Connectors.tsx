@@ -15,6 +15,8 @@ import {
 } from "../api";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
+import { usePluginsText } from "../plugins/pluginsStrings";
+import "../plugins/plugins.css";
 
 const canManage = (o: Orbit) => o.role === "owner" || o.role === "admin";
 
@@ -105,12 +107,15 @@ function ConnectorRow(props: {
     .filter(Boolean)
     .join(", ");
 
+  const debugLabel = usePluginsText().dbg.debugBadge;
+
   return (
     <>
       <button className="assistant-row connector-row" aria-expanded={open} onClick={onToggle}>
         <KindBadge kind={c.kind} />
         <span className="assistant-row-text">
           <span className="assistant-row-name">{builtin ? t.tools.builtinName : c.name}</span>
+          {c.debug && <span className="plg-badge plg-badge-debug">{debugLabel}</span>}
           <span className="muted">{summary}</span>
         </span>
         <span className="muted assistant-row-date">

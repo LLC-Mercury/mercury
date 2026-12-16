@@ -98,6 +98,9 @@ type Config struct {
 	PluginSHA  string   `json:"plugin_sha,omitempty"`
 	PluginSize int64    `json:"plugin_size,omitempty"`
 	ConfigKeys []string `json:"config_keys,omitempty"`
+	// DebugKey is the ID of the debug key a debug plugin was uploaded with;
+	// empty for a normal connector (see debug.go).
+	DebugKey string `json:"debug_key,omitempty"`
 }
 
 // Connector is a stored connector as people see it.
@@ -112,6 +115,8 @@ type Connector struct {
 	Tools       []Tool `json:"tools"`
 	// Plugin is the manifest of a plugin connector.
 	Plugin *PluginManifest `json:"plugin,omitempty"`
+	// Debug marks a plugin uploaded with a debug key (see debug.go).
+	Debug bool `json:"debug,omitempty"`
 	// OAuth is the sign-in state of an MCP server that signs in with OAuth.
 	OAuth     *OAuthStatus `json:"oauth,omitempty"`
 	Error     string       `json:"error,omitempty"`
@@ -259,6 +264,7 @@ func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Connector,
 	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
 		return nil, err
 	}
+	s.purgeDebug(ctx, orbitID)
 	out := []Connector{builtinConnector()}
 	rows, err := s.db.R.QueryContext(ctx, `SELECT `+columns+` FROM connectors WHERE orbit_id = ? ORDER BY created_at`, orbitID)
 	if err != nil {
@@ -328,6 +334,7 @@ func scan(r scanner) (*Connector, error) {
 		c.secret = string(enc) // still sealed; see open
 	}
 	c.OAuth = c.oauthStatus()
+	c.Debug = c.Config.DebugKey != ""
 	if c.Kind == KindPlugin && c.spec != "" {
 		c.Plugin, _ = ParsePluginManifest([]byte(c.spec))
 	}
@@ -397,7 +404,7 @@ func hint(secret string) string {
 
 // Create checks a new connector by reaching it and stores it with its tools.
 func (s *Service) Create(ctx context.Context, orbitID, actor string, in Input) (*Connector, error) {
-	if err := s.require(ctx, orbitID, actor, identity.RoleAdmin); err != nil {
+	if err := s.requireManage(ctx, orbitID, actor, in.Kind); err != nil {
 		return nil, err
 	}
 	c := &Connector{ID: uuid.Must(uuid.NewV7()).String(), orbitID: orbitID, Kind: in.Kind}
@@ -437,12 +444,18 @@ func (s *Service) Create(ctx context.Context, orbitID, actor string, in Input) (
 // Update changes a connector. Changing the address, spec or secret checks it again;
 // turning tools on and off does not.
 func (s *Service) Update(ctx context.Context, orbitID, actor, id string, in Input) (*Connector, error) {
-	if err := s.require(ctx, orbitID, actor, identity.RoleAdmin); err != nil {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return nil, err
 	}
 	c, err := s.load(ctx, orbitID, id)
 	if err != nil {
 		return nil, err
+	}
+	if err := s.requireManage(ctx, orbitID, actor, c.Kind); err != nil {
+		return nil, err
+	}
+	if c.Config.DebugKey != "" {
+		return nil, validation("connector", "debug_plugin", "a debug plugin is replaced by uploading a new build with mercuryctl")
 	}
 	if err := s.open(ctx, c); err != nil {
 		return nil, err
@@ -557,12 +570,26 @@ func (s *Service) Refresh(ctx context.Context, orbitID, actor, id string) (*Conn
 
 // Delete removes a connector. Assistants that used it lose its tools.
 func (s *Service) Delete(ctx context.Context, orbitID, actor, id string) error {
-	if err := s.require(ctx, orbitID, actor, identity.RoleAdmin); err != nil {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return err
 	}
 	var sha string
-	if old, err := s.load(ctx, orbitID, id); err == nil && old.Kind == KindPlugin {
-		sha = old.Config.PluginSHA
+	if old, err := s.load(ctx, orbitID, id); err == nil {
+		if err := s.requireManage(ctx, orbitID, actor, old.Kind); err != nil {
+			return err
+		}
+		if old.Kind == KindPlugin {
+			sha = old.Config.PluginSHA
+		}
+	} else if errors.Is(err, identity.ErrNotFound) {
+		if err := s.require(ctx, orbitID, actor, identity.RoleAdmin); err != nil {
+			return err
+		}
+	} else {
+		return err
+	}
+	if sha != "" {
+		s.dropEndpoints(ctx, id) // before the connector, which the endpoints refer to
 	}
 	res, err := s.db.W.ExecContext(ctx, `DELETE FROM connectors WHERE id = ? AND orbit_id = ?`, id, orbitID)
 	if err != nil {

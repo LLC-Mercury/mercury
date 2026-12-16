@@ -22,6 +22,7 @@ const ru = {
     "channels.*": "Каналы уведомлений",
     "ip_policy.*": "IP-политики",
     "file_scan.*": "Проверка файлов",
+    "plugin.*": "Плагины",
   } as Record<string, string>,
   when: "Когда",
   who: "Кто",
@@ -74,6 +75,13 @@ const ru = {
     "ip_policy.delete": "Удалена IP-политика",
     "ip_policy.assign": "Изменены IP-политики точки доступа",
     "file_scan.update": "Изменены настройки проверки файлов",
+    "plugin.settings_update": "Изменены права на плагины",
+    "plugin.debug_key_create": "Создан ключ отладки плагинов",
+    "plugin.debug_key_revoke": "Ключ отладки отозван",
+    "plugin.debug_upload": "Загружена отладочная сборка плагина",
+    "plugin.endpoint_enable": "Включён эндпоинт плагина",
+    "plugin.endpoint_disable": "Эндпоинт плагина выключен",
+    "plugin.endpoint_rotate": "Сменён адрес эндпоинта плагина",
   } as Record<string, string>,
 };
 
@@ -99,6 +107,7 @@ const en: typeof ru = {
     "channels.*": "Notification channels",
     "ip_policy.*": "IP policies",
     "file_scan.*": "File scan",
+    "plugin.*": "Plugins",
   },
   when: "When",
   who: "Who",
@@ -151,6 +160,13 @@ const en: typeof ru = {
     "ip_policy.delete": "IP policy deleted",
     "ip_policy.assign": "IP policies of an access point changed",
     "file_scan.update": "File scan settings changed",
+    "plugin.settings_update": "Plugin permissions changed",
+    "plugin.debug_key_create": "Plugin debug key created",
+    "plugin.debug_key_revoke": "Plugin debug key revoked",
+    "plugin.debug_upload": "Debug build of a plugin uploaded",
+    "plugin.endpoint_enable": "Plugin endpoint enabled",
+    "plugin.endpoint_disable": "Plugin endpoint disabled",
+    "plugin.endpoint_rotate": "Plugin endpoint address rotated",
   },
 };
 

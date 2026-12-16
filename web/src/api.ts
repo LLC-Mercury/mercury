@@ -174,6 +174,8 @@ export type Connector = {
   plugin?: PluginManifest;
   oauth?: OAuthStatus;
   error?: string;
+  /** A plugin uploaded for debugging: works in the console only. */
+  debug?: boolean;
   checked_at: string;
   created_at: string;
   updated_at: string;

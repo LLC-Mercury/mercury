@@ -154,7 +154,7 @@ func firstNonEmpty(a ...string) string {
 }
 
 // InstallConnector installs a plugin, MCP or OpenAPI entry as a connector of
-// the orbit. The connector service checks the actor's role (admins only).
+// the orbit. The connector service checks the actor's role (admins, or whoever the orbit's plugin policy names for plugins).
 // Plugins are downloaded (or read from the binary), checked against the
 // sha256 of the index and only then handed to the connector service.
 func (s *Service) InstallConnector(ctx context.Context, orbitID, actor string, it Item, in Input) (*Outcome, error) {
@@ -175,6 +175,10 @@ func (s *Service) InstallConnector(ctx context.Context, orbitID, actor string, i
 
 	var ci connector.Input
 	if it.Kind == KindPlugin {
+		// The orbit's plugin policy decides before anything is downloaded.
+		if err := s.o.Connectors.CheckPluginInstall(ctx, orbitID, actor); err != nil {
+			return nil, err
+		}
 		data, err := s.Artifact(ctx, it.Entry)
 		if err != nil {
 			return nil, err
