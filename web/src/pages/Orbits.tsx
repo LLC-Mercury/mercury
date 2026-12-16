@@ -27,6 +27,8 @@ import { PlanTab } from "../billing/PlanTab";
 import { useBillingText } from "../billing/strings";
 import { useAuditText } from "./auditStrings";
 import { Members } from "./Members";
+import { OrbitSettings } from "./OrbitSettings";
+import { useAccountText } from "./accountStrings";
 import { useOrbitPermissions, type OrbitPermissions } from "./permissions";
 import { Notifications } from "./Notifications";
 import { OrbitGlyph } from "../components/OrbitGlyph";
@@ -49,6 +51,7 @@ export function Orbits({
   focus?: string;
 }) {
   const { t, lang } = useI18n();
+  const at = useAccountText();
   const [orbits, setOrbits] = useState<Orbit[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -142,6 +145,7 @@ export function Orbits({
           </p>
         )}
 
+        {orbits?.length === 0 && <p className="muted">{at.noOrbits}</p>}
         <ul className="orbit-rows">
           <AnimatePresence initial={false}>
             {orbits?.map((o) => (
@@ -283,7 +287,7 @@ function CreateOrbit({
   );
 }
 
-type Tab = "assistants" | "flows" | "libraries" | "tools" | "notify" | "providers" | "spend" | "insights" | "members" | "audit" | "plan";
+type Tab = "settings" | "assistants" | "flows" | "libraries" | "tools" | "notify" | "providers" | "spend" | "insights" | "members" | "audit" | "plan";
 
 function OrbitDetail(props: {
   orbit: Orbit;
@@ -325,6 +329,7 @@ function OrbitDetail(props: {
   const canSeeInvites = orbit.role === "owner" || orbit.role === "admin";
   const auditText = useAuditText();
   const bt = useBillingText();
+  const at = useAccountText();
 
   const loadMembers = () => {
     api
@@ -379,6 +384,8 @@ function OrbitDetail(props: {
       orbit.id,
       (type, data) => {
         const about = (data as { account_id?: string } | null)?.account_id;
+        if (type === "orbit.deleted") return onLeft();
+        if (type === "orbit.updated") onRoleChanged();
         if (about === account.id && type === "member.removed") return onLeft();
         if (about === account.id && type === "member.updated") onRoleChanged();
         if (type === "role.updated" || type === "member.updated") perms.reload();
@@ -421,6 +428,7 @@ function OrbitDetail(props: {
     ["members", t.tabMembers, members.length],
     ["plan", bt.tab, 0],
     ...(canSeeInvites ? [["audit", auditText.tab, 0] as [Tab, string, number]] : []),
+    ...(canSeeInvites ? [["settings", at.settingsTab, 0] as [Tab, string, number]] : []),
   ];
 
   // A custom role may take whole areas away; the server refuses them too.
@@ -436,6 +444,7 @@ function OrbitDetail(props: {
     members: "members",
     audit: "settings",
     plan: "settings",
+    settings: "settings",
   };
   const tabs = allTabs.filter(([id]) => perms.can(tabArea[id]));
   useEffect(() => {
@@ -561,6 +570,7 @@ function OrbitDetail(props: {
         )}
         {tab === "audit" && canSeeInvites && <Audit orbit={panel("settings")} />}
         {tab === "plan" && <PlanTab orbit={panel("settings")} />}
+        {tab === "settings" && canSeeInvites && <OrbitSettings orbit={panel("settings")} onRenamed={onRoleChanged} onDeleted={onLeft} />}
         {tab === "members" && (
           <Members
             orbit={panel("members")}

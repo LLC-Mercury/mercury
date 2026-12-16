@@ -3,6 +3,7 @@ import { api, refresh, setSignedOutHandler, type Account } from "./api";
 import { Droplet } from "./components/Droplet";
 import { useBillingText } from "./billing/strings";
 import { useI18n } from "./i18n";
+import { Account as AccountPage } from "./pages/Account";
 import { Auth } from "./pages/Auth";
 import { InvitePage } from "./pages/InvitePage";
 import { PublicApp } from "./launch/PublicApp";
@@ -80,6 +81,7 @@ function Console() {
   const [focus, setFocus] = useState<string | undefined>();
   const [allowSignup, setAllowSignup] = useState(true);
   const [operatorView, setOperatorView] = useState(false);
+  const [accountView, setAccountView] = useState(false);
 
   const leaveInvite = (orbitId?: string) => {
     history.replaceState(null, "", "/");
@@ -139,6 +141,7 @@ function Console() {
       <TopBar
         account={state.account}
         onOperator={state.account.operator ? () => setOperatorView((v) => !v) : undefined}
+        onAccount={() => setAccountView((v) => !v)}
         onSignOut={async () => {
           await api.logout();
           setState({ phase: "out", allowSignup: true });
@@ -159,7 +162,9 @@ function Console() {
           </div>
         }
       >
-        {operatorView && state.account.operator ? (
+        {accountView ? (
+          <AccountPage account={state.account} onClose={() => setAccountView(false)} />
+        ) : operatorView && state.account.operator ? (
           <Operator onClose={() => setOperatorView(false)} />
         ) : (
           <Orbits key={focus ?? "home"} account={state.account} focus={focus} />
@@ -169,7 +174,17 @@ function Console() {
   );
 }
 
-function TopBar({ account, onSignOut, onOperator }: { account?: Account; onSignOut?: () => void; onOperator?: () => void }) {
+function TopBar({
+  account,
+  onSignOut,
+  onOperator,
+  onAccount,
+}: {
+  account?: Account;
+  onSignOut?: () => void;
+  onOperator?: () => void;
+  onAccount?: () => void;
+}) {
   const { t, lang, setLang } = useI18n();
   const { choice, cycle } = useTheme();
   const bt = useBillingText();
@@ -191,7 +206,13 @@ function TopBar({ account, onSignOut, onOperator }: { account?: Account; onSignO
                 {bt.opTab}
               </button>
             )}
-            <span className="topbar-user">{account.name}</span>
+            {onAccount ? (
+              <button className="btn-text topbar-account" onClick={onAccount}>
+                {account.name}
+              </button>
+            ) : (
+              <span className="topbar-user">{account.name}</span>
+            )}
             <button className="btn-text" onClick={onSignOut}>
               {t.signOut}
             </button>

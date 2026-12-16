@@ -551,6 +551,7 @@ const dict = {
       invite_email_mismatch: "Это приглашение отправлено на другую почту. Войдите в аккаунт с той почтой, на которую оно пришло.",
       already_member: "Этот человек уже состоит в Orbit.",
       last_owner: "Нельзя уйти последнему владельцу. Сначала назначьте другого владельца.",
+      password_login_disabled: "Вход по паролю на этом сервере отключён: используйте единый вход.",
       forbidden: "У вас нет прав на это действие.",
       role_forbids: "Ваша роль в этом Orbit не разрешает это действие.",
       role_name_taken: "Роль с таким названием уже есть.",
@@ -626,7 +627,7 @@ const dict = {
       network: "Сервер не отвечает. Проверьте подключение.",
       unknown: "Что-то пошло не так. Повторите попытку.",
     },
-    fields: { email: "почта", password: "пароль", name: "имя", orbit_name: "название Orbit", role: "роль", kind: "провайдер", base_url: "адрес сервера", api_key: "ключ API", prompt: "инструкция", greeting: "приветствие", model: "модель", temperature: "свобода ответа", top_p: "top_p", max_tokens: "длина ответа", history_tokens: "память диалога", query: "сообщение", credential_id: "провайдер", notes: "заметка", user: "пользователь", limit: "лимит", input: "цена входа", output: "цена выхода", month: "месяц", folder_id: "каталог", scope: "тип доступа", history: "история", default_credential_id: "провайдер", default_model: "модель", fallback_credential_id: "резервный провайдер", fallback_model: "резервная модель", file: "файл", libraries: "базы знаний", top_k: "сколько фрагментов", min_score: "порог", separator: "разделитель", description: "описание", embedding_model: "модель эмбеддингов", content: "текст фрагмента", document: "документ", action: "действие", url: "адрес", spec: "описание OpenAPI", spec_url: "адрес описания", secret: "ключ", auth: "авторизация", auth_name: "имя заголовка", search: "сервис поиска", tools: "инструменты", max_steps: "шагов на ответ", arguments: "аргументы" },
+    fields: { email: "почта", password: "пароль", name: "имя", orbit_name: "название Orbit", role: "роль", kind: "провайдер", base_url: "адрес сервера", api_key: "ключ API", prompt: "инструкция", greeting: "приветствие", model: "модель", temperature: "свобода ответа", top_p: "top_p", max_tokens: "длина ответа", history_tokens: "память диалога", query: "сообщение", credential_id: "провайдер", notes: "заметка", user: "пользователь", limit: "лимит", input: "цена входа", output: "цена выхода", month: "месяц", folder_id: "каталог", scope: "тип доступа", history: "история", default_credential_id: "провайдер", default_model: "модель", fallback_credential_id: "резервный провайдер", fallback_model: "резервная модель", file: "файл", libraries: "базы знаний", top_k: "сколько фрагментов", min_score: "порог", separator: "разделитель", description: "описание", embedding_model: "модель эмбеддингов", content: "текст фрагмента", document: "документ", action: "действие", url: "адрес", spec: "описание OpenAPI", spec_url: "адрес описания", secret: "ключ", auth: "авторизация", auth_name: "имя заголовка", search: "сервис поиска", tools: "инструменты", max_steps: "шагов на ответ", arguments: "аргументы", current_password: "текущий пароль", new_password: "новый пароль", confirm: "название Orbit", account_id: "участник" },
     reasons: {
       invalid: "значение некорректно",
       required: "заполните это поле",
@@ -641,6 +642,8 @@ const dict = {
       too_many: "слишком много",
       not_found: "не найдено",
       unavailable: "недоступно на этом сервере",
+      wrong: "неверный пароль",
+      mismatch: "название не совпадает",
     },
   },
   en: {
@@ -1177,6 +1180,7 @@ const dict = {
       invite_email_mismatch: "This invite was sent to a different email. Sign in with the address it was sent to.",
       already_member: "This person is already a member.",
       last_owner: "The last owner cannot leave. Make someone else an owner first.",
+      password_login_disabled: "Password sign-in is turned off on this server: use single sign-on.",
       forbidden: "You don't have permission to do this.",
       role_forbids: "Your role in this Orbit does not allow this.",
       role_name_taken: "A role with this name already exists.",
@@ -1252,7 +1256,7 @@ const dict = {
       network: "The server is not responding. Check your connection.",
       unknown: "Something went wrong. Try again.",
     },
-    fields: { email: "email", password: "password", name: "name", orbit_name: "orbit name", role: "role", kind: "provider", base_url: "server address", api_key: "API key", prompt: "instructions", greeting: "greeting", model: "model", temperature: "answer freedom", top_p: "top_p", max_tokens: "answer length", history_tokens: "conversation memory", query: "message", credential_id: "provider", notes: "note", user: "user", limit: "limit", input: "input price", output: "output price", month: "month", folder_id: "folder", scope: "access type", history: "history", default_credential_id: "provider", default_model: "model", fallback_credential_id: "fallback provider", fallback_model: "fallback model", file: "file", libraries: "knowledge bases", top_k: "passages to return", min_score: "threshold", separator: "separator", description: "description", embedding_model: "embedding model", content: "passage text", document: "document", action: "action", url: "address", spec: "OpenAPI description", spec_url: "description address", secret: "key", auth: "authorization", auth_name: "header name", search: "search service", tools: "tools", max_steps: "steps per answer", arguments: "arguments" },
+    fields: { email: "email", password: "password", name: "name", orbit_name: "orbit name", role: "role", kind: "provider", base_url: "server address", api_key: "API key", prompt: "instructions", greeting: "greeting", model: "model", temperature: "answer freedom", top_p: "top_p", max_tokens: "answer length", history_tokens: "conversation memory", query: "message", credential_id: "provider", notes: "note", user: "user", limit: "limit", input: "input price", output: "output price", month: "month", folder_id: "folder", scope: "access type", history: "history", default_credential_id: "provider", default_model: "model", fallback_credential_id: "fallback provider", fallback_model: "fallback model", file: "file", libraries: "knowledge bases", top_k: "passages to return", min_score: "threshold", separator: "separator", description: "description", embedding_model: "embedding model", content: "passage text", document: "document", action: "action", url: "address", spec: "OpenAPI description", spec_url: "description address", secret: "key", auth: "authorization", auth_name: "header name", search: "search service", tools: "tools", max_steps: "steps per answer", arguments: "arguments", current_password: "current password", new_password: "new password", confirm: "orbit name", account_id: "member" },
     reasons: {
       invalid: "the value is not valid",
       required: "this field is required",
@@ -1267,6 +1271,8 @@ const dict = {
       too_many: "too many",
       not_found: "not found",
       unavailable: "not available on this server",
+      wrong: "wrong password",
+      mismatch: "the name does not match",
     },
   },
 } as const;

@@ -4,6 +4,7 @@ import { api, type Account, type CustomRole, type Invite, type Member, type Orbi
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { Roles } from "./Roles";
+import { useAccountText } from "./accountStrings";
 import { useRolesText } from "./rolesStrings";
 
 const rank: Record<Role, number> = { viewer: 1, editor: 2, admin: 3, owner: 4 };
@@ -30,6 +31,8 @@ export function Members(props: {
   const { orbit, account, members, invites, items, canEditRoles, onChanged, onLeft } = props;
   const { t, lang } = useI18n();
   const rt = useRolesText();
+  const at = useAccountText();
+  const [transferTo, setTransferTo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [custom, setCustom] = useState<CustomRole[]>([]);
   const my = orbit.role;
@@ -83,7 +86,7 @@ export function Members(props: {
                 <span className="member-name">
                   {mb.name}
                   <span className="muted"> {mb.email}</span>
-                  {mb.custom_role && <span className="role-chip">{mb.custom_role}</span>}
+                  {mb.custom_role && <span className="role-chip">{mb.custom_role.name}</span>}
                 </span>
                 <span className="member-actions">
                   {canManage ? (
@@ -113,6 +116,11 @@ export function Members(props: {
                           ))}
                         </select>
                       )}
+                      {my === "owner" && (
+                        <button className="btn-text" onClick={() => setTransferTo(mb.account_id)}>
+                          {at.transfer}
+                        </button>
+                      )}
                       <button className="btn-text" onClick={() => run(() => api.removeMember(orbit.id, mb.account_id))}>
                         {t.remove}
                       </button>
@@ -121,6 +129,25 @@ export function Members(props: {
                     <span className="orbit-row-role">{t.role[mb.role]}</span>
                   )}
                 </span>
+                {transferTo === mb.account_id && (
+                  <p className="transfer-ask" role="alertdialog" aria-label={at.transfer}>
+                    <span>{at.transferAsk(mb.name)}</span>
+                    <button
+                      className="btn btn-primary btn-small"
+                      onClick={() =>
+                        run(async () => {
+                          await api.transferOwner(orbit.id, mb.account_id);
+                          setTransferTo(null);
+                        })
+                      }
+                    >
+                      {at.transferDo}
+                    </button>
+                    <button className="btn btn-quiet btn-small" onClick={() => setTransferTo(null)}>
+                      {at.cancel}
+                    </button>
+                  </p>
+                )}
               </m.li>
             );
           })}

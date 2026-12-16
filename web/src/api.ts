@@ -10,10 +10,12 @@ export type Member = {
   name: string;
   role: Role;
   joined_at: string;
-  /** A custom role narrows what the base role allows. */
+  /** A custom role narrows what the base role allows; null for a plain role. */
+  custom_role: { id: string; name: string } | null;
   custom_role_id?: string;
-  custom_role?: string;
 };
+/** One signed-in browser or device. */
+export type SessionInfo = { id: string; created_at: string; last_used_at: string; user_agent?: string; ip?: string; current: boolean };
 export type Area = "assistants" | "flows" | "libraries" | "tools" | "launch" | "spend" | "members" | "settings";
 export type AccessLevel = "none" | "view" | "edit";
 export type ScopedArea = "assistants" | "flows" | "libraries";
@@ -733,6 +735,16 @@ export const api = {
   },
   orbits: () => call<{ data: Orbit[] }>("GET", "/api/v1/orbits").then((r) => r.data),
   createOrbit: (name: string) => call<Orbit>("POST", "/api/v1/orbits", { name }),
+  renameOrbit: (orbitId: string, name: string) => call<Orbit>("PATCH", `/api/v1/orbits/${orbitId}`, { name }),
+  /** confirm is the orbit's name, typed by the owner. */
+  deleteOrbit: (orbitId: string, confirm: string) => call<void>("DELETE", `/api/v1/orbits/${orbitId}`, { confirm }),
+  transferOwner: (orbitId: string, accountId: string) => call<void>("POST", `/api/v1/orbits/${orbitId}/owner`, { account_id: accountId }),
+  hasPassword: () => call<{ has_password: boolean }>("GET", "/api/v1/me").then((r) => r.has_password),
+  changePassword: (current: string, next: string) =>
+    call<void>("POST", "/api/v1/me/password", { current_password: current, new_password: next }),
+  sessions: () => call<{ data: SessionInfo[] }>("GET", "/api/v1/me/sessions").then((r) => r.data),
+  revokeSession: (id: string) => call<void>("DELETE", `/api/v1/me/sessions/${encodeURIComponent(id)}`),
+  revokeOtherSessions: () => call<{ revoked: number }>("DELETE", "/api/v1/me/sessions").then((r) => r.revoked),
   members: (orbitId: string) => call<{ data: Member[] }>("GET", `/api/v1/orbits/${orbitId}/members`).then((r) => r.data),
   changeRole: (orbitId: string, accountId: string, role: Role) =>
     call<void>("PATCH", `/api/v1/orbits/${orbitId}/members/${accountId}`, { role }),
