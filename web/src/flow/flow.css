@@ -2210,3 +2210,73 @@ span.var-fold {
     display: none;
   }
 }
+
+/* ---------- live editing ---------- */
+
+.peer-bar {
+  display: flex;
+  align-items: center;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.peer-dot {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-left: -6px;
+  border-radius: 50%;
+  background: var(--peer, var(--muted));
+  color: #fff;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  border: 2px solid var(--surface);
+  cursor: default;
+}
+
+.peer-dot:first-child {
+  margin-left: 0;
+}
+
+.peer-dot[data-you] {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--peer) 45%, transparent);
+}
+
+.peer-dot[data-viewer] {
+  opacity: 0.7;
+}
+
+.peer-more {
+  --peer: var(--muted);
+}
+
+.peer-cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  transform-origin: 0 0;
+  z-index: 1000;
+  transition: transform 60ms linear;
+}
+
+.peer-cursor-name {
+  position: absolute;
+  left: 14px;
+  top: 16px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--peer);
+  color: #fff;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .peer-cursor {
+    transition: none;
+  }
+}

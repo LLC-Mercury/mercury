@@ -60,3 +60,27 @@ func TestSlowSubscriberIsDropped(t *testing.T) {
 	}
 	s.Close() // must not panic after drop
 }
+
+func TestPublishLiveSkipsTheRing(t *testing.T) {
+	b := NewBus(4)
+	s := b.Subscribe("flow:1", 0)
+	defer s.Close()
+	for i := 0; i < 20; i++ {
+		b.PublishLive("flow:1", "aware", i)
+	}
+	kept := b.Publish("orbit:a", "x", nil)
+	if kept.ID != 1 {
+		t.Fatalf("live events took IDs: %d", kept.ID)
+	}
+	got := 0
+	for len(s.C) > 0 {
+		ev := <-s.C
+		if ev.ID != 0 {
+			t.Fatalf("live event has ID %d", ev.ID)
+		}
+		got++
+	}
+	if got == 0 {
+		t.Fatal("subscriber got nothing")
+	}
+}

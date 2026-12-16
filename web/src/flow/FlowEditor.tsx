@@ -29,6 +29,11 @@ import { FlowShare } from "../launch/FlowShare";
 import { useLaunchText } from "../launch/strings";
 import { Triggers } from "./Triggers";
 import { useTriggerText } from "./triggerStrings";
+import { deepEq } from "./collab/doc";
+import { saveDraft } from "./collab/net";
+import { PeerBar, RemoteCursors } from "./collab/Presence";
+import { CollabRoom, type PeerView, type RoomEvents } from "./collab/room";
+import { useCollabText } from "./collab/strings";
 
 type Props = { orbit: Orbit; flowId: string; providers: Provider[]; onClose: () => void };
 type SaveState = "idle" | "saving" | "saved" | "error" | "conflict";
@@ -43,6 +48,12 @@ export default function FlowEditor(props: Props) {
 
 const emptyGraph: FlowGraph = { nodes: [], edges: [], notes: [] };
 
+/** An outline in the color of each person who has the step selected. */
+function peerRing(colors?: string[]): React.CSSProperties {
+  if (!colors?.length) return {};
+  return { borderRadius: 12, boxShadow: colors.map((c, i) => `0 0 0 ${3 + i * 3}px ${c}`).join(", ") };
+}
+
 function normalize(g?: FlowGraph): FlowGraph {
   return { nodes: g?.nodes ?? [], edges: g?.edges ?? [], notes: g?.notes ?? [] };
 }
@@ -51,16 +62,18 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
   const ft = useFlowText();
   const lt = useLaunchText();
   const tt = useTriggerText();
+  const ct = useCollabText();
   const { t } = useI18n();
   const rf = useReactFlow();
-  const canEdit = orbit.role !== "viewer";
+  const isEditor = orbit.role !== "viewer";
+  // The shared document must be ready before anyone edits (a moment after opening).
+  const [ready, setReady] = useState(false);
+  const canEdit = isEditor && ready;
 
   const [flow, setFlow] = useState<Flow | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [graph, setGraph] = useState<FlowGraph>(emptyGraph);
   const [name, setName] = useState("");
-  const past = useRef<FlowGraph[]>([]);
-  const future = useRef<FlowGraph[]>([]);
   const lastCommit = useRef<{ key: string; at: number } | null>(null);
   const [, setHistoryTick] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -78,122 +91,283 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
   const dragStart = useRef<FlowGraph | null>(null);
 
+  // ---- live editing: the room, who is here ----
+  const roomRef = useRef<CollabRoom | null>(null);
+  const [room, setRoom] = useState<CollabRoom | null>(null);
+  const [peers, setPeers] = useState<PeerView[]>([]);
+  const [online, setOnline] = useState(true);
+  const [roomFull, setRoomFull] = useState(false);
+  const loadSeq = useRef(0);
+  const wasLeader = useRef(true);
+  // The draft as the server has it, as far as this tab knows: the base of a merge with outside writes.
+  const baseGraph = useRef<FlowGraph>(emptyGraph);
+  const evRef = useRef<RoomEvents>(null as unknown as RoomEvents);
+
   // ---- load ----
   const load = useCallback(() => {
+    const my = ++loadSeq.current;
+    roomRef.current?.stop();
+    roomRef.current = null;
+    setRoom(null);
+    setReady(false);
     api.flow(orbit.id, flowId).then(
       (f) => {
+        if (my !== loadSeq.current) return;
         setFlow(f);
         setName(f.name);
         const g = normalize(f.graph);
         setGraph(g);
-        past.current = [];
-        future.current = [];
+        latest.current.graph = g;
+        latest.current.name = f.name;
+        baseGraph.current = g;
+        lastCommit.current = null;
         setSave("idle");
         dirty.current = false;
         requestAnimationFrame(() => rf.fitView({ padding: 0.2, maxZoom: 1 }));
+        const r = new CollabRoom({
+          orbitId: orbit.id,
+          flowId,
+          canEdit: orbit.role !== "viewer",
+          initial: { graph: g, name: f.name, revision: f.revision },
+          rev: () => latest.current.flow?.revision ?? f.revision,
+          ev: {
+            ready: (a, b) => evRef.current.ready(a, b),
+            graph: (a, b) => evRef.current.graph(a, b),
+            peers: (a, b) => evRef.current.peers(a, b),
+            history: () => evRef.current.history(),
+            saved: (a) => evRef.current.saved(a),
+            external: (a) => evRef.current.external(a),
+            online: (a) => evRef.current.online(a),
+            fatal: (a) => evRef.current.fatal(a),
+          },
+        });
+        roomRef.current = r;
+        setRoom(r);
+        r.start();
       },
       (e) => setLoadError(errorText(t, e)),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orbit.id, flowId]);
+  }, [orbit.id, orbit.role, flowId]);
   useEffect(load, [load]);
+  useEffect(
+    () => () => {
+      loadSeq.current++;
+      const r = roomRef.current;
+      if (r) {
+        void r.flushNow();
+        r.stop();
+      }
+    },
+    [],
+  );
 
   // ---- saving ----
+  // One person in the room (the leader: the editor with the lowest session) saves the draft;
+  // the others only edit the shared document. Anyone saves when about to run or publish.
   const dirty = useRef(false);
+  const changedAt = useRef(0);
   const saving = useRef<Promise<boolean> | null>(null);
   const latest = useRef({ graph, name, flow });
   latest.current = { graph, name, flow };
   const timer = useRef<number | undefined>(undefined);
+  const saveRef = useRef<SaveState>(save);
+  saveRef.current = save;
+  const metaTimer = useRef(0);
 
-  const saveNow = useCallback(async (): Promise<boolean> => {
-    if (saving.current) {
-      await saving.current;
-      if (!dirty.current) return true;
+  // Reads the draft again after someone else saved it, for the status, the checklist and the revision.
+  const refreshMeta = useCallback(() => {
+    if (metaTimer.current) return;
+    metaTimer.current = window.setTimeout(() => {
+      metaTimer.current = 0;
+      api.flow(orbit.id, flowId).then(
+        (f) => {
+          if (f.revision < (latest.current.flow?.revision ?? 0)) return;
+          latest.current.flow = { ...f, graph: undefined };
+          setFlow({ ...f, graph: undefined });
+        },
+        () => {},
+      );
+    }, 3000);
+  }, [orbit.id, flowId]);
+
+  // The draft was changed outside the room (the API, another tool): read it and merge it into the
+  // shared document with a three-way merge, so nobody sees a conflict dialog.
+  const reconcile = useCallback(async (): Promise<boolean> => {
+    const r = roomRef.current;
+    if (!r) return false;
+    try {
+      const theirs = await api.flow(orbit.id, flowId);
+      const tg = normalize(theirs.graph);
+      r.mergeDraft(baseGraph.current, tg, theirs.name);
+      baseGraph.current = tg;
+      const meta = { ...theirs, graph: undefined };
+      latest.current.flow = meta;
+      setFlow(meta);
+      await new Promise((res) => setTimeout(res, 0)); // let the merged graph reach the screen
+      dirty.current = true;
+      return true;
+    } catch {
+      return false;
     }
-    const f = latest.current.flow;
-    if (!f || !canEdit) return true;
-    if (!dirty.current) return true;
-    dirty.current = false;
-    setSave("saving");
-    const p = api
-      .saveFlow(orbit.id, f.id, { revision: f.revision, graph: latest.current.graph, name: latest.current.name })
-      .then((next) => {
-        setFlow((cur) => (cur ? { ...next, graph: undefined } : next));
-        latest.current.flow = next;
-        setSave(dirty.current ? "saving" : "saved");
-        return true;
-      })
-      .catch((e) => {
-        if (e instanceof ApiError && e.code === "flow_conflict") setSave("conflict");
-        else {
-          setSave("error");
+  }, [orbit.id, flowId]);
+
+  const saveNow = useCallback(
+    async (force = false, attempt = 0): Promise<boolean> => {
+      if (saving.current) {
+        await saving.current;
+        if (!dirty.current) return true;
+      }
+      const f = latest.current.flow;
+      const r = roomRef.current;
+      if (!f || !isEditor || !dirty.current) return true;
+      if (r && !r.leader && !force) return true;
+      dirty.current = false;
+      setSave("saving");
+      const sent = latest.current.graph;
+      let conflicted = false;
+      const p = saveDraft<Flow>(orbit.id, f.id, r?.session ?? "", { revision: f.revision, graph: sent, name: latest.current.name })
+        .then((next) => {
+          setFlow((cur) => (cur ? { ...next, graph: undefined } : next));
+          latest.current.flow = next;
+          baseGraph.current = sent;
+          setSave(dirty.current ? "saving" : "saved");
+          return true;
+        })
+        .catch((e) => {
+          if (e instanceof ApiError && e.code === "flow_conflict") conflicted = true;
+          else setSave("error");
           dirty.current = true;
-        }
+          return false;
+        })
+        .finally(() => {
+          saving.current = null;
+        });
+      saving.current = p;
+      const ok = await p;
+      if (conflicted) {
+        if (attempt < 3 && (await reconcile())) return saveNow(true, attempt + 1);
+        setSave("conflict");
         return false;
-      })
-      .finally(() => {
-        saving.current = null;
-      });
-    saving.current = p;
-    const ok = await p;
-    if (ok && dirty.current) return saveNow();
-    return ok;
-  }, [orbit.id, canEdit]);
+      }
+      if (ok && dirty.current) return saveNow(force, attempt);
+      return ok;
+    },
+    [orbit.id, isEditor, reconcile],
+  );
 
   const scheduleSave = useCallback(() => {
-    if (!canEdit) return;
+    if (!isEditor) return;
     dirty.current = true;
+    changedAt.current = Date.now();
+    if (!(roomRef.current?.leader ?? true)) return;
     setSave((s) => (s === "conflict" ? s : "saving"));
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
-      if (latest.current.flow && save !== "conflict") saveNow();
+      if (latest.current.flow && saveRef.current !== "conflict") void saveNow();
     }, 700);
-  }, [canEdit, saveNow, save]);
+  }, [isEditor, saveNow]);
 
   // Save on leave.
   useEffect(() => {
-    const onHide = () => dirty.current && saveNow();
+    const onHide = () => {
+      void roomRef.current?.flushNow(true);
+      if (dirty.current) void saveNow();
+    };
     window.addEventListener("pagehide", onHide);
     return () => window.removeEventListener("pagehide", onHide);
   }, [saveNow]);
 
+  // What the room tells us.
+  const showRemote = (g: FlowGraph, n: string) => {
+    latest.current.graph = g;
+    setGraph(g);
+    if (n !== latest.current.name) {
+      latest.current.name = n;
+      setName(n);
+    }
+    setHistoryTick((x) => x + 1);
+  };
+  evRef.current = {
+    ready: (g, n) => {
+      showRemote(g, n);
+      setReady(true);
+      if (!deepEq(g, baseGraph.current)) scheduleSave(); // a room with edits nobody saved yet
+    },
+    graph: (g, n) => {
+      showRemote(g, n);
+      scheduleSave();
+    },
+    peers: (list, isLeader) => {
+      setPeers(list);
+      // The last leader left: the draft may hold less than the shared document.
+      if (isLeader && !wasLeader.current && !deepEq(latest.current.graph, baseGraph.current)) scheduleSave();
+      wasLeader.current = isLeader;
+    },
+    history: () => setHistoryTick((x) => x + 1),
+    saved: (rev) => {
+      setFlow((cur) => (cur && cur.revision < rev ? { ...cur, revision: rev } : cur));
+      if (latest.current.flow && latest.current.flow.revision < rev) latest.current.flow = { ...latest.current.flow, revision: rev };
+      refreshMeta();
+      // Someone else saved what we both see: nothing of ours is waiting, unless we kept editing.
+      window.setTimeout(() => {
+        if (!roomRef.current?.leader && Date.now() - changedAt.current > 1500) dirty.current = false;
+      }, 1700);
+    },
+    external: () => {
+      if (roomRef.current?.leader) void reconcile().then((ok) => ok && saveNow());
+      else refreshMeta();
+    },
+    online: setOnline,
+    fatal: (code) => {
+      roomRef.current?.stop();
+      if (code === "collab_room_full") setRoomFull(true);
+    },
+  };
+
   // ---- history ----
+  // Writes the editor's graph to the screen and into the shared document.
+  const put = useCallback((next: FlowGraph) => {
+    latest.current.graph = next;
+    setGraph(next);
+    roomRef.current?.push(next, latest.current.name);
+  }, []);
+
+  // Undo and redo belong to this tab: they only take back what this person did.
   const commit = useCallback(
     (next: FlowGraph, key?: string) => {
       if (!canEdit) return;
       const now = Date.now();
       const coalesce = key && lastCommit.current?.key === key && now - lastCommit.current.at < 900;
-      if (!coalesce) {
-        past.current = [...past.current.slice(-99), latest.current.graph];
-        future.current = [];
-      }
+      if (!coalesce) roomRef.current?.stopCapturing();
       lastCommit.current = key ? { key, at: now } : null;
-      setGraph(next);
+      put(next);
       setHistoryTick((x) => x + 1);
       scheduleSave();
     },
-    [canEdit, scheduleSave],
+    [canEdit, scheduleSave, put],
   );
 
   const undo = useCallback(() => {
-    const prev = past.current.pop();
-    if (!prev) return;
-    future.current.push(latest.current.graph);
     lastCommit.current = null;
-    setGraph(prev);
-    setHistoryTick((x) => x + 1);
-    scheduleSave();
-  }, [scheduleSave]);
+    roomRef.current?.undo();
+  }, []);
 
   const redo = useCallback(() => {
-    const next = future.current.pop();
-    if (!next) return;
-    past.current.push(latest.current.graph);
     lastCommit.current = null;
-    setGraph(next);
-    setHistoryTick((x) => x + 1);
-    scheduleSave();
-  }, [scheduleSave]);
+    roomRef.current?.redo();
+  }, []);
+
+  // Others see which steps this person has selected.
+  useEffect(() => {
+    room?.setAware({ selected: [...selected].filter((id) => !id.startsWith("note:")) });
+  }, [selected, room]);
+
+  const peerColors = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const p of peers) if (!p.you) for (const id of p.selected) m.set(id, [...(m.get(id) ?? []), p.color]);
+    return m;
+  }, [peers]);
 
   // ---- derived ----
   const issues = useMemo(() => flow?.issues ?? [], [flow?.issues]);
@@ -241,7 +415,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
         selected: selected.has(n.id),
         deletable: n.type !== "start" && canEdit,
         draggable: canEdit,
-        style: isLoop ? { width: n.size?.w ?? 420, height: n.size?.h ?? 240 } : { width: NODE_W },
+        style: { ...(isLoop ? { width: n.size?.w ?? 420, height: n.size?.h ?? 240 } : { width: NODE_W }), ...peerRing(peerColors.get(n.id)) },
         zIndex: isLoop ? 0 : 1,
       } satisfies Node;
     });
@@ -267,7 +441,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
       });
     }
     return out;
-  }, [graph, marks, issuesByNode, selected, canEdit, commit]);
+  }, [graph, marks, issuesByNode, selected, canEdit, commit, peerColors]);
 
   const edges: Edge[] = useMemo(
     () =>
@@ -302,7 +476,10 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
           if (c.selected) sel.add(c.id);
           else sel.delete(c.id);
         } else if (c.type === "position" && c.position) {
-          if (c.dragging && !dragStart.current) dragStart.current = g;
+          if (c.dragging && !dragStart.current) {
+            dragStart.current = g;
+            roomRef.current?.stopCapturing();
+          }
           moved = true;
           const pos = { x: Math.round(c.position.x), y: Math.round(c.position.y) };
           if (c.id.startsWith("note:")) {
@@ -310,7 +487,10 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
             g = { ...g, notes: g.notes.map((n) => (n.id === id ? { ...n, position: pos } : n)) };
           } else g = { ...g, nodes: g.nodes.map((n) => (n.id === c.id ? { ...n, position: pos } : n)) };
         } else if (c.type === "dimensions" && c.resizing && c.dimensions) {
-          if (!dragStart.current) dragStart.current = g;
+          if (!dragStart.current) {
+            dragStart.current = g;
+            roomRef.current?.stopCapturing();
+          }
           resized = true;
           const size = { w: Math.round(c.dimensions.width), h: Math.round(c.dimensions.height) };
           if (c.id.startsWith("note:")) {
@@ -323,17 +503,15 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
         setSelected(sel);
         if (sel.size === 1 && !([...sel][0] ?? "").startsWith("note:")) setPane("step");
       }
-      if ((moved || resized) && canEdit) setGraph(g);
+      if ((moved || resized) && canEdit) put(g);
     },
-    [selected, canEdit],
+    [selected, canEdit, put],
   );
 
   const finishDrag = useCallback(() => {
     if (!dragStart.current) return;
-    const before = dragStart.current;
     dragStart.current = null;
-    past.current = [...past.current.slice(-99), before];
-    future.current = [];
+    roomRef.current?.stopCapturing();
     lastCommit.current = null;
     setHistoryTick((x) => x + 1);
     scheduleSave();
@@ -360,13 +538,12 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
           const nodes = g.nodes.map((x) => (x.id === n.id ? moved : x));
           const parentOf = new Map(nodes.map((x) => [x.id, x.parent ?? ""]));
           const edges = g.edges.filter((e) => parentOf.get(e.source) === parentOf.get(e.target));
-          setGraph({ ...g, nodes, edges });
-          latest.current.graph = { ...g, nodes, edges };
+          put({ ...g, nodes, edges });
         }
       }
       finishDrag();
     },
-    [rf, finishDrag],
+    [rf, finishDrag, put],
   );
 
   const onEdgesChange = useCallback((changes: EdgeChange[]) => {
@@ -561,7 +738,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
     setNotice(null);
     try {
       window.clearTimeout(timer.current);
-      if (!(await saveNow())) return;
+      if (!(await saveNow(true))) return;
       const f = await api.publishFlow(orbit.id, flowId);
       setFlow({ ...f, graph: undefined });
       latest.current.flow = f;
@@ -576,7 +753,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
 
   const beforeRun = async () => {
     window.clearTimeout(timer.current);
-    const ok = await saveNow();
+    const ok = await saveNow(true);
     const f = latest.current.flow;
     if (!ok || !f) return false;
     return !(f.issues ?? []).some((i) => i.severity === "error");
@@ -628,6 +805,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
           onChange={(e) => {
             setName(e.target.value);
             latest.current.name = e.target.value;
+            roomRef.current?.push(latest.current.graph, e.target.value);
             if (e.target.value.trim()) scheduleSave();
           }}
         />
@@ -635,6 +813,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
           {save === "saving" ? ft.saving : save === "saved" ? ft.saved : save === "error" ? ft.saveFailed : ""}
         </span>
         <div className="publish-box">
+          <PeerBar peers={peers} leader={room?.leader ?? false} />
           <button className="btn-text" onClick={() => setMenu(menu === "share" ? null : "share")} aria-expanded={menu === "share"}>
             {lt.share}
           </button>
@@ -659,6 +838,16 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
         </div>
       </header>
 
+      {!online && ready && (
+        <div className="flow-banner" role="status">
+          <span>{ct.offline}</span>
+        </div>
+      )}
+      {roomFull && (
+        <div className="flow-banner" role="alert">
+          <span>{ct.roomFull}</span>
+        </div>
+      )}
       {save === "conflict" && (
         <div className="flow-banner" role="alert">
           <span>{ft.conflict}</span>
@@ -669,7 +858,15 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
       )}
 
       <div className="flow-body">
-        <section className="flow-canvas">
+        <section
+          className="flow-canvas"
+          onMouseMove={(e) => {
+            if (!room) return;
+            const p = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+            room.setAware({ cursor: { x: Math.round(p.x), y: Math.round(p.y) } });
+          }}
+          onMouseLeave={() => room?.setAware({ cursor: null })}
+        >
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -697,6 +894,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
             fitView
           >
             <Background variant={BackgroundVariant.Dots} gap={24} size={1.4} />
+            <RemoteCursors room={room} />
           </ReactFlow>
 
           <div className="flow-toolbar" role="toolbar">
@@ -707,12 +905,12 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
             )}
             {canEdit && (
               <>
-                <button className="btn-icon" title={ft.undo} aria-label={ft.undo} disabled={!past.current.length} onClick={undo}>
+                <button className="btn-icon" title={ft.undo} aria-label={ft.undo} disabled={!room?.canUndo} onClick={undo}>
                   <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
                     <path d="M6 4 2.5 7.5 6 11M3 7.5h7.5a4 4 0 0 1 0 8H8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                 </button>
-                <button className="btn-icon" title={ft.redo} aria-label={ft.redo} disabled={!future.current.length} onClick={redo}>
+                <button className="btn-icon" title={ft.redo} aria-label={ft.redo} disabled={!room?.canRedo} onClick={redo}>
                   <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
                     <path d="M12 4l3.5 3.5L12 11M15 7.5H7.5a4 4 0 0 0 0 8H10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
@@ -811,10 +1009,14 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
             {menu === "api" && <FlowApi orbitId={orbit.id} flow={flow} graph={graph} canEdit={canEdit} />}
             {menu === "versions" && <Versions orbitId={orbit.id} flowId={flowId} canEdit={canEdit} draft={graph} onRestore={(f) => {
               setMenu(null);
-              past.current = [...past.current, latest.current.graph];
-              setGraph(normalize(f.graph));
+              const g = normalize(f.graph);
+              roomRef.current?.stopCapturing();
+              put(g);
               setFlow({ ...f, graph: undefined });
               latest.current.flow = f;
+              baseGraph.current = g;
+              dirty.current = false;
+              setHistoryTick((x) => x + 1);
             }} />}
           </AnimatePresence>
 

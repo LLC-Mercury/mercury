@@ -209,6 +209,7 @@ func (s *Server) saveFlow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publishOrbit(orbitID, "flow.updated", map[string]any{"id": f.ID, "revision": f.Revision, "by": accountID(r)})
+	s.collabSaved(r, f.ID, f.Revision)
 	writeJSON(w, http.StatusOK, f)
 }
 
@@ -278,6 +279,7 @@ func (s *Server) restoreFlow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publishOrbit(orbitID, "flow.updated", map[string]any{"id": f.ID, "revision": f.Revision, "by": accountID(r)})
+	s.collabSaved(r, f.ID, f.Revision)
 	writeJSON(w, http.StatusOK, f)
 }
 
