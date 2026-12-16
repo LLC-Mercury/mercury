@@ -345,3 +345,70 @@ func TestPluginManifestValidation(t *testing.T) {
 		}
 	}
 }
+
+func addOrbit(t *testing.T, s *Service, id string) {
+	t.Helper()
+	dek, _ := s.keys.NewWrappedDEK()
+	s.db.W.Exec(`INSERT INTO orbits(id, name, created_at) VALUES (?, 'Other', 0)`, id)
+	if _, err := s.db.W.Exec(`INSERT INTO secrets_keys(orbit_id, wrapped_dek, created_at) VALUES (?, ?, 0)`, id, dek); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPluginNotSharedAcrossOrbits(t *testing.T) {
+	s := setupPlugins(t, false)
+	addOrbit(t, s, "o2")
+	up := upload(t, s, sample(t, "texttools"), nil) // uploaded by o1
+	spec, _ := json.Marshal(up.Manifest)
+	in := Input{Kind: KindPlugin, Name: "x", Config: Config{PluginSHA: up.SHA256}, Spec: string(spec), Env: map[string]string{"token": "t0k3n"}}
+	_, err := s.Create(context.Background(), "o2", "admin", in)
+	var ve *identity.ValidationError
+	if !errors.As(err, &ve) || ve.Field != "plugin_sha" {
+		t.Fatalf("orbit B used A's module: %v", err)
+	}
+	// Once B uploads the same file itself, it may use it.
+	if _, err := s.UploadPlugin(context.Background(), "o2", "admin", bytes.NewReader(sample(t, "texttools")), nil); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.Create(context.Background(), "o2", "admin", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Update cannot switch to a module the orbit never uploaded.
+	other := upload(t, s, sample(t, "httpget"), []byte(`{"name":"h","tools":[{"name":"t"}]}`)) // o1 only
+	if _, err := s.Update(context.Background(), "o2", "admin", c.ID, Input{Name: "x", Config: Config{PluginSHA: other.SHA256}}); err == nil {
+		t.Fatal("update switched to a foreign module")
+	}
+}
+
+func TestSweepPlugins(t *testing.T) {
+	s := setupPlugins(t, false)
+	ctx := context.Background()
+	used := upload(t, s, sample(t, "texttools"), nil)
+	createPlugin(t, s, used, map[string]string{"token": "t0k3n"})
+	idle := upload(t, s, sample(t, "httpget"), []byte(`{"name":"h","tools":[{"name":"t"}]}`))
+	old := time.Now().Add(-48 * time.Hour)
+	for _, sha := range []string{used.SHA256, idle.SHA256} {
+		os.Chtimes(s.pluginPath(sha), old, old)
+	}
+	// Fresh uploads are kept.
+	if n, err := s.SweepPlugins(ctx); err != nil || n != 0 {
+		t.Fatalf("fresh sweep: %d %v", n, err)
+	}
+	// A day later the unused one goes, the connected one stays.
+	s.now = func() time.Time { return time.Now().Add(25 * time.Hour) }
+	if n, err := s.SweepPlugins(ctx); err != nil || n != 1 {
+		t.Fatalf("sweep: %d %v", n, err)
+	}
+	if _, err := os.Stat(s.pluginPath(idle.SHA256)); !os.IsNotExist(err) {
+		t.Fatal("unused module kept")
+	}
+	if _, err := os.Stat(s.pluginPath(used.SHA256)); err != nil {
+		t.Fatal("connected module removed")
+	}
+	var n int
+	s.db.R.QueryRow(`SELECT COUNT(*) FROM plugin_uploads`).Scan(&n)
+	if n != 1 {
+		t.Fatalf("upload records left: %d", n)
+	}
+}

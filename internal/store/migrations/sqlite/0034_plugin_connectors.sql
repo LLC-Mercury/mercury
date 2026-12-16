@@ -34,3 +34,16 @@ FROM connectors;
 DROP TABLE connectors;
 ALTER TABLE connectors_new RENAME TO connectors;
 CREATE INDEX connectors_orbit ON connectors(orbit_id);
+
+-- Which orbit uploaded which plugin module: an orbit may only connect a module
+-- it uploaded itself (files are shared by hash, uploads are not).
+CREATE TABLE plugin_uploads (
+    orbit_id    TEXT NOT NULL REFERENCES orbits(id) ON DELETE CASCADE,
+    sha256      TEXT NOT NULL,
+    size        INTEGER NOT NULL,
+    manifest    TEXT NOT NULL DEFAULT '',
+    uploaded_by TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    PRIMARY KEY (orbit_id, sha256)
+);
+CREATE INDEX plugin_uploads_created ON plugin_uploads(created_at);

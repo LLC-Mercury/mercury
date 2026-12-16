@@ -258,7 +258,61 @@ func (s *Service) UploadPlugin(ctx context.Context, orbitID, actor string, wasm 
 			return nil, werr
 		}
 	}
+	mj, _ := json.Marshal(m)
+	if _, err := s.db.W.ExecContext(ctx, `INSERT INTO plugin_uploads(orbit_id, sha256, size, manifest, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(orbit_id, sha256) DO UPDATE SET manifest = excluded.manifest, uploaded_by = excluded.uploaded_by, created_at = excluded.created_at`,
+		orbitID, sha, len(data), string(mj), actor, s.now().UnixMilli()); err != nil {
+		return nil, err
+	}
 	return &PluginUpload{SHA256: sha, Size: int64(len(data)), Manifest: *m}, nil
+}
+
+// SweepPlugins deletes plugin files that no connector uses and that nobody
+// uploaded in the last 24 hours, and the upload records that went stale.
+// It returns how many files it removed.
+func (s *Service) SweepPlugins(ctx context.Context) (int, error) {
+	if !s.pluginsOn() {
+		return 0, nil
+	}
+	cutoff := s.now().Add(-24 * time.Hour).UnixMilli()
+	// An upload record is stale when it is old and its orbit has no connector with the module.
+	if _, err := s.db.W.ExecContext(ctx, `DELETE FROM plugin_uploads WHERE created_at < ? AND NOT EXISTS (
+		SELECT 1 FROM connectors c WHERE c.orbit_id = plugin_uploads.orbit_id AND c.kind = 'plugin'
+		AND c.config_json LIKE '%"' || plugin_uploads.sha256 || '"%')`, cutoff); err != nil {
+		return 0, err
+	}
+	removed := 0
+	shards, _ := os.ReadDir(s.plugDir)
+	for _, sh := range shards {
+		files, _ := os.ReadDir(filepath.Join(s.plugDir, sh.Name()))
+		for _, f := range files {
+			sha := strings.TrimSuffix(f.Name(), ".wasm")
+			if !shaRe.MatchString(sha) || !strings.HasSuffix(f.Name(), ".wasm") {
+				continue
+			}
+			if fi, err := f.Info(); err != nil || fi.ModTime().UnixMilli() >= cutoff {
+				continue
+			}
+			var n int
+			if err := s.db.R.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM connectors WHERE kind = 'plugin' AND config_json LIKE ?)
+				+ (SELECT COUNT(*) FROM plugin_uploads WHERE sha256 = ?)`, `%"`+sha+`"%`, sha).Scan(&n); err != nil {
+				return removed, err
+			}
+			if n == 0 && os.Remove(s.pluginPath(sha)) == nil {
+				removed++
+			}
+		}
+	}
+	return removed, nil
+}
+
+// uploadedBy tells whether the orbit uploaded the module.
+func (s *Service) uploadedBy(orbitID, sha string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var n int
+	err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM plugin_uploads WHERE orbit_id = ? AND sha256 = ?`, orbitID, sha).Scan(&n)
+	return err == nil && n > 0
 }
 
 // check compiles a module so a broken file is refused at upload.
@@ -324,6 +378,9 @@ func (s *Service) applyPlugin(c *Connector, cfg *Config, in Input, prevSecret st
 	}
 	if sha == "" {
 		return validation("plugin_sha", "required", "upload the plugin first")
+	}
+	if !s.uploadedBy(c.orbitID, sha) {
+		return validation("plugin_sha", "not_uploaded", "this plugin was not uploaded to this orbit: upload the file first")
 	}
 	wasm, err := s.pluginWasm(sha)
 	if err != nil {
