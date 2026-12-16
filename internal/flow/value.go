@@ -15,9 +15,13 @@ import (
 // refRe matches {{node.field.path}} references in text fields.
 var refRe = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)((?:\.[^\s{}.]+)+)\s*\}\}`)
 
-// checkRefRe finds references for validation. Unlike refRe it also accepts a
+// checkRefRe finds references for validation. A bracket index may hold dots or
+// spaces (m["a.b"]). Unlike refRe it also accepts a
 // filter tail ({{ a.b|upper }}, {{ a.b | join(", ") }}).
-var checkRefRe = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)((?:\.[^\s{}.|]+)+)\s*(?:\|[^{}]*)?\}\}`)
+var checkRefRe = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)((?:\.(?:[^\s{}.|\[]|\[[^\]{}]*\])+)+)\s*(?:\|[^{}]*)?\}\}`)
+
+// bracketRe matches an index in a reference path.
+var bracketRe = regexp.MustCompile(`\[[^\]]*\]`)
 
 // Ref is one {{node.field...}} reference.
 type Ref struct {
@@ -32,11 +36,8 @@ func Refs(text string) []Ref {
 	var out []Ref
 	for _, m := range checkRefRe.FindAllStringSubmatch(text, 200) {
 		var path []string
-		for _, seg := range strings.Split(m[2][1:], ".") {
-			// Indexes (l[0], m["k"]) are not part of the output name.
-			if i := strings.IndexByte(seg, '['); i >= 0 {
-				seg = seg[:i]
-			}
+		// Indexes (l[0], m["k"], m["a.b"]) are not part of the output name.
+		for _, seg := range strings.Split(bracketRe.ReplaceAllString(m[2][1:], ""), ".") {
 			if seg != "" {
 				path = append(path, seg)
 			}

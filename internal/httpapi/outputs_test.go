@@ -45,6 +45,9 @@ func TestBigStepOutputOverHTTP(t *testing.T) {
 	if resp.StatusCode != 200 || run["status"] != "succeeded" {
 		t.Fatalf("run: %d %v", resp.StatusCode, run)
 	}
+	if _, ok := run["usage"]; !ok {
+		t.Fatalf("service run lacks usage: %v", run)
+	}
 	runPath := path + "/runs/" + run["run_id"].(string)
 	_, trace := e.do(t, "GET", runPath, tok, nil)
 	var node map[string]any

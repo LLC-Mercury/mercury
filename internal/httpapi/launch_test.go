@@ -335,6 +335,11 @@ func TestPublicFlowPage(t *testing.T) {
 	if resp.StatusCode != 200 || body["outputs"].(map[string]any)["greeting"] != "Hi, Ann!" {
 		t.Fatalf("run: %d %v", resp.StatusCode, body)
 	}
+	for _, k := range []string{"usage", "cost"} {
+		if _, ok := body[k]; ok {
+			t.Fatalf("public run leaks %s: %v", k, body)
+		}
+	}
 	runID := body["run_id"].(string)
 	resp, _ = v.do(t, "POST", "/api/v1/public/"+code+"/feedback", "", map[string]any{"target_id": runID, "rating": 1}, "X-Mercury-Visitor", visitor)
 	if resp.StatusCode != 204 {
@@ -355,6 +360,14 @@ func TestPublicFlowPage(t *testing.T) {
 	}
 	if ev[len(ev)-1][0] != "done" || !strings.Contains(ev[len(ev)-1][1], "Hi, Bo!") {
 		t.Fatalf("stream %v", ev)
+	}
+	for _, x := range ev {
+		if x[0] == "done" && (strings.Contains(x[1], `"usage"`) || strings.Contains(x[1], `"cost"`)) {
+			t.Fatalf("done event leaks usage: %s", x[1])
+		}
+		if x[0] == "node" && strings.Contains(x[1], "tokens_") {
+			t.Fatalf("node event leaks usage: %s", x[1])
+		}
 	}
 	_, body = e.do(t, "GET", orbit+"/insights/stats?days=1", tok, nil)
 	if tot := body["totals"].(map[string]any); tot["runs"].(float64) != 2 || tot["likes"].(float64) != 1 {

@@ -422,6 +422,7 @@ func (s *Server) pageRun(w http.ResponseWriter, r *http.Request, v visitor) {
 			if e.Node != nil {
 				n := *e.Node
 				n.Inputs, n.Outputs, n.Logs, n.Error = nil, nil, "", ""
+				n.TokensIn, n.TokensOut = 0, 0
 				e.Node = &n
 			}
 			onEvent(e)
@@ -447,7 +448,7 @@ func (s *Server) pageRun(w http.ResponseWriter, r *http.Request, v visitor) {
 		s.launchError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, flowPayload(r, res))
 }
 
 func (s *Server) pageStop(w http.ResponseWriter, r *http.Request, v visitor) {
@@ -523,4 +524,29 @@ func (s *Server) pageFollowUps(w http.ResponseWriter, r *http.Request, v visitor
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+}
+
+// publicRunResult is a finished flow run as a visitor of a public page sees
+// it: what the orbit pays for it stays with the orbit.
+type publicRunResult struct {
+	RunID          string          `json:"run_id"`
+	ConversationID string          `json:"conversation_id,omitempty"`
+	Status         string          `json:"status"`
+	Outputs        map[string]any  `json:"outputs"`
+	Answer         string          `json:"answer,omitempty"`
+	Error          string          `json:"error,omitempty"`
+	ErrorCode      string          `json:"error_code,omitempty"`
+	Steps          int             `json:"steps"`
+	ElapsedMS      int64           `json:"elapsed_ms"`
+	Waits          []flow.WaitInfo `json:"waits,omitempty"`
+}
+
+// flowPayload shapes a finished run for the route it answers: the whole
+// result in the console and for API keys, the visitor's part on a public page.
+func flowPayload(r *http.Request, res *flow.RunResult) any {
+	if res == nil || r.PathValue("code") == "" {
+		return res
+	}
+	return publicRunResult{RunID: res.RunID, ConversationID: res.ConversationID, Status: res.Status, Outputs: res.Outputs,
+		Answer: res.Answer, Error: res.Error, ErrorCode: res.ErrorCode, Steps: res.Steps, ElapsedMS: res.ElapsedMS, Waits: res.Waits}
 }
