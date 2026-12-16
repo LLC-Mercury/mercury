@@ -1,5 +1,6 @@
 import { ApiError } from "./api";
 import type { Strings } from "./i18n";
+import { securityErrorText } from "./security/errors";
 
 const withDetail = new Set([
   "provider_error",
@@ -18,6 +19,8 @@ const withDetail = new Set([
 /** Turns an API error into a sentence that tells the user what to do. */
 export function errorText(t: Strings, err: unknown): string {
   if (!(err instanceof ApiError)) return t.errors.network;
+  const security = securityErrorText(err);
+  if (security) return security;
   if (err.code === "validation" && err.field) {
     const field = (t.fields as Record<string, string>)[err.field] ?? err.field;
     const reason = (t.reasons as Record<string, string>)[err.reason ?? ""] ?? err.message;

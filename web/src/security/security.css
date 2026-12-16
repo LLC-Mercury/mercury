@@ -1,0 +1,255 @@
+.sec-section {
+  margin: 0 0 36px;
+}
+
+.sec-myip {
+  margin: 0 0 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.sec-myip code {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 0.9375rem;
+}
+
+.sec-list {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+}
+
+.sec-list li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.sec-item {
+  min-width: 0;
+}
+
+.sec-note {
+  font-size: 0.875rem;
+}
+
+.sec-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 0.8125rem;
+}
+
+.sec-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+.sec-actions {
+  display: flex;
+  flex-shrink: 0;
+}
+
+.sec-form {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.sec-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.sec-rows,
+.sec-point {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.sec-rows legend,
+.sec-point legend {
+  padding: 0 6px;
+  font-weight: 600;
+}
+
+.sec-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+}
+
+.sec-row-error {
+  grid-column: 1 / -1;
+  margin: 0;
+  min-height: 0;
+  font-size: 0.8125rem;
+}
+
+.sec-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sec-paste {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.sec-paste textarea {
+  width: 100%;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+.sec-pick {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.sec-status {
+  margin: 0;
+}
+
+.sec-pass {
+  color: var(--muted);
+}
+
+.sec-block {
+  color: var(--danger);
+}
+
+.sec-ok {
+  margin: 0;
+  color: var(--muted);
+}
+
+.sec-warn {
+  padding: 12px;
+  border: 1px solid var(--danger);
+  border-radius: 10px;
+}
+
+.sec-warn p {
+  margin: 0 0 10px;
+}
+
+.sec-always {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+
+.sec-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.sec-check input {
+  margin-top: 4px;
+}
+
+.sec-check .field-hint {
+  display: block;
+}
+
+.sec-badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 0.875rem;
+}
+
+.sec-badge-connected {
+  border-color: var(--ink);
+}
+
+.sec-badge-error {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.sec-blocked {
+  margin-top: 28px;
+}
+
+.sec-blocked-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sec-blocked-head h4 {
+  margin: 0;
+}
+
+.sec-table-wrap {
+  overflow-x: auto;
+}
+
+.sec-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+.sec-table th,
+.sec-table td {
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.sec-table thead th {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.sec-fname {
+  display: block;
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .sec-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sec-row {
+    grid-template-columns: 1fr auto;
+  }
+
+  .sec-row > label:nth-of-type(2) {
+    grid-column: 1;
+  }
+}
