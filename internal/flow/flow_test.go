@@ -93,6 +93,9 @@ func (f *fakeServices) Tool(ctx context.Context, orbitID, connector, tool string
 	if tool == "broken" {
 		return "it broke", true, nil
 	}
+	if tool == "openapi" {
+		return "HTTP 200\n{\"city\":\"Paris\",\"temp\":21}", false, nil
+	}
 	return string(b), false, nil
 }
 
@@ -831,4 +834,25 @@ func TestStopOwnRunAsViewer(t *testing.T) {
 	}
 	close(release)
 	<-done
+}
+
+func TestToolOpenAPIStatusLine(t *testing.T) {
+	s, _, _ := setup(t)
+	g := &Graph{
+		Nodes: []Node{
+			node("start", "start", startNode{}),
+			node("tl", "tool", toolNode{Connector: "c", Tool: "openapi"}),
+			node("end", "end", endNode{Outputs: []NamedValue{
+				{Name: "temp", Value: "{{tl.json.temp}}"}, {Name: "status", Value: "{{tl.status}}"}}}),
+		},
+		Edges: []Edge{edge("start", "", "tl"), edge("tl", "", "end")},
+	}
+	id := create(t, s, "flow", g)
+	res, err := s.Run(context.Background(), "o1", "vw", id, RunInput{}, nil, func(Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != "succeeded" || fmt.Sprint(res.Outputs["temp"]) != "21" || fmt.Sprint(res.Outputs["status"]) != "200" {
+		t.Fatalf("%+v", res)
+	}
 }
