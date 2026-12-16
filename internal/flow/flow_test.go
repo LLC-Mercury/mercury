@@ -41,6 +41,8 @@ type fakeServices struct {
 	honorCtx bool
 	// lastSearch is the last knowledge search a step made.
 	lastSearch SearchCall
+	// httpStatic records the staticHost argument of every HTTP call.
+	httpStatic []bool
 }
 
 func (f *fakeServices) Generate(ctx context.Context, c GenerateCall) (*GenerateResult, error) {
@@ -99,7 +101,12 @@ func (f *fakeServices) Tool(ctx context.Context, orbitID, connector, tool string
 	return string(b), false, nil
 }
 
-func (f *fakeServices) HTTP(bool) HTTPDoer { return http.DefaultClient }
+func (f *fakeServices) HTTP(static bool) HTTPDoer {
+	f.mu.Lock()
+	f.httpStatic = append(f.httpStatic, static)
+	f.mu.Unlock()
+	return http.DefaultClient
+}
 
 func (f *fakeServices) Code(ctx context.Context, code string, input map[string]any, timeout time.Duration) (map[string]any, string, error) {
 	res, err := f.box.Run(ctx, code, input, timeout)
@@ -947,8 +954,8 @@ func TestCheckRetryRange(t *testing.T) {
 	}{
 		{Retry{Max: 3, IntervalMS: 500}, ""},
 		{Retry{Max: 0, IntervalMS: 0}, ""},
-		{Retry{Max: 9, IntervalMS: 5}, "out_of_range@a,out_of_range@a"},
-		{Retry{Max: 2, IntervalMS: 70000}, "out_of_range@a"},
+		{Retry{Max: 9, IntervalMS: 5}, "bad_range@a,bad_range@a"},
+		{Retry{Max: 2, IntervalMS: 70000}, "bad_range@a"},
 	} {
 		g := mk(c.r)
 		if got := codes(Check(&g, "flow")); got != c.want {
@@ -958,7 +965,7 @@ func TestCheckRetryRange(t *testing.T) {
 	g := mk(Retry{Max: 9, IntervalMS: 5})
 	var fields []string
 	for _, i := range Check(&g, "flow") {
-		if i.Code == "out_of_range" {
+		if i.Code == "bad_range" {
 			fields = append(fields, i.Field)
 		}
 	}
