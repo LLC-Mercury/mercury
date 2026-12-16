@@ -116,6 +116,8 @@ type passageRow struct {
 	vec    []byte
 	signs  []byte
 	scale  float32
+	// meta is what the pipeline added to the passage's metadata.
+	meta map[string]any
 }
 
 func (s *Service) index(ctx context.Context, d *Document) error {
@@ -154,27 +156,17 @@ func (s *Service) index(ctx context.Context, d *Document) error {
 	if err := s.setStatus(ctx, d, "chunking", `, pages = ?, empty_pages = ?, chars = ?`, len(doc.Pages), doc.Empty, chars); err != nil {
 		return err
 	}
-	var parents []Chunk
-	var rows []passageRow
-	switch lib.Chunks.Mode {
-	case ModeParentChild:
-		parents, rows = parentRows(SplitParents(doc, lib.Chunks))
-	case ModeQA:
-		chunks := Split(doc, lib.Chunks)
-		doc = nil
-		if len(chunks) == 0 {
-			return &DocumentError{Code: "no_text"}
-		}
-		if parents, err = s.generateQA(ctx, d, lib, chunks); err != nil {
-			return err
-		}
-		parents, rows = parentRows(parents)
-	default:
-		for _, c := range Split(doc, lib.Chunks) {
-			rows = append(rows, passageRow{Chunk: c, hash: hashText(c.Content)})
-		}
+	pipe, err := s.currentPipeline(ctx, lib)
+	if err != nil {
+		return err
 	}
+	d.pipeVer = pipe.Version
+	out, err := s.chunkWith(ctx, chunkRun{orbitID: d.orbitID, lib: lib, pipe: pipe, d: d}, doc)
 	doc = nil
+	if err != nil {
+		return err
+	}
+	rows, parents := out.rows, out.parents
 	if len(rows) == 0 {
 		return &DocumentError{Code: "no_text"}
 	}
@@ -389,8 +381,8 @@ func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, 
 		if err != nil {
 			return err
 		}
-		ins, err := tx.PrepareContext(ctx, s.db.WithReturningID(`INSERT INTO passages(document_id, library_id, position, page, content, tokens, hash, vec, bits, scale, parent_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`))
+		ins, err := tx.PrepareContext(ctx, s.db.WithReturningID(`INSERT INTO passages(document_id, library_id, position, page, content, tokens, hash, vec, bits, scale, parent_id, metadata_json)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`))
 		if err != nil {
 			return err
 		}
@@ -405,7 +397,7 @@ func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, 
 			if r.parent > 0 {
 				parentID = parentIDs[r.parent-1]
 			}
-			pid, err := s.db.StmtInsertID(ctx, ins, d.ID, lib.ID, i, r.Page, r.Content, r.Tokens, r.hash, nullBytes(r.vec), nullBytes(r.signs), r.scale, parentID)
+			pid, err := s.db.StmtInsertID(ctx, ins, d.ID, lib.ID, i, r.Page, r.Content, r.Tokens, r.hash, nullBytes(r.vec), nullBytes(r.signs), r.scale, parentID, r.metaJSON())
 			if err != nil {
 				return err
 			}
@@ -413,7 +405,7 @@ func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, 
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE documents SET status = 'ready', error = '', done = passages, updated_at = ? WHERE id = ?`, now, d.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE documents SET status = 'ready', error = '', done = passages, pipeline_version = ?, updated_at = ? WHERE id = ?`, d.pipeVer, now, d.ID); err != nil {
 			return err
 		}
 		return bumpIndex(ctx, tx, lib.ID)

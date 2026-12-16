@@ -220,6 +220,22 @@ var orbitRules = map[string]rule{
 	"PATCH /libraries/{libraryID}/sources/{sourceID}":                          byVerb(aLibraries),
 	"DELETE /libraries/{libraryID}/sources/{sourceID}":                         byVerb(aLibraries),
 	"POST /libraries/{libraryID}/sources/{sourceID}/sync":                      byVerb(aLibraries),
+	"GET /libraries/{libraryID}/pipeline":                                      byVerb(aLibraries),
+	"PUT /libraries/{libraryID}/pipeline":                                      byVerb(aLibraries),
+	"POST /libraries/{libraryID}/pipeline/reprocess":                           byVerb(aLibraries),
+	"POST /libraries/{libraryID}/pipeline/preview":                             asView(aLibraries),
+
+	// External knowledge APIs and data source connections: the settings area
+	// (an editor creating an external library may read the list of APIs).
+	"GET /external-knowledge-apis":                anyView(aSettings, aLibraries),
+	"POST /external-knowledge-apis":               byVerb(aSettings),
+	"POST /external-knowledge-apis/check":         byVerb(aSettings),
+	"PATCH /external-knowledge-apis/{apiID}":      byVerb(aSettings),
+	"DELETE /external-knowledge-apis/{apiID}":     byVerb(aSettings),
+	"GET /data-sources":                           byVerb(aSettings),
+	"POST /data-sources":                          byVerb(aSettings),
+	"POST /data-sources/{connectionID}/reconnect": byVerb(aSettings),
+	"DELETE /data-sources/{connectionID}":         byVerb(aSettings),
 
 	// Tools: connectors and plugins.
 	"GET /connectors":                                 anyView(aTools, aAssistants, aFlows),

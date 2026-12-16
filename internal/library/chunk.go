@@ -36,6 +36,18 @@ type ChunkSettings struct {
 	// Parent is set in parent_child mode, QA in qa mode.
 	Parent ParentSettings `json:"parent,omitzero"`
 	QA     QASettings     `json:"qa,omitzero"`
+
+	// noClean says the text was cleaned already (by a pipeline's clean step);
+	// splitting then only trims it.
+	noClean bool
+}
+
+// clean prepares one page's text for cutting.
+func (c ChunkSettings) clean(s string) string {
+	if c.noClean {
+		return strings.TrimSpace(s)
+	}
+	return Clean(s, c.RemoveLinks)
 }
 
 // ParentSettings describe the parents of parent_child mode.
@@ -120,17 +132,43 @@ var (
 // Clean normalizes extracted text: line endings, control characters,
 // repeated spaces and blank lines, words hyphenated across lines.
 func Clean(s string, removeLinks bool) string {
+	return cleanText(s, cleanOpts{urls: removeLinks, emails: removeLinks, whitespace: true})
+}
+
+// cleanOpts say what cleanText does besides the basics (line endings,
+// control characters, words hyphenated across lines), which always happen.
+type cleanOpts struct {
+	urls, emails bool
+	// whitespace collapses repeated spaces and blank lines.
+	whitespace bool
+	// rules run after links and emails are gone, before whitespace is collapsed.
+	rules []cleanRule
+}
+
+type cleanRule struct {
+	re      *regexp.Regexp
+	replace string
+}
+
+func cleanText(s string, o cleanOpts) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
 	s = reControls.ReplaceAllString(s, "")
 	s = reHyphen.ReplaceAllString(s, "$1$2")
-	if removeLinks {
+	if o.urls {
 		s = reLinks.ReplaceAllString(s, "")
+	}
+	if o.emails {
 		s = reEmails.ReplaceAllString(s, "")
 	}
-	s = reSpaces.ReplaceAllString(s, " ")
-	s = reLineEnd.ReplaceAllString(s, "\n")
-	s = reBlank.ReplaceAllString(s, "\n\n")
+	for _, r := range o.rules {
+		s = r.re.ReplaceAllString(s, r.replace)
+	}
+	if o.whitespace {
+		s = reSpaces.ReplaceAllString(s, " ")
+		s = reLineEnd.ReplaceAllString(s, "\n")
+		s = reBlank.ReplaceAllString(s, "\n\n")
+	}
 	return strings.TrimSpace(s)
 }
 
@@ -140,7 +178,7 @@ func Split(doc *extract.Doc, set ChunkSettings) []Chunk {
 	set = set.normalized()
 	var pieces []piece
 	for _, p := range doc.Pages {
-		text := Clean(p.Text, set.RemoveLinks)
+		text := set.clean(p.Text)
 		if text == "" {
 			continue
 		}

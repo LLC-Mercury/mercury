@@ -249,7 +249,13 @@ export type Library = {
   pending: number;
   created_at: string;
   updated_at: string;
+  /** Missing means internal: documents Mercury indexes itself. */
+  kind?: LibraryKind;
+  /** The external knowledge API an external base is bound to. */
+  external?: ExternalBinding;
 };
+export type LibraryKind = "internal" | "external";
+export type ExternalBinding = { api_id: string; knowledge_id: string; top_k: number; score_threshold: number };
 export type LibraryInput = {
   name: string;
   description?: string;
@@ -260,6 +266,8 @@ export type LibraryInput = {
   ocr?: { credential_id: string; model: string };
   chunks?: ChunkSettings;
   search?: SearchSettings;
+  kind?: LibraryKind;
+  external?: ExternalBinding;
 };
 export type DocStatus = "queued" | "parsing" | "chunking" | "generating" | "recognizing" | "embedding" | "ready" | "paused" | "error";
 export type LibraryDocument = {
@@ -276,6 +284,8 @@ export type LibraryDocument = {
   passages: number;
   tokens: number;
   done: number;
+  /** The pipeline version the document was last processed with (0: the default pipeline). */
+  pipeline_version?: number;
   metadata?: Record<string, MetaValue>;
   created_at: string;
   updated_at: string;
@@ -310,8 +320,20 @@ export type SearchHit = {
   rerank?: number;
   first_score?: number;
   first_rank?: number;
+  /** What the pipeline (or an external API) attached to the passage. */
+  metadata?: Record<string, unknown>;
+  /** The hit came from an external knowledge API. */
+  external?: boolean;
 };
-export type SearchResult = { hits: SearchHit[]; took_ms: number; tokens: number; partial?: boolean; rerank_error?: string };
+export type SearchResult = {
+  hits: SearchHit[];
+  took_ms: number;
+  tokens: number;
+  partial?: boolean;
+  rerank_error?: string;
+  /** Bases that could not be searched; the hits are those of the others. */
+  errors?: { library_id: string; code: string; message: string }[];
+};
 export type SearchQuery = {
   query: string;
   mode?: SearchMode;

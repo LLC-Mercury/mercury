@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -110,7 +111,11 @@ type Hit struct {
 	Position     int    `json:"position"`
 	Content      string `json:"content"`
 	// Match is the child passage that matched when Content is its parent's text.
-	Match    string  `json:"match,omitempty"`
+	Match string `json:"match,omitempty"`
+	// Metadata is what the pipeline (or the external API) attached to the passage.
+	Metadata map[string]any `json:"metadata,omitempty"`
+	// External marks a hit that an external knowledge API returned.
+	External bool    `json:"external,omitempty"`
 	ParentID int64   `json:"parent_id,omitempty"`
 	Score    float64 `json:"score"`
 	Meaning  float64 `json:"meaning"`
@@ -143,6 +148,9 @@ type SearchResult struct {
 	TookMs  int64 `json:"took_ms"`
 	Tokens  int   `json:"tokens"`
 	Partial bool  `json:"partial,omitempty"`
+	// Errors lists libraries that could not be searched (external ones that
+	// timed out or refused); the hits are those of the others.
+	Errors []LibraryError `json:"errors,omitempty"`
 	// RerankError is why reranking was skipped (a stable code); the hits
 	// are then in first-pass order.
 	RerankError string `json:"rerank_error,omitempty"`
@@ -165,7 +173,16 @@ func (s *Service) Search(ctx context.Context, orbitID, actor string, libraryIDs 
 			return nil, err
 		}
 	}
-	return s.Retrieve(ctx, orbitID, libraryIDs, q)
+	res, err := s.Retrieve(ctx, orbitID, libraryIDs, q)
+	if err != nil {
+		return nil, err
+	}
+	// The sandbox asked for these libraries by name: when none of them could
+	// answer, say why instead of showing an empty list.
+	if len(res.Errors) > 0 && len(res.Errors) == len(dedupe(libraryIDs)) {
+		return nil, &ExternalError{Code: res.Errors[0].Code, Message: res.Errors[0].Message}
+	}
+	return res, nil
 }
 
 // candidatesPer is how many passages per library the fast pass keeps for rescoring.
@@ -198,6 +215,49 @@ func (s *Service) Retrieve(ctx context.Context, orbitID string, libraryIDs []str
 	if len(libs) == 0 {
 		return &SearchResult{Hits: []Hit{}}, nil
 	}
+	var internal, external []*Library
+	for _, l := range libs {
+		if l.IsExternal() {
+			external = append(external, l)
+		} else {
+			internal = append(internal, l)
+		}
+	}
+	var res *SearchResult
+	if len(internal) > 0 {
+		var err error
+		if res, err = s.retrieveInternal(ctx, internal, q, start); err != nil {
+			return nil, err
+		}
+	} else {
+		res = &SearchResult{Hits: []Hit{}}
+	}
+	if len(external) > 0 {
+		hits, errs := s.retrieveExternal(ctx, external, q)
+		topK := q.TopK
+		if topK <= 0 {
+			topK = DefaultSearch.TopK
+			if len(internal) > 0 {
+				topK = internal[0].Search.normalized().TopK
+			} else {
+				for _, l := range external {
+					topK = max(topK, l.External.TopK)
+				}
+			}
+		}
+		res.Hits = append(res.Hits, hits...)
+		sort.SliceStable(res.Hits, func(i, j int) bool { return res.Hits[i].Score > res.Hits[j].Score })
+		if len(res.Hits) > topK {
+			res.Hits = res.Hits[:topK]
+		}
+		markPartial(res, errs)
+		res.TookMs = time.Since(start).Milliseconds()
+	}
+	return res, nil
+}
+
+// retrieveInternal searches libraries Mercury indexed itself.
+func (s *Service) retrieveInternal(ctx context.Context, libs []*Library, q Query, start time.Time) (*SearchResult, error) {
 	// One library's settings apply unless the query sets its own.
 	set := libs[0].Search
 	if q.Mode != "" {
@@ -296,6 +356,7 @@ func (s *Service) Retrieve(ctx context.Context, orbitID string, libraryIDs []str
 	})
 	s.rerank(ctx, libs[0], set, q, res) // cuts to set.TopK, widened for parents
 	res.Hits = s.withParents(ctx, res.Hits, topK)
+	s.attachPassageMeta(ctx, res.Hits)
 	s.countHits(res.Hits)
 	res.TookMs = time.Since(start).Milliseconds()
 	return res, nil
@@ -599,4 +660,39 @@ func anySlice(ss []string) []any {
 		out[i] = s
 	}
 	return out
+}
+
+// attachPassageMeta fills in the metadata the pipeline gave the matched passages.
+func (s *Service) attachPassageMeta(ctx context.Context, hits []Hit) {
+	if len(hits) == 0 {
+		return
+	}
+	ids := make([]any, 0, len(hits))
+	for _, h := range hits {
+		ids = append(ids, h.PassageID)
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, metadata_json FROM passages WHERE metadata_json <> '' AND id IN (`+
+		strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, ids...)
+	if err != nil {
+		s.opt.Log.Warn("passage metadata", "err", err)
+		return
+	}
+	defer rows.Close()
+	found := map[int64]map[string]any{}
+	for rows.Next() {
+		var id int64
+		var raw string
+		if rows.Scan(&id, &raw) != nil {
+			return
+		}
+		var m map[string]any
+		if json.Unmarshal([]byte(raw), &m) == nil && len(m) > 0 {
+			found[id] = m
+		}
+	}
+	for i := range hits {
+		if m, ok := found[hits[i].PassageID]; ok {
+			hits[i].Metadata = m
+		}
+	}
 }
