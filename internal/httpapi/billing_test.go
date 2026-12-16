@@ -342,11 +342,26 @@ func TestPlanSpendCapAndRunsBeforeModelCalls(t *testing.T) {
 	asst := orbit + "/assistants/" + body["id"].(string)
 	e.do(t, "PUT", asst, owner, map[string]any{"name": "A", "config": map[string]any{"prompt": "hi", "credential_id": cred, "model": "tiny"}})
 
+	// An answer streams; read it to its end. Closing the stream early is a
+	// client disconnect: the server then finishes (and records the answer) in the
+	// background, racing the next request's check.
 	chat := func() (int, map[string]any) {
-		resp, body := e.do(t, "POST", asst+"/chat", owner, map[string]string{"query": "hi"})
+		req, _ := http.NewRequest("POST", e.srv.URL+asst+"/chat", strings.NewReader(`{"query":"hi"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+owner)
+		resp, err := e.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if resp.StatusCode == 200 {
+			if ev := readSSE(t, resp); len(ev) == 0 || ev[len(ev)-1][0] != "message_end" {
+				t.Fatalf("answer did not finish: %v", ev)
+			}
 			return 200, nil
 		}
+		defer resp.Body.Close()
+		var body map[string]any
+		json.NewDecoder(resp.Body).Decode(&body)
 		return resp.StatusCode, errBody(body)
 	}
 	cap := e.makePlan(t, ops, map[string]any{"name": "Capped", "max_spend": 0.05})
