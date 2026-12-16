@@ -882,3 +882,32 @@ func TestSaveNullGraph(t *testing.T) {
 		t.Fatalf("draft changed: %s", ab)
 	}
 }
+
+func TestRefsFiltersAndIndexes(t *testing.T) {
+	start := node("start", "start", startNode{Inputs: []InputField{{Name: "t", Type: "text"}, {Name: "l", Type: "text"}}})
+	mk := func(tpl string) Graph {
+		return Graph{Nodes: []Node{start, node("a", "template", templateNode{Template: tpl})},
+			Edges: []Edge{edge("start", "", "a")}}
+	}
+	warns := func(tpl string) int {
+		g := mk(tpl)
+		n := 0
+		for _, i := range Check(&g, "flow") {
+			if i.Code == "unknown_ref" {
+				n++
+			}
+		}
+		return n
+	}
+	for _, tpl := range []string{`{{ start.t|upper }}`, `{{ start.t | upper }}`, `{{ start.l[0] }}`, `{{ start.l["k"].x }}`, `{{start.t|join(", ")}}`} {
+		if n := warns(tpl); n != 0 {
+			t.Errorf("%s: %d false warnings", tpl, n)
+		}
+	}
+	if n := warns(`{{ start.nope|upper }}`); n != 1 {
+		t.Errorf("a real unknown output should still warn, got %d", n)
+	}
+	if r := Refs(`{{ start.l[0].name | upper }}`); len(r) != 1 || r[0].String() != "start.l.name" {
+		t.Errorf("refs %v", r)
+	}
+}
