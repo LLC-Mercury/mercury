@@ -1,0 +1,549 @@
+/* The console frame: a sidebar on the left, the page on the right. */
+
+.shell {
+  --side-w: 248px;
+  --shell-top: 0px; /* height of the slim top bar that editors must leave room for */
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-height: 100dvh;
+}
+
+.shell.is-rail {
+  --side-w: 64px;
+}
+
+/* ---------- Sidebar ---------- */
+
+.shell-side {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  width: var(--side-w);
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  transition: width 0.2s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 14px 12px 8px 20px;
+  min-height: 62px;
+}
+
+.shell.is-rail .side-head {
+  flex-direction: column;
+  padding: 14px 0 6px;
+}
+
+.side-brand {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: var(--ink);
+  text-decoration: none;
+  border-radius: 8px;
+}
+
+.side-brand-name {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  letter-spacing: -0.01em;
+}
+
+.side-ico {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
+.shell.is-rail .side-brand {
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+}
+
+.side-icon-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.side-icon-btn:hover {
+  color: var(--ink);
+  background: color-mix(in oklab, var(--ink) 6%, transparent);
+}
+
+.side-close {
+  display: none;
+}
+
+/* ---------- Orbit switcher ---------- */
+
+.side-switch {
+  position: relative;
+  padding: 4px 12px 10px;
+}
+
+.switch-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.switch-btn:hover,
+.switch-btn[aria-expanded="true"] {
+  border-color: var(--qs-2);
+}
+
+.shell.is-rail .switch-btn {
+  justify-content: center;
+  padding: 7px 0;
+}
+
+.switch-blank {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  color: var(--muted);
+}
+
+.switch-text {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+
+.switch-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.switch-role {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+.switch-caret {
+  display: grid;
+  flex: none;
+  color: var(--muted);
+}
+
+.switch-pop {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% - 4px);
+  left: 12px;
+  right: 12px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px var(--qs-shadow);
+}
+
+/* In the rail the list opens beside it, over the page. */
+.shell.is-rail .switch-pop {
+  top: 4px;
+  left: calc(100% + 6px);
+  right: auto;
+  width: 280px;
+}
+
+.switch-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: min(50dvh, 360px);
+  overflow-y: auto;
+}
+
+.switch-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.switch-row:hover {
+  background: color-mix(in oklab, var(--ink) 5%, transparent);
+}
+
+.switch-row[aria-current="true"] {
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+}
+
+.switch-new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 40px;
+  margin-top: 4px;
+  padding: 0 8px;
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 8px 8px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.switch-new:hover {
+  color: var(--ink);
+}
+
+.switch-pop .create-orbit {
+  padding: 10px 6px 6px;
+}
+
+/* ---------- Section links ---------- */
+
+.side-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 12px 12px;
+  scrollbar-width: thin;
+}
+
+.side-group + .side-group {
+  margin-top: 14px;
+}
+
+.shell.is-rail .side-group + .side-group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.side-group-title {
+  margin: 0;
+  padding: 6px 12px 4px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.side-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.side-link,
+.side-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 40px;
+  padding: 0 12px;
+  background: none;
+  border: 0;
+  border-radius: 10px;
+  color: var(--muted);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.side-link:hover,
+.side-btn:hover {
+  color: var(--ink);
+  background: color-mix(in oklab, var(--ink) 5%, transparent);
+}
+
+.side-link[aria-current="page"] {
+  color: var(--ink);
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+}
+
+.side-rule {
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.side-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-count {
+  margin-left: auto;
+  min-width: 20px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  text-align: right;
+}
+
+.side-pip {
+  position: absolute;
+  top: -7px;
+  right: -9px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 0.625rem;
+  line-height: 16px;
+  text-align: center;
+}
+
+.shell.is-rail .side-link,
+.shell.is-rail .side-btn {
+  justify-content: center;
+  padding: 0;
+}
+
+/* ---------- Bottom: the person, theme, language, sign out ---------- */
+
+.side-foot {
+  flex: none;
+  display: grid;
+  gap: 2px;
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.side-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+.side-tools .side-btn {
+  height: 36px;
+  padding: 0 8px;
+  gap: 8px;
+}
+
+.shell.is-rail .side-tools {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.shell.is-rail .side-tools .side-btn {
+  height: 40px;
+}
+
+/* ---------- Content column ---------- */
+
+.shell-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.shell-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 0 clamp(16px, 3vw, 48px);
+}
+
+.shell-title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 1.25rem;
+  letter-spacing: -0.01em;
+}
+
+.shell-crumb {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.shell-top .live {
+  margin-left: auto;
+  flex: none;
+}
+
+.shell-menu {
+  display: none;
+}
+
+.shell-page {
+  width: 100%;
+  max-width: 840px;
+  padding: 12px clamp(16px, 3vw, 48px) 72px;
+}
+
+.shell-page h3 {
+  font-size: 1rem;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.shell-page > h1 {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 1.75rem;
+  letter-spacing: -0.02em;
+  margin-bottom: 12px;
+}
+
+.shell-page .create-orbit {
+  max-width: 360px;
+  margin-top: 12px;
+}
+
+/* Pages written for a fixed top bar: the sidebar replaces it, so their offset goes. */
+.shell-main .splash {
+  min-height: calc(100dvh - var(--shell-top));
+}
+
+.shell-main .studio {
+  height: calc(100dvh - var(--shell-top));
+  padding-top: 0;
+}
+
+.shell-main .library-page {
+  padding-top: 28px;
+}
+
+.shell-main .account,
+.shell-main .operator {
+  min-height: auto;
+  padding-top: 32px;
+}
+
+/* Editors take the full column; the person's section name is in the sidebar. */
+@media (min-width: 900px) {
+  .shell.is-item .shell-top {
+    display: none;
+  }
+}
+
+/* ---------- Narrow screens: the sidebar is a drawer ---------- */
+
+@media (max-width: 899px) {
+  .shell {
+    --shell-top: 52px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .shell-side {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(300px, 86vw);
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition:
+      transform 0.22s cubic-bezier(0.2, 0.7, 0.2, 1),
+      visibility 0s 0.22s;
+  }
+
+  .shell-side.is-open {
+    transform: none;
+    visibility: visible;
+    box-shadow: 0 0 40px var(--qs-shadow);
+    transition:
+      transform 0.22s cubic-bezier(0.2, 0.7, 0.2, 1),
+      visibility 0s;
+  }
+
+  .shell-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 15;
+    background: color-mix(in oklab, var(--bg) 60%, transparent);
+  }
+
+  .shell-top {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    min-height: var(--shell-top);
+    padding: 0 12px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .shell-menu,
+  .side-close {
+    display: grid;
+  }
+
+  .side-collapse {
+    display: none;
+  }
+
+  .shell-crumb {
+    display: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .shell-title {
+    font-size: 1.05rem;
+  }
+}
+
+.shell-main .oauth-notice {
+  margin: 8px clamp(16px, 3vw, 48px) 0;
+  max-width: 840px;
+}
+
+/* Pages that centre themselves with auto margins would shrink inside a flex column. */
+.shell-main > .library-page,
+.shell-main > .account,
+.shell-main > .operator {
+  width: 100%;
+}
