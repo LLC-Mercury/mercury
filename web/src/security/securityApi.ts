@@ -3,11 +3,11 @@ import { request } from "../api";
 // API calls of the two security features: IP policies and the file scan.
 // They live here, not in api.ts, so the pages are self-contained.
 
-export type AccessPoint = "web" | "api" | "mcp" | "webhook";
+export type AccessPoint = "web" | "api" | "mcp" | "webhook" | "knowledge";
 export const ACCESS_POINTS: AccessPoint[] = ["web", "api", "mcp", "webhook"];
 
 export type IpEntry = { cidr: string; note?: string };
-export type IpUse = { app_id: string; app_name: string; app_kind: "assistant" | "flow"; access_point: AccessPoint };
+export type IpUse = { app_id: string; app_name: string; app_kind: "assistant" | "flow" | "knowledge_key"; access_point: AccessPoint };
 export type IpPolicy = {
   id: string;
   name: string;
@@ -20,7 +20,7 @@ export type IpPolicy = {
 export type IpPolicyInput = { name: string; note: string; entries: IpEntry[] };
 export type IpPolicyList = { data: IpPolicy[]; my_ip: string; limits: { policies: number; entries: number; per_access_point: number } };
 export type AppIpState = {
-  kind: "assistant" | "flow";
+  kind: "assistant" | "flow" | "knowledge_key";
   /** Access points this app has (a webhook only on flows). */
   points: AccessPoint[];
   /** Policy IDs on each access point; an empty list means open to everyone. */

@@ -1,6 +1,8 @@
 import { AnimatePresence, m } from "motion/react";
 import { useShellText } from "../shell/shellStrings";
 import { CreateExternalLibrary, ExternalKnowledgeApis } from "./ExternalKnowledge";
+import { KnowledgeApi } from "./KnowledgeApi";
+import { setQuery, useSearch } from "../router";
 import { useEffect, useState, type FormEvent } from "react";
 import {
   api,
@@ -29,8 +31,27 @@ export function Libraries(props: {
   const st = useShellText();
   const canManage = orbit.role === "owner" || orbit.role === "admin";
 
+  const search = useSearch();
+  const view = search.get("view") === "external" || search.get("view") === "api" ? search.get("view")! : "bases";
+  const views = [
+    ["bases", st.libTabBases],
+    ["external", st.libExternalApis],
+    ["api", st.libTabApi],
+  ] as const;
+
   return (
     <>
+      <div className="segmented knowledge-tabs" role="tablist">
+        {views.map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={view === id} onClick={() => setQuery({ view: id === "bases" ? null : id })}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {view === "external" && <ExternalKnowledgeApis orbit={orbit} />}
+      {view === "api" && <KnowledgeApi orbit={orbit} />}
+      {view === "bases" && (
+      <>
       <p className="lead section-lead">{t.lib.lead}</p>
       {libraries.length === 0 ? (
         <p className="muted empty-line">{t.lib.none}</p>
@@ -99,9 +120,8 @@ export function Libraries(props: {
             </button>
           </div>
         ))}
-      <section className="lib-external-apis" aria-label={st.libExternalApis}>
-        {canManage || canEdit ? <ExternalKnowledgeApis orbit={orbit} /> : null}
-      </section>
+      </>
+      )}
     </>
   );
 }

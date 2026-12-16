@@ -232,6 +232,7 @@ func build(d Deps) (*Server, http.Handler) {
 	s.registerLibrary(api)
 	s.registerLibrarySources(api)
 	s.registerLibraryKnowledge(api)
+	s.registerKnowledgeAPI(api)
 	s.registerConnectors(api)
 	s.registerMarketplace(api)
 	s.registerLaunch(api)
@@ -342,7 +343,7 @@ func (s *Server) apiGuard(next http.Handler) http.Handler {
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			ct := r.Header.Get("Content-Type")
-			upload := (isUpload(r) || isPluginUpload(r) || isAgentUpload(r) || isBrandingUpload(r)) && strings.HasPrefix(ct, "multipart/form-data")
+			upload := (isUpload(r) || isPluginUpload(r) || isAgentUpload(r) || isBrandingUpload(r) || isKnowledgeUpload(r)) && strings.HasPrefix(ct, "multipart/form-data")
 			recording := isRecording(r) && strings.HasPrefix(ct, "audio/")
 			if r.ContentLength != 0 && !upload && !recording && !strings.HasPrefix(ct, "application/json") {
 				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "use application/json")

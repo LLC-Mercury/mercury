@@ -140,6 +140,9 @@ func New(db *store.DB, roles Roles, models Models, queue *jobs.Queue, opt Option
 }
 
 func (s *Service) require(ctx context.Context, orbitID, actor, min string) error {
+	if isKeyActor(actor) && rank[min] <= rank[identity.RoleEditor] {
+		return nil // a knowledge API key: the HTTP layer checked its scope and access
+	}
 	role, err := s.roles.Role(ctx, orbitID, actor)
 	if err != nil {
 		return err
@@ -783,27 +786,37 @@ func (s *Service) ListDocuments(ctx context.Context, orbitID, libraryID, actor s
 	return out, s.attachSources(ctx, libraryID, out)
 }
 
+// uploadTarget cleans an uploaded file's name and checks that the library
+// takes files of that type.
+func (s *Service) uploadTarget(ctx context.Context, orbitID, libraryID, name string) (string, error) {
+	name = strings.TrimSpace(filepath.Base(strings.ReplaceAll(name, `\`, "/")))
+	switch {
+	case name == "" || name == "." || name == "/":
+		return "", validation("file", "required", "file name is required")
+	case utf8.RuneCountInString(name) > 200:
+		return "", validation("file", "too_long", "file name is longer than 200 characters")
+	}
+	if lib, err := s.library(ctx, orbitID, libraryID); err != nil {
+		return "", err
+	} else if err := requireInternal(lib); err != nil {
+		return "", err
+	} else if !extract.SupportedWith(name, lib.OCR != nil) {
+		if extract.IsImage(name) {
+			return "", validation("file", "unsupported", "pictures can be uploaded when scan recognition is on in the library settings")
+		}
+		return "", validation("file", "unsupported", "this file type is not supported")
+	}
+	return name, nil
+}
+
 // Upload stores a file and queues it for indexing.
 func (s *Service) Upload(ctx context.Context, orbitID, libraryID, actor, name string, r io.Reader) (*Document, error) {
 	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return nil, err
 	}
-	name = strings.TrimSpace(filepath.Base(strings.ReplaceAll(name, `\`, "/")))
-	switch {
-	case name == "" || name == "." || name == "/":
-		return nil, validation("file", "required", "file name is required")
-	case utf8.RuneCountInString(name) > 200:
-		return nil, validation("file", "too_long", "file name is longer than 200 characters")
-	}
-	if lib, err := s.library(ctx, orbitID, libraryID); err != nil {
+	name, err := s.uploadTarget(ctx, orbitID, libraryID, name)
+	if err != nil {
 		return nil, err
-	} else if err := requireInternal(lib); err != nil {
-		return nil, err
-	} else if !extract.SupportedWith(name, lib.OCR != nil) {
-		if extract.IsImage(name) {
-			return nil, validation("file", "unsupported", "pictures can be uploaded when scan recognition is on in the library settings")
-		}
-		return nil, validation("file", "unsupported", "this file type is not supported")
 	}
 	if err := s.checkGate(ctx, orbitID, billing.LimitDocuments, 1); err != nil {
 		return nil, err
@@ -819,6 +832,49 @@ func (s *Service) Upload(ctx context.Context, orbitID, libraryID, actor, name st
 	release()
 	if err != nil {
 		return nil, err
+	}
+	s.enqueue(ctx, []string{id})
+	d, err := s.document(ctx, s.db.R, orbitID, libraryID, id)
+	if err == nil {
+		s.opt.Notify(orbitID, "document.updated", d)
+	}
+	return d, err
+}
+
+// ReplaceDocument swaps a document's file (and name) for a new one and
+// indexes it again with the library's pipeline. The document keeps its ID and
+// metadata; its old passages stay searchable until the new ones are in.
+func (s *Service) ReplaceDocument(ctx context.Context, orbitID, libraryID, id, actor, name string, r io.Reader) (*Document, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return nil, err
+	}
+	old, err := s.document(ctx, s.db.R, orbitID, libraryID, id)
+	if err != nil {
+		return nil, err
+	}
+	name, err = s.uploadTarget(ctx, orbitID, libraryID, name)
+	if err != nil {
+		return nil, err
+	}
+	sha, size, release, err := s.storeFile(ctx, r, &FileInfo{OrbitID: orbitID, Actor: actor, Name: name, Source: "library"}, func(n int64) error {
+		return s.checkGate(ctx, orbitID, billing.LimitStorage, n)
+	})
+	if err != nil {
+		return nil, err
+	}
+	now := s.opt.Now().UnixMilli()
+	res, err := s.db.W.ExecContext(ctx, `UPDATE documents SET name = ?, size = ?, sha256 = ?, status = 'queued', phase = '', error = '', done = 0,
+		generation = generation + 1, updated_at = ? WHERE id = ? AND library_id = ? AND orbit_id = ?`, name, size, sha, now, id, libraryID, orbitID)
+	release()
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		s.removeFileIfUnused(ctx, sha)
+		return nil, identity.ErrNotFound
+	}
+	if old.sha != sha {
+		s.removeFileIfUnused(ctx, old.sha)
 	}
 	s.enqueue(ctx, []string{id})
 	d, err := s.document(ctx, s.db.R, orbitID, libraryID, id)

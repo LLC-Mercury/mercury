@@ -33,6 +33,11 @@ const (
 // which lists the points of assistants and flows.
 const PointEndpoint = "endpoint"
 
+// PointKnowledge guards the knowledge API (/api/v1/service/knowledge/...). Its
+// "app" is the knowledge API key (the ID of a knowledge_keys row): each key can
+// have its own allowlist, so a system gets only the addresses it calls from.
+const PointKnowledge = "knowledge"
+
 // Points lists every access point of an assistant or a flow.
 var Points = []string{PointWeb, PointAPI, PointMCP, PointWebhook}
 
@@ -61,7 +66,7 @@ type Entry struct {
 type Use struct {
 	AppID       string `json:"app_id"`
 	AppName     string `json:"app_name"`
-	AppKind     string `json:"app_kind"` // assistant | flow | endpoint (a plugin endpoint; AppID is the endpoint's ID)
+	AppKind     string `json:"app_kind"` // assistant | flow | endpoint (a plugin endpoint) | knowledge_key; AppID is the endpoint's or key's ID
 	AccessPoint string `json:"access_point"`
 }
 
@@ -223,14 +228,15 @@ func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Policy, er
 		return nil, err
 	}
 	use, err := s.db.R.QueryContext(ctx, `SELECT pa.policy_id, pa.app_id, pa.access_point,
-			COALESCE(a.name, f.name, pc.name || ' / ' || pe.name, ''),
-			CASE WHEN a.id IS NOT NULL THEN 'assistant' WHEN f.id IS NOT NULL THEN 'flow' ELSE 'endpoint' END
+			COALESCE(a.name, f.name, pc.name || ' / ' || pe.name, kk.name, ''),
+			CASE WHEN a.id IS NOT NULL THEN 'assistant' WHEN f.id IS NOT NULL THEN 'flow' WHEN kk.id IS NOT NULL THEN 'knowledge_key' ELSE 'endpoint' END
 		FROM ip_policy_apps pa
 		LEFT JOIN assistants a ON a.id = pa.app_id
 		LEFT JOIN flows f ON f.id = pa.app_id
 		LEFT JOIN plugin_endpoints pe ON pe.id = pa.app_id
 		LEFT JOIN connectors pc ON pc.id = pe.connector_id
-		WHERE pa.orbit_id = ? AND (a.id IS NOT NULL OR f.id IS NOT NULL OR pe.id IS NOT NULL)
+		LEFT JOIN knowledge_keys kk ON kk.id = pa.app_id
+		WHERE pa.orbit_id = ? AND (a.id IS NOT NULL OR f.id IS NOT NULL OR pe.id IS NOT NULL OR kk.id IS NOT NULL)
 		ORDER BY 3, 2`, orbitID)
 	if err != nil {
 		return nil, err
@@ -393,6 +399,12 @@ func (s *Service) appKind(ctx context.Context, orbitID, appID string) (string, e
 	if n > 0 {
 		return "endpoint", nil
 	}
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM knowledge_keys WHERE id = ? AND orbit_id = ?`, appID, orbitID).Scan(&n); err != nil {
+		return "", err
+	}
+	if n > 0 {
+		return "knowledge_key", nil
+	}
 	return "", identity.ErrNotFound
 }
 
@@ -403,6 +415,9 @@ func PointsFor(kind string) []string {
 	}
 	if kind == "endpoint" {
 		return []string{PointEndpoint}
+	}
+	if kind == "knowledge_key" {
+		return []string{PointKnowledge}
 	}
 	return []string{PointWeb, PointAPI, PointMCP}
 }
@@ -535,7 +550,7 @@ func (s *Service) WouldAllow(ctx context.Context, orbitID, actor string, policyI
 // How a request names its app.
 const (
 	ByCode     = "code"     // the public link's code
-	ByKey      = "key"      // a Service API key (mk-... or mf-...)
+	ByKey      = "key"      // a Service API key (mk-..., mf-... or mkb-...)
 	ByHook     = "hook"     // a webhook token
 	ByEndpoint = "endpoint" // a plugin endpoint token
 )
@@ -595,6 +610,8 @@ func (s *Service) appFor(ctx context.Context, t Target) (string, error) {
 			q = `SELECT assistant_id FROM api_keys WHERE key_hash = ?`
 		case strings.HasPrefix(t.Ref, "mf-"):
 			q = `SELECT flow_id FROM flow_api_keys WHERE key_hash = ?`
+		case strings.HasPrefix(t.Ref, "mkb-"):
+			q = `SELECT id FROM knowledge_keys WHERE key_hash = ?`
 		default:
 			return "", nil
 		}

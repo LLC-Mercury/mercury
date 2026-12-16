@@ -32,6 +32,7 @@ const groups = [
   "connector.*",
   "channels.*",
   "ip_policy.*",
+  "knowledge_key.*",
   "file_scan.*",
 ];
 
