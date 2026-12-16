@@ -13,20 +13,34 @@ import (
 	"strings"
 )
 
-// maxPart bounds one XML part inside an Office file (zip bombs).
-const maxPart = 256 << 20
+// maxUnpacked bounds everything read out of one Office file, summed over all
+// parts (zip bombs). Sheets and slides are capped too, and so is one cell.
+const (
+	maxUnpacked = 64 << 20
+	maxSheets   = 256
+	maxSlides   = 2000
+	maxCell     = 64 << 10
+	maxShared   = 2 << 20
+	maxColumn   = 16384
+)
 
 var errNotOffice = errors.New("file is damaged or not an Office document")
 
-func openZip(data []byte) (*zip.Reader, error) {
+// zipBox is an opened archive with a budget of bytes left to unpack.
+type zipBox struct {
+	*zip.Reader
+	left int64
+}
+
+func openZip(data []byte) (*zipBox, error) {
 	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, errNotOffice
 	}
-	return z, nil
+	return &zipBox{z, maxUnpacked}, nil
 }
 
-func zipFile(z *zip.Reader, name string) ([]byte, error) {
+func zipFile(z *zipBox, name string) ([]byte, error) {
 	for _, f := range z.File {
 		if f.Name == name {
 			rc, err := f.Open()
@@ -34,7 +48,16 @@ func zipFile(z *zip.Reader, name string) ([]byte, error) {
 				return nil, err
 			}
 			defer rc.Close()
-			return readAllLimited(rc, maxPart)
+			buf := bytes.NewBuffer(make([]byte, 0, min(int64(f.UncompressedSize64)+bytes.MinRead, z.left+1)))
+			if _, err := buf.ReadFrom(io.LimitReader(rc, z.left+1)); err != nil {
+				return nil, err
+			}
+			b := buf.Bytes()
+			if int64(len(b)) > z.left {
+				return nil, fmt.Errorf("file is larger than %d MB when unpacked", maxUnpacked>>20)
+			}
+			z.left -= int64(len(b))
+			return b, nil
 		}
 	}
 	return nil, nil
@@ -184,8 +207,15 @@ func pptxText(data []byte) (*Doc, error) {
 		return nil, errNotOffice
 	}
 	sort.Slice(slides, func(i, j int) bool { return slides[i].n < slides[j].n })
+	if len(slides) > maxSlides {
+		slides = slides[:maxSlides]
+	}
 	d := &Doc{}
+	total := 0
 	for i, s := range slides {
+		if total > MaxChars {
+			break // the caller cuts the text at MaxChars anyway
+		}
 		b, err := zipFile(z, s.name)
 		if err != nil {
 			return nil, err
@@ -194,6 +224,7 @@ func pptxText(data []byte) (*Doc, error) {
 		if strings.TrimSpace(text) == "" {
 			d.Empty++
 		}
+		total += len(text)
 		d.Pages = append(d.Pages, Page{Number: i + 1, Text: text})
 	}
 	return d, nil
@@ -252,8 +283,15 @@ func xlsxText(data []byte) (*Doc, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(sheets) > maxSheets {
+		sheets = sheets[:maxSheets]
+	}
 	d := &Doc{}
+	total := 0
 	for i, sh := range sheets {
+		if total > MaxChars {
+			break // the caller cuts the text at MaxChars anyway
+		}
 		b, err := zipFile(z, sh.path)
 		if err != nil {
 			return nil, err
@@ -261,11 +299,11 @@ func xlsxText(data []byte) (*Doc, error) {
 		if b == nil {
 			continue
 		}
-		rows := sheetRows(b, shared)
-		text := rowsText(sh.name, rows)
+		text := sheetText(sh.name, b, shared, MaxChars+1-total)
 		if text == "" {
 			d.Empty++
 		}
+		total += len(text)
 		d.Pages = append(d.Pages, Page{Number: i + 1, Text: text})
 	}
 	if len(d.Pages) == 0 {
@@ -274,7 +312,7 @@ func xlsxText(data []byte) (*Doc, error) {
 	return d, nil
 }
 
-func sharedStrings(z *zip.Reader) ([]string, error) {
+func sharedStrings(z *zipBox) ([]string, error) {
 	b, err := zipFile(z, "xl/sharedStrings.xml")
 	if err != nil || b == nil {
 		return nil, err
@@ -306,9 +344,12 @@ func sharedStrings(z *zip.Reader) ([]string, error) {
 			case "si":
 				out = append(out, cur.String())
 				inSI = false
+				if len(out) >= maxShared {
+					return out, nil
+				}
 			}
 		case xml.CharData:
-			if inT {
+			if inT && cur.Len() < maxCell {
 				cur.Write(t)
 			}
 		}
@@ -318,7 +359,7 @@ func sharedStrings(z *zip.Reader) ([]string, error) {
 
 type sheetRef struct{ name, path string }
 
-func workbookSheets(z *zip.Reader) ([]sheetRef, error) {
+func workbookSheets(z *zipBox) ([]sheetRef, error) {
 	wb, err := zipFile(z, "xl/workbook.xml")
 	if err != nil {
 		return nil, err
@@ -362,14 +403,62 @@ func workbookSheets(z *zip.Reader) ([]sheetRef, error) {
 	return out, nil
 }
 
-func sheetRows(b []byte, shared []string) [][]string {
+type xcell struct {
+	col int
+	v   string
+}
+
+// sheetText writes a table as "Header: value; Header: value" lines, which
+// keeps every value next to its column name for search. Rows are sparse (no
+// padding to the widest column) and the output stops at about limit bytes.
+func sheetText(title string, b []byte, shared []string, limit int) string {
 	dec := xml.NewDecoder(bytes.NewReader(b))
-	var rows [][]string
-	var row []string
-	var cellType, ref string
-	var val strings.Builder
-	inV := false
-	for {
+	var out strings.Builder
+	if title != "" {
+		out.WriteString("## " + title + "\n\n")
+	}
+	head := out.Len()
+	var (
+		header   map[int]string
+		headCols []xcell
+		row      []xcell
+		nextCol  int
+		cellType string
+		ref      string
+		val      strings.Builder
+		inV      bool
+	)
+	endRow := func() {
+		if len(row) == 0 {
+			return
+		}
+		sort.SliceStable(row, func(i, j int) bool { return row[i].col < row[j].col })
+		if header == nil {
+			header = make(map[int]string, len(row))
+			for _, c := range row {
+				header[c.col] = c.v
+			}
+			headCols = row
+			row = nil
+			return
+		}
+		for n, c := range row {
+			if n > 0 {
+				out.WriteString("; ")
+			}
+			if h := header[c.col]; h != "" {
+				out.WriteString(h)
+				out.WriteString(": ")
+			}
+			out.WriteString(c.v)
+			if out.Len() > limit {
+				return
+			}
+		}
+		out.WriteByte('\n')
+		row = row[:0]
+	}
+	for out.Len() <= limit {
 		tok, err := dec.Token()
 		if err != nil {
 			break
@@ -378,7 +467,8 @@ func sheetRows(b []byte, shared []string) [][]string {
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "row":
-				row = nil
+				row = row[:0]
+				nextCol = 0
 			case "c":
 				cellType, ref = attr(t, "t"), attr(t, "r")
 				val.Reset()
@@ -392,31 +482,42 @@ func sheetRows(b []byte, shared []string) [][]string {
 			case "c":
 				v := val.String()
 				if cellType == "s" {
-					if i, err := strconv.Atoi(v); err == nil && i >= 0 && i < len(shared) {
+					if i, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && i >= 0 && i < len(shared) {
 						v = shared[i]
 					}
 				}
 				col := colIndex(ref)
 				if col < 0 {
-					col = len(row)
+					col = nextCol
 				}
-				if col > 16384 {
+				nextCol = col + 1
+				if col >= maxColumn {
 					continue
 				}
-				for len(row) <= col {
-					row = append(row, "")
+				if v = strings.TrimSpace(v); v != "" {
+					row = append(row, xcell{col, v})
 				}
-				row[col] = strings.TrimSpace(v)
 			case "row":
-				rows = append(rows, row)
+				endRow()
 			}
 		case xml.CharData:
-			if inV {
+			if inV && val.Len() < maxCell {
 				val.Write(t)
 			}
 		}
 	}
-	return rows
+	if header == nil {
+		return ""
+	}
+	if out.Len() == head {
+		// Only one non-empty row: it is data, not a header.
+		parts := make([]string, 0, len(headCols))
+		for _, c := range headCols {
+			parts = append(parts, c.v)
+		}
+		out.WriteString(strings.Join(parts, " | ") + "\n")
+	}
+	return out.String()
 }
 
 // colIndex turns "C7" into 2.
@@ -424,48 +525,12 @@ func colIndex(ref string) int {
 	n := 0
 	i := 0
 	for ; i < len(ref) && ref[i] >= 'A' && ref[i] <= 'Z'; i++ {
-		n = n*26 + int(ref[i]-'A'+1)
+		if n = n*26 + int(ref[i]-'A'+1); n > maxColumn*26 {
+			break
+		}
 	}
 	if i == 0 {
 		return -1
 	}
 	return n - 1
-}
-
-// rowsText writes a table as "Header: value; Header: value" lines, which
-// keeps every value next to its column name for search.
-func rowsText(title string, rows [][]string) string {
-	var nonEmpty [][]string
-	for _, r := range rows {
-		if strings.Join(r, "") != "" {
-			nonEmpty = append(nonEmpty, r)
-		}
-	}
-	if len(nonEmpty) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	if title != "" {
-		b.WriteString("## " + title + "\n\n")
-	}
-	header := nonEmpty[0]
-	if len(nonEmpty) == 1 {
-		b.WriteString(strings.Join(header, " | ") + "\n")
-		return b.String()
-	}
-	for _, r := range nonEmpty[1:] {
-		parts := make([]string, 0, len(r))
-		for i, v := range r {
-			if v == "" {
-				continue
-			}
-			if i < len(header) && header[i] != "" {
-				parts = append(parts, header[i]+": "+v)
-			} else {
-				parts = append(parts, v)
-			}
-		}
-		b.WriteString(strings.Join(parts, "; ") + "\n")
-	}
-	return b.String()
 }
