@@ -104,9 +104,9 @@ func recordUsage(ctx context.Context, tx *sql.Tx, orbitID, mon, assistantID, sou
 	_, err := tx.ExecContext(ctx, `INSERT INTO orbit_usage(orbit_id, month, assistant_id, source, messages, unpriced, tokens_in, tokens_out, cost_micros)
 		VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
 		ON CONFLICT (orbit_id, month, assistant_id, source) DO UPDATE SET
-			messages = messages + 1, unpriced = unpriced + excluded.unpriced,
-			tokens_in = tokens_in + excluded.tokens_in, tokens_out = tokens_out + excluded.tokens_out,
-			cost_micros = cost_micros + excluded.cost_micros`,
+			messages = orbit_usage.messages + 1, unpriced = orbit_usage.unpriced + excluded.unpriced,
+			tokens_in = orbit_usage.tokens_in + excluded.tokens_in, tokens_out = orbit_usage.tokens_out + excluded.tokens_out,
+			cost_micros = orbit_usage.cost_micros + excluded.cost_micros`,
 		orbitID, mon, assistantID, source, unpriced, u.InputTokens, u.OutputTokens, cost)
 	return err
 }

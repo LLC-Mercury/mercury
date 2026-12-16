@@ -126,7 +126,12 @@ func TestRetentionDeletesOldLogs(t *testing.T) {
 		`INSERT INTO messages(id, conversation_id, query, status, created_at) VALUES ('m-new', 'c-new', 'q', 'done', ?2)`,
 		`INSERT INTO feedback(target_id, app_id, orbit_id, rating, author, created_at) VALUES ('m-old', 'a1', 'o1', 1, 'v:x', ?1)`,
 	} {
-		if _, err := db.W.Exec(q, old, fresh); err != nil {
+		// PostgreSQL wants exactly the parameters a statement uses.
+		args := []any{old}
+		if strings.Contains(q, "?2") {
+			q, args = strings.ReplaceAll(q, "?2", "?1"), []any{fresh}
+		}
+		if _, err := db.W.Exec(q, args...); err != nil {
 			t.Fatal(err)
 		}
 	}

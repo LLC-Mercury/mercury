@@ -117,6 +117,15 @@ func rebind(q string) string {
 				k++
 			}
 			switch {
+			case lw == "when" && whenParam(q, k) > 0:
+				// CASE WHEN ? THEN: a Go bool arrives as 0/1, SQLite reads that as
+				// true and PostgreSQL needs a comparison.
+				j2 := whenParam(q, k)
+				b.WriteString(w + " ")
+				b.WriteString(paramText(q[k:j2], &n))
+				b.WriteString(" <> 0 ")
+				i = j2
+				continue
 			case lw == "like":
 				b.WriteString("ILIKE")
 			case k < len(q) && q[k] == '(' && funcMap[lw] != "":
@@ -154,4 +163,33 @@ func insertOrIgnore(q string, i int) bool {
 	}
 	rest := strings.ToLower(strings.TrimLeft(q[i+2:], " \t\r\n"))
 	return strings.HasPrefix(rest, "ignore")
+}
+
+// whenParam returns the index just after the "?" or "?N" at q[k:] when it
+// is followed by THEN (the form "WHEN ? THEN"), else 0.
+func whenParam(q string, k int) int {
+	if k >= len(q) || q[k] != '?' {
+		return 0
+	}
+	j := k + 1
+	for j < len(q) && q[j] >= '0' && q[j] <= '9' {
+		j++
+	}
+	m := j
+	for m < len(q) && (q[m] == ' ' || q[m] == '\t' || q[m] == '\n' || q[m] == '\r') {
+		m++
+	}
+	if m+4 <= len(q) && strings.EqualFold(q[m:m+4], "then") && (m+4 == len(q) || !isIdentPart(q[m+4])) {
+		return j
+	}
+	return 0
+}
+
+// paramText is the PostgreSQL form of the placeholder p ("?" or "?N").
+func paramText(p string, n *int) string {
+	if len(p) > 1 {
+		return "$" + p[1:]
+	}
+	*n++
+	return "$" + strconv.Itoa(*n)
 }

@@ -85,8 +85,8 @@ func (s *Service) Stats(ctx context.Context, orbitID, actor, appID string, days,
 		args = append(args, appID)
 	}
 
-	rows, err := s.db.R.QueryContext(ctx, `SELECT (m.created_at + ?) / 86400000, COUNT(*), SUM(m.status = 'error'), SUM(m.tokens_in), SUM(m.tokens_out),
-		SUM(COALESCE(m.cost_micros, 0)), SUM(m.latency_ms), SUM(m.annotation_id IS NOT NULL)
+	rows, err := s.db.R.QueryContext(ctx, `SELECT (m.created_at + ?) / 86400000, COUNT(*), SUM(CASE WHEN m.status = 'error' THEN 1 ELSE 0 END), SUM(m.tokens_in), SUM(m.tokens_out),
+		SUM(COALESCE(m.cost_micros, 0)), SUM(m.latency_ms), SUM(CASE WHEN m.annotation_id IS NOT NULL THEN 1 ELSE 0 END)
 		FROM messages m JOIN conversations c ON c.id = m.conversation_id JOIN assistants a ON a.id = c.assistant_id
 		WHERE a.orbit_id = ? AND m.created_at >= ?`+appMsg+` GROUP BY 1`, args...)
 	if err != nil {
@@ -115,7 +115,7 @@ func (s *Service) Stats(ctx context.Context, orbitID, actor, appID string, days,
 	if appID != "" {
 		runArgs = append(runArgs, appID)
 	}
-	rows, err = s.db.R.QueryContext(ctx, `SELECT (r.created_at + ?) / 86400000, COUNT(*), SUM(r.status IN ('failed', 'interrupted')), SUM(r.tokens_in), SUM(r.tokens_out),
+	rows, err = s.db.R.QueryContext(ctx, `SELECT (r.created_at + ?) / 86400000, COUNT(*), SUM(CASE WHEN r.status IN ('failed', 'interrupted') THEN 1 ELSE 0 END), SUM(r.tokens_in), SUM(r.tokens_out),
 		SUM(COALESCE(r.cost_micros, 0)), SUM(r.elapsed_ms)
 		FROM flow_runs r WHERE r.orbit_id = ? AND r.created_at >= ? AND r.source != 'console'`+appRun+` GROUP BY 1`, runArgs...)
 	if err != nil {
@@ -180,7 +180,7 @@ func (s *Service) Stats(ctx context.Context, orbitID, actor, appID string, days,
 		fbApp = " AND app_id = ?"
 		fbArgs = append(fbArgs, appID)
 	}
-	rows, err = s.db.R.QueryContext(ctx, `SELECT (created_at + ?) / 86400000, SUM(rating = 1), SUM(rating = -1)
+	rows, err = s.db.R.QueryContext(ctx, `SELECT (created_at + ?) / 86400000, SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END), SUM(CASE WHEN rating = -1 THEN 1 ELSE 0 END)
 		FROM feedback WHERE orbit_id = ? AND created_at >= ?`+fbApp+` GROUP BY 1`, fbArgs...)
 	if err != nil {
 		return nil, err
@@ -234,11 +234,11 @@ func (s *Service) Stats(ctx context.Context, orbitID, actor, appID string, days,
 func (s *Service) appStats(ctx context.Context, orbitID string, since int64) ([]AppStat, error) {
 	rows, err := s.db.R.QueryContext(ctx, `SELECT app, kind, name, SUM(n), COUNT(DISTINCT who), SUM(cost), SUM(errs) FROM (
 			SELECT a.id AS app, 'assistant' AS kind, a.name AS name, 1 AS n, COALESCE(c.end_user, c.account_id) AS who,
-				COALESCE(m.cost_micros, 0) AS cost, m.status = 'error' AS errs
+				COALESCE(m.cost_micros, 0) AS cost, CASE WHEN m.status = 'error' THEN 1 ELSE 0 END AS errs
 			FROM messages m JOIN conversations c ON c.id = m.conversation_id JOIN assistants a ON a.id = c.assistant_id
 			WHERE a.orbit_id = ?1 AND m.created_at >= ?2
 			UNION ALL SELECT f.id, CASE f.kind WHEN 'chat' THEN 'chat_flow' ELSE 'flow' END, f.name, 1, COALESCE(r.end_user, r.account_id),
-				COALESCE(r.cost_micros, 0), r.status IN ('failed', 'interrupted')
+				COALESCE(r.cost_micros, 0), CASE WHEN r.status IN ('failed', 'interrupted') THEN 1 ELSE 0 END
 			FROM flow_runs r JOIN flows f ON f.id = r.flow_id
 			WHERE r.orbit_id = ?1 AND r.created_at >= ?2 AND r.source != 'console'
 		) GROUP BY app ORDER BY SUM(n) DESC LIMIT 50`, orbitID, since)
@@ -261,7 +261,7 @@ func (s *Service) appStats(ctx context.Context, orbitID string, since int64) ([]
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	fb, err := s.db.R.QueryContext(ctx, `SELECT app_id, SUM(rating = 1), SUM(rating = -1) FROM feedback WHERE orbit_id = ? AND created_at >= ? GROUP BY app_id`, orbitID, since)
+	fb, err := s.db.R.QueryContext(ctx, `SELECT app_id, SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END), SUM(CASE WHEN rating = -1 THEN 1 ELSE 0 END) FROM feedback WHERE orbit_id = ? AND created_at >= ? GROUP BY app_id`, orbitID, since)
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +320,7 @@ const turnsFrom = `(
 	SELECT m.id AS id, a.id AS app_id, a.name AS app_name, 'assistant' AS kind, c.id AS conv, c.source AS source,
 		COALESCE(c.end_user, ac.email, '') AS who, m.query AS query, c.inputs_json AS inputs, m.answer AS answer,
 		CASE m.status WHEN 'done' THEN 'succeeded' ELSE m.status END AS status, m.error AS error,
-		m.tokens_in AS tin, m.tokens_out AS tout, m.cost_micros AS cost, m.latency_ms AS lat, m.annotation_id IS NOT NULL AS ann,
+		m.tokens_in AS tin, m.tokens_out AS tout, m.cost_micros AS cost, m.latency_ms AS lat, CASE WHEN m.annotation_id IS NOT NULL THEN 1 ELSE 0 END AS ann,
 		m.created_at AS at, a.orbit_id AS orbit
 	FROM messages m JOIN conversations c ON c.id = m.conversation_id JOIN assistants a ON a.id = c.assistant_id
 	LEFT JOIN accounts ac ON ac.id = c.account_id

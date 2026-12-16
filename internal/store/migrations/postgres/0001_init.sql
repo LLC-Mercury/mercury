@@ -7,7 +7,7 @@
 CREATE EXTENSION IF NOT EXISTS citext;
 
 -- Helpers behind the SQLite functions that Mercury's queries use. store.Rebind
--- renames json_extract, json_each, json_tree and json_valid to these.
+-- renames json_extract, json_each, json_tree, json_type and json_valid to these.
 
 -- Text to jsonb, or NULL when the text is not JSON (SQLite's json_valid).
 CREATE FUNCTION mercury_json(t text) RETURNS jsonb LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
@@ -28,9 +28,22 @@ $$ SELECT mercury_json(t) #>> string_to_array(regexp_replace(path, '^\$\.?', '')
 CREATE FUNCTION mercury_json_each(t text) RETURNS TABLE (key text, value text) LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$ SELECT (e.n - 1)::text, e.v FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(mercury_json(t)) = 'array' THEN mercury_json(t) END) WITH ORDINALITY AS e(v, n) $$;
 
--- json_tree(doc): every node of the document, as jsonb.
-CREATE FUNCTION mercury_json_tree(t text) RETURNS TABLE (value jsonb) LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
-$$ SELECT x FROM jsonb_path_query(mercury_json(t), 'strict $.**') AS x $$;
+-- json_tree(doc): every node of the document: its value (jsonb) and its type
+-- named as SQLite names it (object, array, text, integer/real -> real, true,
+-- false, null).
+CREATE FUNCTION mercury_json_type_name(j jsonb) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
+$$ SELECT CASE jsonb_typeof(j) WHEN 'string' THEN 'text' WHEN 'number' THEN 'real'
+       WHEN 'boolean' THEN (j #>> '{}') ELSE jsonb_typeof(j) END $$;
+
+CREATE FUNCTION mercury_json_tree(t text) RETURNS TABLE (value jsonb, type text) LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
+$$ SELECT x, mercury_json_type_name(x) FROM jsonb_path_query(mercury_json(t), 'strict $.**') AS x $$;
+
+-- json_type(doc, '$.a.b'): the type of the value at the path, NULL when absent.
+CREATE FUNCTION mercury_json_type(j jsonb, path text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
+$$ SELECT mercury_json_type_name(j #> string_to_array(regexp_replace(path, '^\$\.?', ''), '.')) $$;
+
+CREATE FUNCTION mercury_json_type(t text, path text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
+$$ SELECT mercury_json_type(mercury_json(t), path) $$;
 
 -- Case folding of text compared by metadata filters (lower() folds Cyrillic
 -- only in a UTF-8 database, which Mercury requires).
