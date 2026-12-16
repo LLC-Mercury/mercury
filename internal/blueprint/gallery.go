@@ -157,6 +157,9 @@ type Template struct {
 	Gallery
 	// Kind is assistant, flow or chat_flow.
 	Kind string `json:"kind"`
+	// AppKind is what kind of assistant an assistant template makes: "agent",
+	// "completion" (a text generator) or empty for an ordinary assistant.
+	AppKind string `json:"app_kind,omitempty"`
 	// Source is builtin, remote or user.
 	Source string `json:"source"`
 	// Scope is builtin, remote, orbit (published in one orbit) or instance
@@ -222,6 +225,7 @@ func ParseTemplate(data []byte, source string) (*Template, error) {
 	delete(doc, "gallery")
 	t.doc = doc
 	t.Kind, _ = doc["kind"].(string)
+	t.AppKind = appKindOf(doc)
 	g := &t.Gallery
 	switch {
 	case !idRe.MatchString(g.ID):
@@ -291,6 +295,13 @@ func ParseTemplate(data []byte, source string) (*Template, error) {
 		return nil, bad("the blueprint does not import")
 	}
 	return t, nil
+}
+
+// appKindOf reads the kind of assistant a blueprint document makes.
+func appKindOf(doc map[string]any) string {
+	cfg, _ := doc["config"].(map[string]any)
+	k, _ := cfg["kind"].(string)
+	return k
 }
 
 func contains(list []string, s string) bool {
@@ -557,11 +568,39 @@ func (t *Template) Preview(lang string) (*Preview, error) {
 				s[k] = v
 			}
 		}
+		// What kind of assistant it is, and what only that kind has.
+		if k, _ := cfg["kind"].(string); k != "" {
+			s["kind"] = k
+		}
+		if c, ok := cfg["completion"].(map[string]any); ok {
+			if mv, _ := c["main_variable"].(string); mv != "" {
+				s["main_variable"] = mv
+			}
+		}
+		if vars, ok := cfg["variables"].([]any); ok {
+			var names []string
+			for _, v := range vars {
+				if m, ok := v.(map[string]any); ok {
+					if n, _ := m["name"].(string); n != "" {
+						names = append(names, n)
+					}
+				}
+			}
+			if len(names) > 0 {
+				s["fields"] = names
+			}
+		}
 		if k, ok := cfg["knowledge"].(map[string]any); ok {
 			s["strict"] = k["strict"] == true
 			s["top_k"] = k["top_k"]
 		}
 		if a, ok := cfg["agent"].(map[string]any); ok {
+			if st, _ := a["strategy"].(string); st != "" {
+				s["strategy"] = st
+			}
+			if sk, ok := a["skills"].([]any); ok && len(sk) > 0 {
+				s["skills"] = len(sk)
+			}
 			var tools []string
 			if refs, ok := a["tools"].([]any); ok {
 				for _, r := range refs {

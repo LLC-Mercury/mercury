@@ -397,6 +397,7 @@ export function pageClient(code: string) {
     startBatch: (fileName: string, csv: string) => pageFetch<BatchProgress>("POST", `${base}/completion/batches`, { file_name: fileName, csv }),
     batch: (id: string) => pageFetch<BatchProgress>("GET", `${base}/completion/batches/${id}`),
     stopBatch: (id: string) => pageFetch<void>("POST", `${base}/completion/batches/${id}/stop`, {}),
+    resumeBatch: (id: string) => pageFetch<BatchProgress>("POST", `${base}/completion/batches/${id}/resume`, {}),
     results: (id: string) => pageText(`${base}/completion/batches/${id}/results.csv`),
   };
 

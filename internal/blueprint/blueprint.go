@@ -35,6 +35,12 @@ type Needs struct {
 	Providers  []Ref `yaml:"providers,omitempty" json:"providers,omitempty"`
 	Libraries  []Ref `yaml:"libraries,omitempty" json:"libraries,omitempty"`
 	Connectors []Ref `yaml:"connectors,omitempty" json:"connectors,omitempty"`
+	// Skills are an agent's skills, matched by name.
+	Skills []Ref `yaml:"skills,omitempty" json:"skills,omitempty"`
+	// Files are the names of the files attached to an agent. The files
+	// themselves never travel in a blueprint (they may be large or private);
+	// on import each one is reported so the person can attach it again.
+	Files []Ref `yaml:"files,omitempty" json:"files,omitempty"`
 }
 
 // Ref names one thing the app needs: Ref is how the blueprint refers to it.
@@ -51,13 +57,17 @@ type Item struct {
 
 // Orbit is what an orbit has, for exporting and importing.
 type Orbit struct {
-	Providers, Libraries, Connectors []Item
+	Providers, Libraries, Connectors, Skills []Item
+	// AppFiles names the files attached to the app being exported (an agent's
+	// files); an export lists them under needs.files and does not include them.
+	AppFiles []string
 }
 
 const (
 	provider  = "provider"
 	library   = "library"
 	connector = "connector"
+	skill     = "skill"
 )
 
 // field says what an id-holding key refers to.
@@ -67,6 +77,8 @@ func field(key string) string {
 		return provider
 	case "libraries":
 		return library
+	case "skills":
+		return skill
 	case "connector":
 		return connector
 	}
@@ -81,7 +93,7 @@ func rewrite(v any, fn func(what, id string) string) any {
 		for k, val := range x {
 			what := field(k)
 			switch {
-			case what == library:
+			case what == library || what == skill:
 				if list, ok := val.([]any); ok {
 					out := []any{}
 					for _, item := range list {
@@ -142,7 +154,7 @@ func Export(kind, name, description string, raw json.RawMessage, site any, o Orb
 		}
 	}
 	b := &Blueprint{Format: Format, Kind: kind, Name: name, Description: description, Site: site}
-	index := map[string]map[string]Item{provider: byID(o.Providers), library: byID(o.Libraries), connector: byID(o.Connectors)}
+	index := map[string]map[string]Item{provider: byID(o.Providers), library: byID(o.Libraries), connector: byID(o.Connectors), skill: byID(o.Skills)}
 	refs := map[string]string{}
 	toRef := func(what, id string) string {
 		key := what + ":" + id
@@ -153,7 +165,7 @@ func Export(kind, name, description string, raw json.RawMessage, site any, o Orb
 		if !ok {
 			return "" // points at something deleted
 		}
-		list := map[string]*[]Ref{provider: &b.Needs.Providers, library: &b.Needs.Libraries, connector: &b.Needs.Connectors}[what]
+		list := map[string]*[]Ref{provider: &b.Needs.Providers, library: &b.Needs.Libraries, connector: &b.Needs.Connectors, skill: &b.Needs.Skills}[what]
 		r := fmt.Sprintf("%s-%d", what, len(*list)+1)
 		*list = append(*list, Ref{Ref: r, Kind: item.Kind, Name: item.Name})
 		refs[key] = r
@@ -164,6 +176,9 @@ func Export(kind, name, description string, raw json.RawMessage, site any, o Orb
 	b.Site = rewrite(b.Site, toRef)
 	// Nothing secret leaves with the file, whatever the settings held.
 	body, b.Site = Scrub(body), Scrub(b.Site)
+	for i, name := range o.AppFiles {
+		b.Needs.Files = append(b.Needs.Files, Ref{Ref: fmt.Sprintf("file-%d", i+1), Name: name})
+	}
 	if kind == "assistant" {
 		b.Config = body
 	} else {
@@ -190,7 +205,7 @@ func byID(items []Item) map[string]Item {
 
 // Warning is something the import could not match.
 type Warning struct {
-	What string `json:"what"` // provider | library | connector
+	What string `json:"what"` // provider | library | connector | skill | file
 	Name string `json:"name"`
 	Kind string `json:"kind,omitempty"`
 	// MatchedName is set when another item of the same kind was used instead.
@@ -267,6 +282,11 @@ func Import(data []byte, o Orbit) (*Parsed, error) {
 	pick(provider, b.Needs.Providers, o.Providers)
 	pick(library, b.Needs.Libraries, o.Libraries)
 	pick(connector, b.Needs.Connectors, o.Connectors)
+	pick(skill, b.Needs.Skills, o.Skills)
+	// Files never travel: each one is a note to attach it again.
+	for _, f := range b.Needs.Files {
+		p.Warnings = append(p.Warnings, Warning{What: "file", Name: f.Name})
+	}
 	body := b.Config
 	if body == nil {
 		body = b.Graph

@@ -203,7 +203,7 @@ func scanTemplate(r interface{ Scan(...any) error }) (*Template, error) {
 		return nil, err
 	}
 	ca, ua := time.UnixMilli(created), time.UnixMilli(updated)
-	t := &Template{Gallery: g, Kind: kind, Source: "user", Scope: scope, Icon: icon, Version: version,
+	t := &Template{Gallery: g, Kind: kind, AppKind: appKindOf(doc), Source: "user", Scope: scope, Icon: icon, Version: version,
 		Author: &Author{ID: author, Name: authorName}, CreatedAt: &ca, UpdatedAt: &ua,
 		OrbitID: orbit, AuthorID: author, doc: doc}
 	return t, nil

@@ -1,8 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +21,8 @@ type echoLLM struct {
 	*httptest.Server
 	mu   sync.Mutex
 	last map[string]any
+	// hold, when set, makes every completion wait until it is closed or the caller leaves.
+	hold chan struct{}
 }
 
 func newEchoLLM(t *testing.T) *echoLLM {
@@ -36,6 +42,16 @@ func newEchoLLM(t *testing.T) *echoLLM {
 		f.mu.Lock()
 		f.last = body
 		f.mu.Unlock()
+		f.mu.Lock()
+		hold := f.hold
+		f.mu.Unlock()
+		if hold != nil {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		msgs := body["messages"].([]any)
 		q := msgs[len(msgs)-1].(map[string]any)["content"].(string)
 		for _, part := range []string{"echo: ", q} {
@@ -395,6 +411,24 @@ func TestTextGeneratorAccessPointsAreGuarded(t *testing.T) {
 	if resp, b := e.do(t, "POST", "/api/v1/service/completion", key, run, out...); resp.StatusCode != 403 || errCode(b) != "ip_not_allowed" {
 		t.Fatalf("Service API from outside: %d %v", resp.StatusCode, b)
 	}
+	// The Service API's batch routes are on the same access point.
+	for _, c := range []struct{ method, path string }{
+		{"POST", "/api/v1/service/completion/batches"}, {"GET", "/api/v1/service/completion/batches"},
+		{"GET", "/api/v1/service/completion/batches/x"}, {"GET", "/api/v1/service/completion/batches/x/results.csv"},
+		{"POST", "/api/v1/service/completion/batches/x/stop"}, {"POST", "/api/v1/service/completion/batches/x/resume"},
+		{"GET", "/api/v1/service/completion/template.csv"},
+	} {
+		var body any
+		if c.method == "POST" {
+			body = map[string]any{"csv": "product\na\n"}
+		}
+		if resp, b := e.do(t, c.method, c.path, key, body, out...); resp.StatusCode != 403 || errCode(b) != "ip_not_allowed" {
+			t.Fatalf("%s %s from outside: %d %v", c.method, c.path, resp.StatusCode, b)
+		}
+	}
+	if resp, b := e.do(t, "POST", "/api/v1/service/completion/batches", key, map[string]any{"file_name": "a.csv", "csv": "product\ntea\n"}, in...); resp.StatusCode != 201 {
+		t.Fatalf("Service API batch from inside: %d %v", resp.StatusCode, b)
+	}
 	if resp, _ := e.do(t, "POST", "/api/v1/service/completion", key, run, in...); resp.StatusCode != 200 {
 		t.Fatalf("Service API from inside: %d", resp.StatusCode)
 	}
@@ -419,5 +453,382 @@ func TestTextGeneratorRoles(t *testing.T) {
 	}
 	if resp, _ = e.do(t, "POST", orbit+"/text-generators", "", map[string]string{"name": "x"}); resp.StatusCode != 401 {
 		t.Fatalf("anonymous create: %d", resp.StatusCode)
+	}
+}
+
+// ---- batches in the console and the Service API ----
+
+// waitHTTPBatch polls a batch until it leaves "running".
+func waitHTTPBatch(t *testing.T, e *env, path, tok string) map[string]any {
+	t.Helper()
+	var b map[string]any
+	for i := 0; i < 200; i++ {
+		_, b = e.do(t, "GET", path, tok, nil)
+		if b["status"] != "running" {
+			return b
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("batch still running: %v", b)
+	return nil
+}
+
+// textBody gets a body as text (CSV downloads).
+func textBody(t *testing.T, e *env, path, tok string) (int, string, http.Header) {
+	t.Helper()
+	return e.getRaw(t, path, tok)
+}
+
+func TestConsoleBatchesOverHTTP(t *testing.T) {
+	e := newEnv(t)
+	llm := newEchoLLM(t)
+	tok, orbit, id, _, _ := textGenApp(t, e, llm)
+	viewer := e.member(t, tok, orbit, "vi@example.com", "viewer")
+	editor := e.member(t, tok, orbit, "ed@example.com", "editor")
+	base := orbit + "/assistants/" + id + "/completion"
+
+	// Roles: a viewer and a stranger see nothing of it; editors and above run batches.
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/template.csv"}, {"GET", "/batches"}, {"POST", "/batches"}, {"GET", "/batches/x"},
+		{"GET", "/batches/x/results.csv"}, {"POST", "/batches/x/stop"}, {"POST", "/batches/x/resume"},
+	} {
+		var body any
+		if c.method == "POST" {
+			body = map[string]any{"csv": "product\na\n"}
+		}
+		if resp, _ := e.do(t, c.method, base+c.path, viewer, body); resp.StatusCode != 403 {
+			t.Fatalf("viewer %s %s: %d", c.method, c.path, resp.StatusCode)
+		}
+		if resp, _ := e.do(t, c.method, base+c.path, "", body); resp.StatusCode != 401 {
+			t.Fatalf("anonymous %s %s: %d", c.method, c.path, resp.StatusCode)
+		}
+	}
+
+	// The template to fill in follows the draft's form.
+	status, tpl, hdr := textBody(t, e, base+"/template.csv", editor)
+	if status != 200 || !strings.Contains(tpl, "product,tone") || !strings.HasPrefix(hdr.Get("Content-Disposition"), "attachment") {
+		t.Fatalf("template: %d %q", status, tpl)
+	}
+
+	// Bad files are refused with their reasons, like on the public page.
+	for name, c := range map[string]struct{ file, csv, reason string }{
+		"empty":     {"a.csv", "", "empty"},
+		"no column": {"a.csv", "foo\n1\n", "no_columns"},
+		"too many":  {"a.csv", "product\n" + strings.Repeat("p\n", 201), "too_many_rows"},
+		"too large": {"a.csv", "product\n" + strings.Repeat("x", 513<<10), "file_rejected"},
+		"not a csv": {"a.csv", "MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff", "file_rejected"},
+		"program":   {"run.exe", "product\ntea\n", "file_rejected"},
+	} {
+		resp, b := e.do(t, "POST", base+"/batches", editor, map[string]any{"file_name": c.file, "csv": c.csv})
+		em := errBody(b)
+		got, _ := em["reason"].(string)
+		if em["code"] == "file_rejected" {
+			got = "file_rejected"
+		}
+		if resp.StatusCode != 422 || got != c.reason {
+			t.Errorf("%s: %d %v", name, resp.StatusCode, b)
+		}
+	}
+	if _, b := e.do(t, "GET", base+"/batches", editor, nil); len(b["data"].([]any)) != 0 || b["limits"].(map[string]any)["rows"].(float64) != 200 {
+		t.Fatalf("refused files left batches: %v", b)
+	}
+
+	// The batch runs the DRAFT, not the published version.
+	_, cur := e.do(t, "GET", orbit+"/assistants/"+id, tok, nil)
+	cfg := cur["config"].(map[string]any)
+	cfg["prompt"], cfg["variables"] = "DRAFT slogan for {{product}}", []map[string]any{{"name": "product", "required": true}}
+	resp, b := e.do(t, "PUT", orbit+"/assistants/"+id, tok, map[string]any{"name": "Slogans", "config": cfg})
+	if resp.StatusCode != 200 {
+		t.Fatalf("draft: %d %v", resp.StatusCode, b)
+	}
+	resp, b = e.do(t, "POST", base+"/batches", editor, map[string]any{"file_name": "leads.csv", "csv": "product\ntea\ncoffee\n"})
+	if resp.StatusCode != 201 || b["total"].(float64) != 2 || b["status"] != "running" {
+		t.Fatalf("start: %d %v", resp.StatusCode, b)
+	}
+	bid := b["id"].(string)
+	done := waitHTTPBatch(t, e, base+"/batches/"+bid, editor)
+	if done["status"] != "done" || done["done"].(float64) != 2 || done["rows"].([]any)[0].(map[string]any)["answer"] != "echo: DRAFT slogan for tea" {
+		t.Fatalf("progress: %v", done)
+	}
+	status, csv, hdr := textBody(t, e, base+"/batches/"+bid+"/results.csv", editor)
+	if status != 200 || !strings.Contains(hdr.Get("Content-Disposition"), "leads-results.csv") || !strings.Contains(csv, "tea,echo: DRAFT slogan for tea,done,") {
+		t.Fatalf("results: %d %s", status, csv)
+	}
+
+	// The logs mark the runs as console runs.
+	var src string
+	e.db.R.QueryRow(`SELECT source FROM completion_batches WHERE id = ?`, bid).Scan(&src)
+	var n int
+	e.db.R.QueryRow(`SELECT COUNT(*) FROM conversations WHERE assistant_id = ? AND source = 'console' AND account_id = ?`, id, e.accountID(t, editor)).Scan(&n)
+	if src != "console" || n != 2 {
+		t.Fatalf("source %q, console conversations %d", src, n)
+	}
+
+	// Batches are the member's own: the owner does not see the editor's.
+	if resp, _ := e.do(t, "GET", base+"/batches/"+bid, tok, nil); resp.StatusCode != 404 {
+		t.Fatalf("another member reads the batch: %d", resp.StatusCode)
+	}
+	if _, b := e.do(t, "GET", base+"/batches", tok, nil); len(b["data"].([]any)) != 0 {
+		t.Fatalf("another member lists it: %v", b)
+	}
+
+	// A batch cut off by a restart is shown as interrupted and "run the rest" runs only what is left.
+	me := e.accountID(t, editor)
+	now := time.Now().UnixMilli()
+	e.db.W.Exec(`INSERT INTO completion_batches(id, orbit_id, assistant_id, end_user, source, file_name, status, total, done, failed, columns_json, created_at)
+		VALUES ('cut', ?, ?, ?, 'console', 'cut.csv', 'running', 3, 1, 0, '["product"]', ?)`, strings.TrimPrefix(orbit, "/api/v1/orbits/"), id, "a:"+me, now)
+	e.db.W.Exec(`INSERT INTO completion_batch_rows(batch_id, idx, inputs_json, status, answer) VALUES
+		('cut', 0, '{"product":"a"}', 'done', 'old answer'), ('cut', 1, '{"product":"b"}', 'pending', ''), ('cut', 2, '{"product":"c"}', 'running', '')`)
+	_, b = e.do(t, "GET", base+"/batches/cut", editor, nil)
+	if b["status"] != "interrupted" {
+		t.Fatalf("interrupted: %v", b)
+	}
+	if resp, _ := e.do(t, "POST", base+"/batches/"+bid+"/resume", editor, nil); resp.StatusCode != 409 {
+		t.Fatalf("resume a finished batch: %d", resp.StatusCode)
+	}
+	resp, b = e.do(t, "POST", base+"/batches/cut/resume", editor, nil)
+	if resp.StatusCode != 200 || b["status"] != "running" {
+		t.Fatalf("resume: %d %v", resp.StatusCode, b)
+	}
+	done = waitHTTPBatch(t, e, base+"/batches/cut", editor)
+	rows := done["rows"].([]any)
+	if done["status"] != "done" || done["done"].(float64) != 3 || rows[0].(map[string]any)["answer"] != "old answer" ||
+		rows[1].(map[string]any)["answer"] != "echo: DRAFT slogan for b" || rows[2].(map[string]any)["answer"] != "echo: DRAFT slogan for c" {
+		t.Fatalf("resumed: %v", done)
+	}
+
+	// Stop: a slow model, a batch in progress.
+	gate := make(chan struct{})
+	llm.mu.Lock()
+	llm.hold = gate
+	llm.mu.Unlock()
+	resp, b = e.do(t, "POST", base+"/batches", editor, map[string]any{"csv": "product\na\nb\nc\nd\ne\nf\n"})
+	if resp.StatusCode != 201 {
+		t.Fatalf("slow start: %d %v", resp.StatusCode, b)
+	}
+	slow := b["id"].(string)
+	// One at a time per member.
+	if resp, b := e.do(t, "POST", base+"/batches", editor, map[string]any{"csv": "product\na\n"}); resp.StatusCode != 409 || errCode(b) != "batch_running" {
+		t.Fatalf("second batch: %d %v", resp.StatusCode, b)
+	}
+	if resp, _ := e.do(t, "POST", base+"/batches/"+slow+"/stop", editor, nil); resp.StatusCode != 204 {
+		t.Fatalf("stop: %d", resp.StatusCode)
+	}
+	close(gate)
+	if st := waitHTTPBatch(t, e, base+"/batches/"+slow, editor); st["status"] != "stopped" {
+		t.Fatalf("stopped: %v", st)
+	}
+	resp, b = e.do(t, "POST", base+"/batches/"+slow+"/resume", editor, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("resume after stop: %d %v", resp.StatusCode, b)
+	}
+	if st := waitHTTPBatch(t, e, base+"/batches/"+slow, editor); st["status"] != "done" || st["done"].(float64) != 6 {
+		t.Fatalf("after resume: %v", st)
+	}
+}
+
+func TestConsoleBatchOfAnotherKindIsRefused(t *testing.T) {
+	e := newEnv(t)
+	tok, orbit := e.signUp(t, "ann@example.com")
+	_, b := e.do(t, "POST", orbit+"/assistants", tok, map[string]string{"name": "Chat"})
+	resp, b := e.do(t, "POST", orbit+"/assistants/"+b["id"].(string)+"/completion/batches", tok, map[string]any{"csv": "a\n1\n"})
+	if resp.StatusCode != 422 {
+		t.Fatalf("batch of a chat assistant: %d %v", resp.StatusCode, b)
+	}
+}
+
+func TestServiceBatchesOverHTTP(t *testing.T) {
+	e := newEnv(t)
+	llm := newEchoLLM(t)
+	tok, orbit, id, _, key := textGenApp(t, e, llm)
+	const svc = "/api/v1/service/completion"
+
+	// A key is needed; a wrong one is refused.
+	if resp, _ := e.do(t, "GET", svc+"/batches", "", nil); resp.StatusCode != 401 {
+		t.Fatalf("no key: %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "POST", svc+"/batches", "mk-wrong", map[string]any{"csv": "product\na\n"}); resp.StatusCode != 401 {
+		t.Fatalf("wrong key: %d", resp.StatusCode)
+	}
+	status, tpl, _ := e.getRaw(t, svc+"/template.csv", key)
+	if status != 200 || !strings.Contains(tpl, "product,tone") {
+		t.Fatalf("template: %d %q", status, tpl)
+	}
+
+	// The three body forms.
+	post := func(ctype string, body []byte, query string) (int, map[string]any) {
+		resp, raw := rawPost(t, e, svc+"/batches"+query, ctype, body, "Authorization", "Bearer "+key)
+		var out map[string]any
+		json.Unmarshal(raw, &out)
+		return resp.StatusCode, out
+	}
+	waitSvc := func(id, user string) map[string]any {
+		return waitHTTPBatch(t, e, svc+"/batches/"+id+"?user="+user, key)
+	}
+	code, b := post("text/csv", []byte("product,tone\ntea,serious\n"), "?user=u1&file_name=raw.csv")
+	if code != 201 || b["file_name"] != "raw.csv" || b["total"].(float64) != 1 {
+		t.Fatalf("text/csv: %d %v", code, b)
+	}
+	raw := waitSvc(b["id"].(string), "u1")
+	if raw["status"] != "done" || raw["rows"].([]any)[0].(map[string]any)["answer"] != "echo: Write a slogan for tea in a serious tone." {
+		t.Fatalf("raw batch: %v", raw)
+	}
+
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	fw, _ := mw.CreateFormFile("file", "form.csv")
+	io.WriteString(fw, "product\ncoffee\nmilk\n")
+	mw.WriteField("user", "u1")
+	mw.Close()
+	code, b = post(mw.FormDataContentType(), mp.Bytes(), "")
+	if code != 201 || b["file_name"] != "form.csv" || b["total"].(float64) != 2 {
+		t.Fatalf("multipart: %d %v", code, b)
+	}
+	waitSvc(b["id"].(string), "u1")
+
+	code, b = post("application/json", []byte(`{"file_name":"j.csv","csv":"product\nbread\n","user":"u2"}`), "")
+	if code != 201 || b["file_name"] != "j.csv" {
+		t.Fatalf("json: %d %v", code, b)
+	}
+	jid := b["id"].(string)
+	waitSvc(jid, "u2")
+	if code, _ := post("application/xml", []byte("<a/>"), ""); code != 415 {
+		t.Fatalf("xml body: %d", code)
+	}
+
+	// The batch belongs to its end user: another one (or none) cannot read, stop or resume it.
+	if resp, _ := e.do(t, "GET", svc+"/batches/"+jid+"?user=u1", key, nil); resp.StatusCode != 404 {
+		t.Fatalf("another end user reads: %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "GET", svc+"/batches/"+jid, key, nil); resp.StatusCode != 404 {
+		t.Fatalf("anonymous reads: %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "POST", svc+"/batches/"+jid+"/stop?user=u1", key, nil); resp.StatusCode != 404 {
+		t.Fatalf("another end user stops: %d", resp.StatusCode)
+	}
+	if _, l := e.do(t, "GET", svc+"/batches?user=u2", key, nil); len(l["data"].([]any)) != 1 || l["limits"].(map[string]any)["csv_kb"].(float64) != 512 {
+		t.Fatalf("list: %v", l)
+	}
+
+	// Results as CSV.
+	status, csv, hdr := e.getRaw(t, svc+"/batches/"+jid+"/results.csv?user=u2", key)
+	if status != 200 || !strings.Contains(hdr.Get("Content-Disposition"), "j-results.csv") || !strings.Contains(csv, "bread,echo: Write a slogan for bread in a fun tone.,done,") {
+		t.Fatalf("results: %d %s", status, csv)
+	}
+
+	// The same limits and file scan as the public page.
+	for name, c := range map[string]struct{ file, csv, reason string }{
+		"empty":     {"a.csv", "", "empty"},
+		"missing":   {"a.csv", "tone\nfun\n", "missing_column"},
+		"too many":  {"a.csv", "product\n" + strings.Repeat("p\n", 201), "too_many_rows"},
+		"too large": {"a.csv", "product\n" + strings.Repeat("x", 513<<10), "file_rejected"},
+		"not a csv": {"a.csv", "MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff", "file_rejected"},
+		"program":   {"run.exe", "product\ntea\n", "file_rejected"},
+	} {
+		resp, b := e.do(t, "POST", svc+"/batches", key, map[string]any{"file_name": c.file, "csv": c.csv})
+		em := errBody(b)
+		got, _ := em["reason"].(string)
+		if em["code"] == "file_rejected" {
+			got = "file_rejected"
+		}
+		if resp.StatusCode != 422 || got != c.reason {
+			t.Errorf("%s: %d %v", name, resp.StatusCode, b)
+		}
+	}
+	// A raw upload too large for the limit is refused before it is read in full.
+	if code, b := post("text/csv", []byte("product\n"+strings.Repeat("x", 2<<20)), ""); code != 422 || errBody(b)["reason"] != "too_large" {
+		t.Fatalf("raw too large: %d %v", code, b)
+	}
+
+	// One batch at a time per key, whoever the end user is; another key has its own allowance.
+	gate := make(chan struct{})
+	llm.mu.Lock()
+	llm.hold = gate
+	llm.mu.Unlock()
+	code, b = post("text/csv", []byte("product\na\nb\nc\nd\ne\nf\n"), "?user=u1")
+	if code != 201 {
+		t.Fatalf("slow start: %d %v", code, b)
+	}
+	slow := b["id"].(string)
+	resp, b2 := e.do(t, "POST", svc+"/batches?user=u1", key, map[string]any{"csv": "product\na\n"})
+	if resp.StatusCode != 409 || errCode(b2) != "batch_running" {
+		t.Fatalf("second batch of the key: %d %v", resp.StatusCode, b2)
+	}
+	if resp, b2 = e.do(t, "POST", svc+"/batches?user=other", key, map[string]any{"csv": "product\na\n"}); resp.StatusCode != 409 || errCode(b2) != "batch_running" {
+		t.Fatalf("another end user, same key: %d %v", resp.StatusCode, b2)
+	}
+	_, k2 := e.do(t, "POST", orbit+"/assistants/"+id+"/api-keys", tok, map[string]string{"name": "Second"})
+	key2 := k2["secret"].(string)
+	resp, b2 = e.do(t, "POST", svc+"/batches?user=u1", key2, map[string]any{"csv": "product\nz\n"})
+	if resp.StatusCode != 201 {
+		t.Fatalf("another key: %d %v", resp.StatusCode, b2)
+	}
+	if resp, _ := e.do(t, "POST", svc+"/batches/"+slow+"/stop?user=u1", key, nil); resp.StatusCode != 204 {
+		t.Fatalf("stop: %d", resp.StatusCode)
+	}
+	close(gate)
+	if st := waitSvc(slow, "u1"); st["status"] != "stopped" {
+		t.Fatalf("stopped: %v", st)
+	}
+	_ = waitHTTPBatch(t, e, svc+"/batches/"+b2["id"].(string)+"?user=u1", key2)
+
+	// "Run the rest": only what is not done runs.
+	resp, b = e.do(t, "POST", svc+"/batches/"+slow+"/resume?user=u1", key, nil)
+	if resp.StatusCode != 200 || b["status"] != "running" {
+		t.Fatalf("resume: %d %v", resp.StatusCode, b)
+	}
+	if st := waitSvc(slow, "u1"); st["status"] != "done" || st["done"].(float64) != 6 {
+		t.Fatalf("resumed: %v", st)
+	}
+	if resp, _ := e.do(t, "POST", svc+"/batches/"+slow+"/resume?user=u1", key, nil); resp.StatusCode != 409 {
+		t.Fatalf("resume a finished batch: %d", resp.StatusCode)
+	}
+
+	// A batch interrupted by a restart is reported as such, and resumes.
+	keyHash := sha256.Sum256([]byte(key))
+	var keyID string
+	e.db.R.QueryRow(`SELECT id FROM api_keys WHERE key_hash = ?`, keyHash[:]).Scan(&keyID)
+	e.db.W.Exec(`INSERT INTO completion_batches(id, orbit_id, assistant_id, end_user, key_id, source, file_name, status, total, done, failed, columns_json, created_at)
+		VALUES ('cut', ?, ?, 'api:u9', ?, 'api', 'cut.csv', 'running', 2, 1, 0, '["product"]', ?)`, strings.TrimPrefix(orbit, "/api/v1/orbits/"), id, keyID, time.Now().UnixMilli())
+	e.db.W.Exec(`INSERT INTO completion_batch_rows(batch_id, idx, inputs_json, status, answer) VALUES ('cut', 0, '{"product":"a"}', 'done', 'old'), ('cut', 1, '{"product":"b"}', 'running', '')`)
+	if _, b := e.do(t, "GET", svc+"/batches/cut?user=u9", key, nil); b["status"] != "interrupted" {
+		t.Fatalf("interrupted: %v", b)
+	}
+	if resp, _ := e.do(t, "POST", svc+"/batches/cut/resume?user=u9", key, nil); resp.StatusCode != 200 {
+		t.Fatalf("resume interrupted: %d", resp.StatusCode)
+	}
+	st := waitSvc("cut", "u9")
+	if st["status"] != "done" || st["rows"].([]any)[0].(map[string]any)["answer"] != "old" || st["rows"].([]any)[1].(map[string]any)["answer"] != "echo: Write a slogan for b in a fun tone." {
+		t.Fatalf("resumed interrupted: %v", st)
+	}
+}
+
+func TestPublicBatchResume(t *testing.T) {
+	e := newEnv(t)
+	llm := newEchoLLM(t)
+	_, _, _, code, _ := textGenApp(t, e, llm)
+	base := "/api/v1/public/" + code + "/completion"
+	gate := make(chan struct{})
+	llm.mu.Lock()
+	llm.hold = gate
+	llm.mu.Unlock()
+	resp, b := e.do(t, "POST", base+"/batches", "", map[string]any{"file_name": "x.csv", "csv": "product\na\nb\nc\nd\ne\n"})
+	if resp.StatusCode != 201 {
+		t.Fatalf("start: %d %v", resp.StatusCode, b)
+	}
+	id := b["id"].(string)
+	e.do(t, "POST", base+"/batches/"+id+"/stop", "", nil)
+	close(gate)
+	if st := waitHTTPBatch(t, e, base+"/batches/"+id, ""); st["status"] != "stopped" {
+		t.Fatalf("stopped: %v", st)
+	}
+	if resp, _ := newEnvClient(e).do(t, "POST", base+"/batches/"+id+"/resume", "", nil); resp.StatusCode != 404 {
+		t.Fatalf("stranger resumes: %d", resp.StatusCode)
+	}
+	if resp, b = e.do(t, "POST", base+"/batches/"+id+"/resume", "", nil); resp.StatusCode != 200 {
+		t.Fatalf("resume: %d %v", resp.StatusCode, b)
+	}
+	if st := waitHTTPBatch(t, e, base+"/batches/"+id, ""); st["status"] != "done" || st["done"].(float64) != 5 {
+		t.Fatalf("resumed: %v", st)
 	}
 }

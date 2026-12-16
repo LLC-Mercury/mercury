@@ -438,3 +438,194 @@ func TestBatchInterruptedByRestart(t *testing.T) {
 	}
 	waitBatch(t, e, v, b.ID, BatchDone)
 }
+
+// ---- resume, console, per-key limit ----
+
+func TestBatchResumeRunsOnlyTheRest(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	a, v := textGen(t, e, "Slogan for {{product}}", []varspec.Spec{{Name: "product", Required: true}})
+	now := time.Now().UnixMilli()
+	// A batch cut off by a restart: one row done, one refused by the form, two not finished.
+	e.db.W.Exec(`INSERT INTO completion_batches(id, orbit_id, assistant_id, end_user, source, file_name, status, total, done, failed, columns_json, created_at)
+		VALUES ('cut', ?, ?, 'api:tester', 'api', 'x.csv', 'running', 4, 2, 1, '["product"]', ?)`, e.orbit, a.ID, now)
+	e.db.W.Exec(`INSERT INTO completion_batch_rows(batch_id, idx, inputs_json, status, answer) VALUES
+		('cut', 0, '{"product":"a"}', 'done', 'kept answer'),
+		('cut', 1, '{"product":""}', 'failed', ''),
+		('cut', 2, '{"product":"c"}', 'pending', ''),
+		('cut', 3, '{"product":"d"}', 'running', '')`)
+	p, err := e.svc.AppBatch(ctx, v, "cut", false)
+	if err != nil || p.Status != BatchInterrupted {
+		t.Fatalf("interrupted: %+v %v", p, err)
+	}
+	p, err = e.svc.AppResumeBatch(ctx, v, "cut")
+	if err != nil || p.Status != BatchRunning {
+		t.Fatalf("resume: %+v %v", p, err)
+	}
+	p = waitBatch(t, e, v, "cut", BatchDone)
+	if p.Done != 4 || p.Failed != 1 {
+		t.Fatalf("counts: %+v", p.Batch)
+	}
+	if p.Rows[0].Answer != "kept answer" || p.Rows[0].Status != RowDone {
+		t.Fatalf("a finished row ran again: %+v", p.Rows[0])
+	}
+	if p.Rows[1].Status != RowFailed {
+		t.Fatalf("a refused row was run: %+v", p.Rows[1])
+	}
+	if p.Rows[2].Answer != "echo: Slogan for c" || p.Rows[3].Answer != "echo: Slogan for d" {
+		t.Fatalf("the rest: %+v %+v", p.Rows[2], p.Rows[3])
+	}
+	// Only the two unfinished rows were run: two conversations.
+	if convs, _ := e.svc.AppConversations(ctx, v); len(convs) != 2 {
+		t.Fatalf("runs: %d", len(convs))
+	}
+	// A finished batch has nothing to resume; another end user cannot resume it.
+	if _, err := e.svc.AppResumeBatch(ctx, v, "cut"); !errors.Is(err, ErrNothingToResume) {
+		t.Fatalf("resume a finished batch: %v", err)
+	}
+	if _, err := e.svc.AppResumeBatch(ctx, APIVisitor(secretOf(t, e, a), "stranger"), "cut"); !errors.Is(err, identity.ErrNotFound) {
+		t.Fatalf("stranger resumes: %v", err)
+	}
+}
+
+func TestBatchResumeAfterStop(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	_, v := textGen(t, e, "Slogan for {{product}}", []varspec.Spec{{Name: "product", Required: true}})
+	gate := make(chan struct{})
+	e.llm.mu.Lock()
+	e.llm.hold = gate
+	e.llm.mu.Unlock()
+	rows := make([]map[string]string, 8)
+	for i := range rows {
+		rows[i] = map[string]string{"product": "p"}
+	}
+	b, err := e.svc.StartBatch(ctx, v, "slow.csv", []string{"product"}, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A running batch cannot be resumed.
+	if _, err := e.svc.AppResumeBatch(ctx, v, b.ID); !errors.Is(err, ErrNothingToResume) {
+		t.Fatalf("resume while running: %v", err)
+	}
+	if err := e.svc.AppStopBatch(ctx, v, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(gate)
+	waitBatch(t, e, v, b.ID, BatchStopped)
+	if _, err := e.svc.AppResumeBatch(ctx, v, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	p := waitBatch(t, e, v, b.ID, BatchDone)
+	if p.Done != 8 {
+		t.Fatalf("after resume: %+v", p.Batch)
+	}
+	for _, r := range p.Rows {
+		if r.Status != RowDone {
+			t.Fatalf("row left: %+v", r)
+		}
+	}
+}
+
+func TestBatchLimitIsPerKey(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	a, v := textGen(t, e, "Slogan for {{product}}", []varspec.Spec{{Name: "product", Required: true}})
+	gate := make(chan struct{})
+	e.llm.mu.Lock()
+	e.llm.hold = gate
+	e.llm.mu.Unlock()
+	rows := []map[string]string{{"product": "p"}}
+	if _, err := e.svc.StartBatch(ctx, v, "one.csv", []string{"product"}, rows); err != nil {
+		t.Fatal(err)
+	}
+	// The same key, another end user: refused, because the limit is the key's.
+	same := Visitor{keyHash: v.keyHash, user: "api:other"}
+	if _, err := e.svc.StartBatch(ctx, same, "two.csv", []string{"product"}, rows); !errors.Is(err, ErrBatchBusy) {
+		t.Fatalf("same key, other user: %v", err)
+	}
+	// Another key of the app is its own allowance.
+	other := APIVisitor(secretOf(t, e, a), "tester")
+	b, err := e.svc.StartBatch(ctx, other, "three.csv", []string{"product"}, rows)
+	if err != nil {
+		t.Fatalf("other key: %v", err)
+	}
+	close(gate)
+	waitBatch(t, e, other, b.ID, BatchDone)
+}
+
+func TestConsoleBatchRunsTheDraft(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	a, v := textGen(t, e, "Slogan for {{product}}", []varspec.Spec{{Name: "product", Required: true}})
+	// The draft changes after publishing; the console batch runs the draft.
+	cfg := a.Config
+	cfg.Prompt = "DRAFT slogan for {{product}}"
+	if _, err := e.svc.UpdateAssistant(ctx, e.orbit, e.owner, a.ID, "Slogans", cfg); err != nil {
+		t.Fatal(err)
+	}
+	specs, err := e.svc.ConsoleBatchForm(ctx, e.orbit, e.owner, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols, rows, err := ParseBatchCSV(specs, []byte("product\ntea\ncoffee\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := e.svc.ConsoleStartBatch(ctx, e.orbit, e.owner, a.ID, "c.csv", cols, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p *BatchProgress
+	for i := 0; i < 200; i++ {
+		if p, err = e.svc.ConsoleBatch(ctx, e.orbit, e.owner, a.ID, b.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		if p.Status != BatchRunning {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if p.Status != BatchDone || p.Rows[0].Answer != "echo: DRAFT slogan for tea" {
+		t.Fatalf("console batch: %+v", p)
+	}
+	// The logs mark the source as console, and the published version was not touched.
+	var source string
+	if err := e.db.R.QueryRow(`SELECT source FROM completion_batches WHERE id = ?`, b.ID).Scan(&source); err != nil || source != "console" {
+		t.Fatalf("batch source %q %v", source, err)
+	}
+	var n int
+	e.db.R.QueryRow(`SELECT COUNT(*) FROM conversations WHERE assistant_id = ? AND source = 'console' AND account_id = ?`, a.ID, e.owner).Scan(&n)
+	if n != 2 {
+		t.Fatalf("console runs in the logs: %d", n)
+	}
+	if convs, _ := e.svc.AppConversations(ctx, v); len(convs) != 0 {
+		t.Fatalf("the API user sees console runs: %d", len(convs))
+	}
+	if list, err := e.svc.ConsoleBatches(ctx, e.orbit, e.owner, a.ID); err != nil || len(list) != 1 {
+		t.Fatalf("list: %v %v", list, err)
+	}
+	// Resume of a finished batch: nothing to do.
+	if _, err := e.svc.ConsoleResumeBatch(ctx, e.orbit, e.owner, a.ID, b.ID); !errors.Is(err, ErrNothingToResume) {
+		t.Fatalf("resume: %v", err)
+	}
+
+	// A viewer cannot start or read batches; another member sees none of them.
+	viewer, err := e.ids.Register(ctx, identity.RegisterInput{Email: "vi@mercury.test", Password: "long enough", Name: "Vi"}, identity.ClientMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := e.ids.CreateInvite(ctx, e.orbit, e.owner, "vi@mercury.test", identity.RoleViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.ids.AcceptInvite(ctx, token, viewer.Account.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ConsoleBatches(ctx, e.orbit, viewer.Account.ID, a.ID); !errors.Is(err, identity.ErrForbidden) {
+		t.Fatalf("viewer: %v", err)
+	}
+	if _, err := e.svc.ConsoleStartBatch(ctx, e.orbit, viewer.Account.ID, a.ID, "c.csv", cols, rows); !errors.Is(err, identity.ErrForbidden) {
+		t.Fatalf("viewer start: %v", err)
+	}
+}

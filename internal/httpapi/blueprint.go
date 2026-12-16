@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 func (s *Server) registerBlueprints(api routeMux) {
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/apps/{appID}/blueprint", s.authed(s.exportBlueprint))
 	api.HandleFunc("POST /api/v1/orbits/{orbitID}/blueprints", s.authed(s.importBlueprint))
+	api.HandleFunc("POST /api/v1/orbits/{orbitID}/assistants/{assistantID}/duplicate", s.authed(s.duplicateAssistant))
 	s.registerTemplates(api)
 }
 
@@ -48,6 +50,12 @@ func (s *Server) orbitItems(r *http.Request, orbitID string) (blueprint.Orbit, e
 			}
 		}
 	}
+	// Skills are matched by name, like libraries.
+	if skills, err := s.d.Studio.ListSkills(r.Context(), orbitID, accountID(r)); err == nil {
+		for _, sk := range skills {
+			o.Skills = append(o.Skills, blueprint.Item{ID: sk.ID, Name: sk.Name})
+		}
+	}
 	return o, nil
 }
 
@@ -67,12 +75,24 @@ func (s *Server) exportApp(r *http.Request, orbitID, appID string) (*exported, e
 		return nil, err
 	}
 	x := &exported{kind: app.Kind, name: app.Name}
+	var appFiles []string
 	if app.Kind == launch.KindAssistant {
 		a, err := s.d.Studio.GetAssistant(r.Context(), orbitID, accountID(r), appID)
 		if err != nil {
 			return nil, err
 		}
 		x.raw, _ = json.Marshal(a.Config)
+		// The kind-specific settings travel inside the config (the kind, the
+		// profile, an agent's strategy and skills, a text generator's form,
+		// template and main variable). An agent's files do not: only their
+		// names are written, so the import can say what to attach again.
+		if a.Config.Kind == studio.KindAgent {
+			if files, err := s.d.Studio.ListAgentFiles(r.Context(), orbitID, accountID(r), appID); err == nil {
+				for _, f := range files {
+					appFiles = append(appFiles, f.Name)
+				}
+			}
+		}
 	} else {
 		f, err := s.d.Flows.Get(r.Context(), orbitID, accountID(r), appID)
 		if err != nil {
@@ -90,6 +110,7 @@ func (s *Server) exportApp(r *http.Request, orbitID, appID string) (*exported, e
 	if err != nil {
 		return nil, err
 	}
+	items.AppFiles = appFiles
 	x.file, err = blueprint.Export(app.Kind, app.Name, x.description, x.raw, site, items)
 	return x, err
 }
@@ -190,12 +211,10 @@ func (s *Server) createApp(ctx context.Context, orbitID, actor string, p *bluepr
 			}
 		}
 		cfg.Agent.Tools = tools
-		a, err := s.d.Studio.CreateAssistant(ctx, orbitID, actor, p.Name)
+		// The kind (agent, text generator) and its settings are made with the
+		// app: an app made as a plain assistant first could not change kind.
+		a, err := s.d.Studio.CreateFromConfig(ctx, orbitID, actor, p.Name, cfg)
 		if err != nil {
-			return "", err
-		}
-		if _, err := s.d.Studio.UpdateAssistant(ctx, orbitID, actor, a.ID, a.Name, cfg); err != nil {
-			_ = s.d.Studio.DeleteAssistant(ctx, orbitID, actor, a.ID)
 			return "", err
 		}
 		id = a.ID
@@ -231,4 +250,70 @@ func (s *Server) createApp(ctx context.Context, orbitID, actor string, p *bluepr
 		}
 	}
 	return id, nil
+}
+
+// duplicateAssistant copies an assistant, an agent or a text generator inside
+// its orbit: the same kind and settings (the draft; nothing is published, no
+// public link or API key is copied), the page settings, and, for an agent, its
+// files. The copy is named "<name> (copy)" unless the body gives a name.
+func (s *Server) duplicateAssistant(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := decodeJSON(r, &in); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	orbitID, actor, srcID := r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID")
+	if !s.planGate(w, r, orbitID, billing.LimitAssistants, 1) {
+		return
+	}
+	src, err := s.d.Studio.GetAssistant(r.Context(), orbitID, actor, srcID)
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = copyName(src.Name)
+	}
+	cfg := src.Config
+	a, err := s.d.Studio.CreateFromConfig(r.Context(), orbitID, actor, name, cfg)
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	undo := func() { _ = s.d.Studio.DeleteAssistant(r.Context(), orbitID, actor, a.ID) }
+	copied := 0
+	if cfg.Kind == studio.KindAgent {
+		if copied, err = s.d.Studio.CopyAgentFiles(r.Context(), orbitID, actor, srcID, a.ID); err != nil {
+			undo()
+			s.studioError(w, r, err)
+			return
+		}
+	}
+	if site, err := s.d.Launch.Site(r.Context(), orbitID, actor, srcID); err == nil {
+		if _, err := s.d.Launch.SaveSite(r.Context(), orbitID, actor, a.ID, *site); err != nil {
+			undo()
+			s.launchError(w, r, err)
+			return
+		}
+	}
+	s.publishOrbit(orbitID, "assistant.created", map[string]string{"id": a.ID})
+	s.audit(r, orbitID, "assistant.duplicate", a.ID, map[string]any{"from": srcID, "files": copied})
+	full, err := s.d.Studio.GetAssistant(r.Context(), orbitID, actor, a.ID)
+	if err != nil {
+		s.studioError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, full)
+}
+
+// copyName is the name of a copy: it stays within the 80 characters a name may have.
+func copyName(name string) string {
+	const suffix = " (copy)"
+	if r := []rune(name); len(r) > 80-len(suffix) {
+		name = string(r[:80-len(suffix)])
+	}
+	return name + suffix
 }

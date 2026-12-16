@@ -59,6 +59,50 @@
 Строки-комментарии `: ping` раз в 15 секунд держат соединение. **Остановки отдельным запросом у ассистента нет:**
 закройте соединение — сервер прекратит генерацию и сохранит частичный ответ со статусом `stopped`.
 
+#### Пачки: генератор текста по строкам CSV
+
+Один запрос — до 200 строк. Сервер ведёт пачку сам, пока вы опрашиваете её ход; закрывать соединение не нужно.
+Колонки CSV — поля формы генератора (регистр не важен, лишние колонки игнорируются, обязательные без значения по умолчанию должны быть).
+Лимиты и проверка файла те же, что на публичной странице: до 200 строк, до 512 КБ, файл проходит проверку безопасности
+(исполняемые файлы, скрипты и не-текст отклоняются с `file_rejected`).
+
+| Метод и путь | Что делает |
+| --- | --- |
+| `POST /api/v1/service/completion/batches?user=…` | запустить пачку; `201` с ходом: `{id, status, file_name, total, done, failed, columns, rows[]}` |
+| `GET /api/v1/service/completion/batches?user=…` | свои пачки (до 20, свежие сверху) и `limits: {rows, csv_kb}` |
+| `GET /api/v1/service/completion/batches/{id}?user=…` | ход: статус и строки (в строке ответ обрезан до фрагмента) |
+| `GET /api/v1/service/completion/batches/{id}/results.csv?user=…` | результаты целиком: колонки формы, `result`, `status`, `error` |
+| `POST /api/v1/service/completion/batches/{id}/stop?user=…` | остановить: строки, что ещё не начались, не запускаются; `204` |
+| `POST /api/v1/service/completion/batches/{id}/resume?user=…` | «дозапустить»: выполнить только невыполненные строки остановленной или прерванной пачки |
+| `GET /api/v1/service/completion/template.csv` | шаблон CSV: заголовок из полей формы и строка-пример |
+
+Тело запуска — любое из трёх:
+
+- `Content-Type: text/csv` — сам CSV; имя файла в `?file_name=` или в `Content-Disposition: …; filename=…`;
+- `multipart/form-data` — файл в поле `file` (необязательные поля `user`, `file_name`);
+- `application/json` — `{"file_name": "leads.csv", "csv": "product,tone\ntea,fun\n", "user": "client-42"}`.
+
+```bash
+curl -X POST "https://mercury.example/api/v1/service/completion/batches?user=client-42" \
+  -H "Authorization: Bearer mk-…" -H "Content-Type: text/csv" --data-binary @leads.csv
+curl "https://mercury.example/api/v1/service/completion/batches/$ID?user=client-42" -H "Authorization: Bearer mk-…"
+curl -o results.csv "https://mercury.example/api/v1/service/completion/batches/$ID/results.csv?user=client-42" -H "Authorization: Bearer mk-…"
+```
+
+Правила:
+
+- **Версия.** Пачка идёт по опубликованной версии, как и обычный вызов `completion`.
+- **Конечный пользователь.** `user` (по умолчанию `anonymous`) задаёт, чья это пачка: читать, останавливать и дозапускать её может только он же.
+  Каждая строка попадает в журнал приложения как обычный запуск этого пользователя с источником `api`.
+- **Одна пачка на ключ.** Пока у ключа идёт пачка (для любого `user`), следующая получает `409 batch_running`. У другого ключа того же приложения своя очередь.
+  Лимит запросов (600 в минуту на ключ) действует и здесь.
+- **Статусы пачки:** `running`, `done`, `stopped`, `interrupted`. `interrupted` — сервер перезапустили во время работы:
+  готовые строки сохранены, остальные помечены `stopped`. `resume` берёт только строки без результата (`pending`, `running`, `stopped`);
+  строки, не прошедшие проверку полей формы (`failed`), и готовые не трогаются. У пачки, которой нечего дозапускать или которая ещё идёт, ответ `409 nothing_to_resume`.
+- **IP-политики.** Эти пути входят в точку доступа `api`: если у приложения для неё заданы политики, запрос с другого адреса получит `403 ip_not_allowed`.
+- **Ошибки файла:** `422 validation` с `field: "file"` и `reason`: `empty`, `bad_csv`, `no_columns`, `missing_column`, `duplicate_column`, `no_rows`, `too_many_rows`, `too_large`;
+  `422 file_rejected` — файл не прошёл проверку безопасности; `415 unsupported_media_type` — тело не CSV, форма и не JSON.
+
 ### Процесс (`mf-…`)
 
 | Метод и путь | Что делает |
@@ -113,7 +157,7 @@
 | 401 | `invalid_api_key` | нет ключа, не тот префикс, ключ неизвестен или удалён |
 | 402 | `spend_limit_reached` | исчерпан месячный лимит расходов орбиты |
 | 404 | `not_found` | нет такого разговора у этого `user`, нет такого прогона |
-| 409 | `assistant_not_published`, `flow_not_published`, `assistant_not_configured`, `local_only` | нечего запускать или настройки не позволяют |
+| 409 | `assistant_not_published`, `flow_not_published`, `assistant_not_configured`, `local_only`, `batch_running`, `nothing_to_resume` | нечего запускать или настройки не позволяют |
 | 422 | `validation` (+ `field`, `reason`), `flow_invalid` (+ `issues`), `agent_step_limit`, `provider_key_invalid`, `egress_blocked`, … | неверные поля запроса или проблема настройки |
 | 429 | `rate_limited` (+ `Retry-After: 60`), `provider_rate_limited` | лимит запросов на ключ или лимит провайдера модели |
 | 502 | `provider_*` | провайдер модели ответил ошибкой |

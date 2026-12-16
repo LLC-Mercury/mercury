@@ -4,7 +4,7 @@ import { ApiError } from "../api";
 import type { VarSpec } from "../components/VarForm";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
-import { MAX_BATCH_ROWS, parseBatchCsv, templateCsv, type CsvResult } from "./textGenForm";
+import { MAX_BATCH_ROWS, canResume, parseBatchCsv, templateCsv, unfinishedRows, type CsvResult } from "./textGenForm";
 import { useTextGenText, type TextGenText } from "./textGenStrings";
 import type { BatchInfo, BatchProgress } from "./textGenApi";
 
@@ -14,7 +14,11 @@ export type BatchClient = {
   startBatch: (fileName: string, csv: string) => Promise<BatchProgress>;
   batch: (id: string) => Promise<BatchProgress>;
   stopBatch: (id: string) => Promise<void>;
+  /** Runs the rows that are not done of a stopped or interrupted batch; absent: no "run the rest" action. */
+  resumeBatch?: (id: string) => Promise<BatchProgress>;
   results: (id: string) => Promise<{ text: string; name: string }>;
+  /** The CSV template of the form this client runs; absent: made in the browser from the form. */
+  template?: () => Promise<{ text: string; name: string }>;
 };
 
 function save(name: string, text: string) {
@@ -34,6 +38,7 @@ export function csvProblemText(x: TextGenText, reason: string, column?: string):
 function batchErrorText(x: TextGenText, t: Parameters<typeof errorText>[0], e: unknown): string {
   if (e instanceof ApiError) {
     if (e.code === "batch_running") return x.batchRunning;
+    if (e.code === "nothing_to_resume") return x.nothingToResume;
     if (e.code === "file_rejected") return `${x.fileRejected} ${x.fileRejectedReason[e.reason ?? ""] ?? ""}`.trim();
     if (e.field === "file") return csvProblemText(x, e.reason ?? "bad_csv");
   }
@@ -122,6 +127,30 @@ export function BatchRunner({ specs, client, limit = MAX_BATCH_ROWS }: { specs: 
     }
   }
 
+  async function resume() {
+    if (!batch || !client.resumeBatch) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setBatch(await client.resumeBatch(batch.id));
+      void refreshPast();
+    } catch (e) {
+      setError(batchErrorText(x, t, e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function downloadTemplate() {
+    if (!client.template) return save("template.csv", templateCsv(specs));
+    try {
+      const r = await client.template();
+      save(r.name, r.text);
+    } catch (e) {
+      setError(batchErrorText(x, t, e));
+    }
+  }
+
   async function open(id: string) {
     try {
       setBatch(await client.batch(id));
@@ -148,7 +177,7 @@ export function BatchRunner({ specs, client, limit = MAX_BATCH_ROWS }: { specs: 
     <div className="public-batch textgen-batch">
       <p className="muted">{x.batchHint(names.join(", "), limit)}</p>
       <div className="access-actions">
-        <button type="button" className="btn btn-quiet" onClick={() => save("template.csv", templateCsv(specs))}>
+        <button type="button" className="btn btn-quiet" onClick={() => void downloadTemplate()}>
           {x.template}
         </button>
         <label className="btn btn-quiet file-pick">
@@ -179,6 +208,11 @@ export function BatchRunner({ specs, client, limit = MAX_BATCH_ROWS }: { specs: 
             {running && (
               <button type="button" className="btn btn-quiet" onClick={() => void client.stopBatch(batch.id).catch((e) => setError(batchErrorText(x, t, e)))}>
                 {x.stopBatch}
+              </button>
+            )}
+            {client.resumeBatch && !running && canResume(batch) && (
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void resume()}>
+                {x.resumeBatch(unfinishedRows(batch))}
               </button>
             )}
             {batch.done > 0 && (

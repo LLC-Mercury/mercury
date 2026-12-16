@@ -183,3 +183,20 @@ export function parseBatchCsv(specs: VarSpec[], text: string): CsvResult {
   if (rows.length === 0) return { ok: false, reason: "no_rows" };
   return { ok: true, columns, rows };
 }
+
+/** The statuses of a batch's rows that "run the rest" would run again. */
+const UNFINISHED = new Set(["pending", "running", "stopped"]);
+
+/**
+ * unfinishedRows counts the rows of a batch with no result yet (waiting, cut
+ * off by a stop or a restart). Finished rows, and rows the form refused, are not
+ * run again.
+ */
+export function unfinishedRows(b: { rows: { status: string }[] }): number {
+  return b.rows.filter((r) => UNFINISHED.has(r.status)).length;
+}
+
+/** canResume tells whether a batch offers "run the rest": it stopped or was cut off, and rows are left. */
+export function canResume(b: { status: string; rows: { status: string }[] }): boolean {
+  return (b.status === "interrupted" || b.status === "stopped") && unfinishedRows(b) > 0;
+}
