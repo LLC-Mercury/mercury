@@ -370,3 +370,67 @@ func TestRoleEventsNeedMembersArea(t *testing.T) {
 		t.Fatalf("role.updated area %q", got)
 	}
 }
+
+// A role limited to chosen items must not reach an item outside its lists by
+// pointing an app it may edit at it (an assistant's knowledge, a flow's
+// knowledge step or a step that runs another app).
+func TestRoleAllowListHoldsForReferences(t *testing.T) {
+	e := newRBACEnv(t)
+	mk := func(path string, body any) string {
+		_, b := e.do(t, "POST", e.orbit+path, e.owner, body)
+		return b["id"].(string)
+	}
+	a1 := mk("/assistants", map[string]string{"name": "Один"})
+	a2 := mk("/assistants", map[string]string{"name": "Два"})
+	l1 := mk("/libraries", map[string]any{"name": "Своя"})
+	l2 := mk("/libraries", map[string]any{"name": "Чужая"})
+	f1 := mk("/flows", map[string]any{"name": "Поток", "kind": "flow"})
+
+	role := e.makeRole(t, map[string]any{"name": "Ограниченный", "base_role": "editor",
+		"access": map[string]string{"assistants": "edit", "libraries": "edit", "flows": "edit"},
+		"only":   map[string][]string{"assistants": {a1}, "libraries": {l1}, "flows": {f1}}})
+	tok := e.member(t, e.owner, e.orbit, "ed@example.com", "editor")
+	e.assign(t, e.accountID(t, tok), role)
+
+	setLibs := func(token string, libs ...string) (int, map[string]any) {
+		_, cur := e.do(t, "GET", e.orbit+"/assistants/"+a1, token, nil)
+		cfg := cur["config"].(map[string]any)
+		cfg["knowledge"] = map[string]any{"libraries": libs}
+		resp, body := e.do(t, "PUT", e.orbit+"/assistants/"+a1, token, map[string]any{"name": "Один", "config": cfg})
+		return resp.StatusCode, body
+	}
+	if code, body := setLibs(tok, l2); code != 403 || errCode(body) != "role_forbids" {
+		t.Fatalf("assistant knowledge on a library outside the list: %d %v", code, body)
+	}
+	if code, body := setLibs(tok, l1); code != 200 {
+		t.Fatalf("assistant knowledge on a listed library: %d %v", code, body)
+	}
+	// Someone with wider access set a reference: the role can keep saving the app.
+	if code, body := setLibs(e.owner, l1, l2); code != 200 {
+		t.Fatalf("owner: %d %v", code, body)
+	}
+	if code, body := setLibs(tok, l1, l2); code != 200 {
+		t.Fatalf("saving an existing reference: %d %v", code, body)
+	}
+
+	withNode := func(token, typ string, data map[string]any) (int, map[string]any) {
+		_, cur := e.do(t, "GET", e.orbit+"/flows/"+f1, token, nil)
+		g := cur["graph"].(map[string]any)
+		g["nodes"] = append(g["nodes"].([]any), map[string]any{"id": "x", "type": typ, "title": "x", "position": map[string]any{"x": 1, "y": 1}, "data": data})
+		resp, body := e.do(t, "PATCH", e.orbit+"/flows/"+f1, token, map[string]any{"revision": cur["revision"], "graph": g})
+		return resp.StatusCode, body
+	}
+	if code, body := withNode(tok, "knowledge", map[string]any{"libraries": []string{l2}, "query": "q"}); code != 403 || errCode(body) != "role_forbids" {
+		t.Fatalf("flow knowledge step on a library outside the list: %d %v", code, body)
+	}
+	if code, body := withNode(tok, "agent_app", map[string]any{"agent_id": a2, "input": "q"}); code != 403 || errCode(body) != "role_forbids" {
+		t.Fatalf("flow step running an app outside the list: %d %v", code, body)
+	}
+	if code, body := withNode(tok, "knowledge", map[string]any{"libraries": []string{l1}, "query": "q"}); code != 200 {
+		t.Fatalf("flow knowledge step on a listed library: %d %v", code, body)
+	}
+	// Without a custom role nothing is checked.
+	if code, body := withNode(e.owner, "agent_app", map[string]any{"agent_id": a2, "input": "q"}); code != 409 && code != 200 {
+		t.Fatalf("owner flow save: %d %v", code, body)
+	}
+}
