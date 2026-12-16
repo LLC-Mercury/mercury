@@ -21,6 +21,7 @@ import {
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { ModelPicker } from "./ModelPicker";
+import { useOCRText } from "./LibraryOCR";
 import { useLibraryStructureText } from "./libraryStructureStrings";
 import "./library-structure.css";
 
@@ -296,8 +297,13 @@ export function HitMatch({ text }: { text?: string }) {
 export function useDocStatusLabel() {
   const { t } = useI18n();
   const st = useLibraryStructureText();
+  const ocr = useOCRText();
   return (doc: LibraryDocument) =>
-    doc.status === "generating"
+    doc.status === "recognizing"
+      ? doc.passages > 0
+        ? ocr.progress(doc.done, doc.passages)
+        : ocr.recognizing
+      : doc.status === "generating"
       ? doc.passages > 0
         ? st.generatingProgress(doc.done, doc.passages)
         : st.generating

@@ -174,6 +174,8 @@ export type Library = {
   embedding_model: string;
   /** Provider and model that embed while the primary one is down; the server also needs `compatible`. */
   embedding_fallback?: { credential_id: string; model: string; compatible: boolean } | null;
+  /** The vision model that reads scans and pictures; null or missing when recognition is off. */
+  ocr?: { credential_id: string; model: string } | null;
   dims: number;
   chunks: ChunkSettings;
   search: SearchSettings;
@@ -190,10 +192,12 @@ export type LibraryInput = {
   credential_id: string;
   embedding_model: string;
   embedding_fallback?: { credential_id: string; model: string; compatible: boolean };
+  /** Omitted keeps the setting; an empty credential_id and model turn recognition off. */
+  ocr?: { credential_id: string; model: string };
   chunks?: ChunkSettings;
   search?: SearchSettings;
 };
-export type DocStatus = "queued" | "parsing" | "chunking" | "generating" | "embedding" | "ready" | "paused" | "error";
+export type DocStatus = "queued" | "parsing" | "chunking" | "generating" | "recognizing" | "embedding" | "ready" | "paused" | "error";
 export type LibraryDocument = {
   id: string;
   library_id: string;

@@ -118,6 +118,13 @@ export function embedders(providers: Provider[], catalog: ProviderInfo[]) {
   );
 }
 
+/** Providers that can chat (and so may see pictures), by the catalog's capabilities. */
+export function chatProviders(providers: Provider[], catalog: ProviderInfo[]) {
+  return providers.filter((p) =>
+    catalog.find((c) => c.kind === p.kind)?.capabilities.includes("chat"),
+  );
+}
+
 function CreateLibrary(props: {
   orbit: Orbit;
   providers: Provider[];
