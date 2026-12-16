@@ -219,3 +219,25 @@ func readSSEBytes(t *testing.T, b []byte) [][2]string {
 	t.Helper()
 	return readSSE(t, &http.Response{Body: io.NopCloser(bytes.NewReader(b))})
 }
+
+func TestKeyListsAreForEditors(t *testing.T) {
+	e := newTemplatesEnv(t)
+	_, a := e.do(t, "POST", "/api/v1/auth/register", "", map[string]string{"email": "ann@example.com", "password": "correct horse", "name": "Ann"})
+	owner := a["access_token"].(string)
+	_, list := e.do(t, "GET", "/api/v1/orbits", owner, nil)
+	orbit := "/api/v1/orbits/" + list["data"].([]any)[0].(map[string]any)["id"].(string)
+	viewer := e.member(t, owner, orbit, "vi@example.com", "viewer")
+	editor := e.member(t, owner, orbit, "ed@example.com", "editor")
+	_, asst := e.do(t, "POST", orbit+"/assistants", owner, map[string]string{"name": "Support"})
+	_, f := e.do(t, "POST", orbit+"/flows", owner, map[string]string{"name": "Greeter", "kind": "flow"})
+	for _, path := range []string{orbit + "/assistants/" + asst["id"].(string) + "/api-keys", orbit + "/flows/" + f["id"].(string) + "/api-keys"} {
+		e.do(t, "POST", path, owner, map[string]string{"name": "k"})
+		if resp, _ := e.do(t, "GET", path, viewer, nil); resp.StatusCode != 403 {
+			t.Fatalf("viewer %s: %d", path, resp.StatusCode)
+		}
+		resp, body := e.do(t, "GET", path, editor, nil)
+		if resp.StatusCode != 200 || len(body["data"].([]any)) != 1 {
+			t.Fatalf("editor %s: %d %v", path, resp.StatusCode, body)
+		}
+	}
+}

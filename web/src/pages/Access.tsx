@@ -188,9 +188,11 @@ export function ApiKeys({
   });
 
   useEffect(() => {
+    // The server lists keys for editors only.
+    if (!canEdit) return;
     ops.list().then(setKeys, (e) => onError(errorText(t, e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ops.id]);
+  }, [ops.id, canEdit]);
 
   async function create(e: FormEvent) {
     e.preventDefault();

@@ -307,7 +307,7 @@ func (s *Service) CreateAPIKey(ctx context.Context, orbitID, actor, assistantID,
 
 // ListAPIKeys returns the assistant's keys without their secrets.
 func (s *Service) ListAPIKeys(ctx context.Context, orbitID, actor, assistantID string) ([]APIKey, error) {
-	if _, err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+	if _, err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return nil, err
 	}
 	if _, err := s.assistant(ctx, orbitID, assistantID); err != nil {
