@@ -16,10 +16,13 @@ import (
 	"fmt"
 	"io/fs"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -167,9 +170,24 @@ func (db *DB) Close() error {
 // Tx runs fn inside a write transaction. On SQLite it is BEGIN IMMEDIATE on
 // the single writer connection. On PostgreSQL it is a SERIALIZABLE transaction
 // (unless Options.Isolation says otherwise) that is run again from the start
-// when the database reports a serialization failure or a deadlock, so fn must
-// be safe to repeat: do the database work in it and nothing that cannot be undone.
+// when the database reports a serialization failure or a deadlock.
+//
+// fn MUST be safe to run more than once: it may touch the database through tx
+// and nothing else that outlives the attempt. Do not append to or fill a slice
+// or map declared outside fn, bump an outer counter, send on a channel,
+// publish an event, write or delete a file or blob, update a cache, or call
+// the network or a model inside fn. Reset such state at the top of fn or build
+// it locally and assign it after Tx returns; do effects that must happen once
+// after Tx returns nil; make effects that must stay inside idempotent.
+// SetRetryDrill (tests) runs every fn twice to catch violations on SQLite.
 func (db *DB) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	if retryDrill.Load() {
+		// The first attempt behaves as if it hit SQLSTATE 40001: it runs, then
+		// is rolled back. The real attempt below is the retry.
+		if err := db.txDrill(ctx, fn); err != nil {
+			return err
+		}
+	}
 	if db.Dialect != Postgres {
 		return db.txOnce(ctx, nil, fn)
 	}
@@ -186,6 +204,40 @@ func (db *DB) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		case <-time.After(wait + time.Duration(rand.Int64N(int64(wait)+1))):
 		}
 	}
+}
+
+// retryDrill is the test-only switch behind SetRetryDrill. It is off unless a
+// test binary starts with MERCURY_TX_RETRY_DRILL=1 or calls SetRetryDrill.
+var retryDrill atomic.Bool
+
+func init() {
+	// testing.Testing() keeps the environment variable inert in real binaries.
+	if testing.Testing() && os.Getenv("MERCURY_TX_RETRY_DRILL") == "1" {
+		retryDrill.Store(true)
+	}
+}
+
+// SetRetryDrill turns the retry drill on or off and returns the previous
+// setting. While on, every Tx runs fn once and rolls that attempt back as a
+// serialization failure would, then runs it again and commits, on any
+// dialect. A closure that is not retry-safe then fails deterministically. For
+// tests only; the cost when off is one atomic load.
+func SetRetryDrill(on bool) (was bool) { return retryDrill.Swap(on) }
+
+// txDrill runs fn in a transaction and always rolls it back. An error from fn
+// is returned as it would be on a real attempt.
+func (db *DB) txDrill(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	var opts *sql.TxOptions
+	if db.Dialect == Postgres {
+		opts = &sql.TxOptions{Isolation: db.isolation}
+	}
+	tx, err := db.W.BeginTx(ctx, opts)
+	if err != nil {
+		return err
+	}
+	err = fn(tx)
+	_ = tx.Rollback()
+	return err
 }
 
 func (db *DB) txOnce(ctx context.Context, opts *sql.TxOptions, fn func(tx *sql.Tx) error) error {
