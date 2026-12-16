@@ -14,7 +14,9 @@ import (
 
 type brokenStore struct{ blob.Store }
 
-func (brokenStore) Ping(context.Context) error { return errors.New("endpoint http://10.0.0.5:9000 refused") }
+func (brokenStore) Ping(context.Context) error {
+	return errors.New("endpoint http://10.0.0.5:9000 refused")
+}
 
 func readyz(t *testing.T, e *env) (int, map[string]any, string) {
 	t.Helper()
