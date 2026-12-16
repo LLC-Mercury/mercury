@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mercury/internal/identity"
 	"net/http"
 	"strconv"
 	"strings"
@@ -47,6 +48,16 @@ func (s *Server) flowRoutes(api routeMux) {
 }
 
 func (s *Server) flowKeys(w http.ResponseWriter, r *http.Request) {
+	// Key prefixes are for those who manage keys: editors and above.
+	role, err := s.d.Identity.Role(r.Context(), r.PathValue("orbitID"), accountID(r))
+	if err != nil {
+		s.identityError(w, r, err)
+		return
+	}
+	if role == identity.RoleViewer {
+		s.identityError(w, r, identity.ErrForbidden)
+		return
+	}
 	list, err := s.d.Flows.Keys(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("flowID"))
 	if err != nil {
 		s.flowError(w, r, err)

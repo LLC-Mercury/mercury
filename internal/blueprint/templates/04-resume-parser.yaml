@@ -9,7 +9,7 @@ gallery:
   description:
     ru: "По ссылке на файл резюме (PDF, DOCX, страница) читает документ и достаёт имя, должность, опыт, навыки и контакты в аккуратные поля. Подходит для первичного отбора."
     en: "Takes a link to a resume file (PDF, DOCX, web page), reads it and extracts name, role, experience, skills and contacts into clean fields. A good first pass for screening."
-  tags: [резюме, извлечение полей, документ]
+  tags: [{ru: "резюме", en: "resumes"}, {ru: "извлечение полей", en: "field extraction"}, {ru: "документ", en: "document"}]
   needs: [chat_model]
 graph:
   nodes:

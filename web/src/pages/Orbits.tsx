@@ -444,6 +444,14 @@ function OrbitDetail(props: {
   }, [perms.perms, tab]);
   const panel = (area: Area): Orbit => perms.orbitFor(orbit, area);
 
+  // The strip scrolls sideways when there are many tabs: keep the active one in view.
+  useEffect(() => {
+    const el = document.getElementById(`tab-${tab}`);
+    if (!el || typeof el.scrollIntoView !== "function") return;
+    const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: calm ? "auto" : "smooth" });
+  }, [tab, tabs.length]);
+
   return (
     <>
       <div className="detail-head">

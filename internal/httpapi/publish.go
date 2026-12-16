@@ -197,7 +197,7 @@ func (s *Server) appChat(w http.ResponseWriter, r *http.Request, v studio.Visito
 		s.studioError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, chatPayload(r, res))
 }
 
 func (s *Server) appConversations(w http.ResponseWriter, r *http.Request, v studio.Visitor) {

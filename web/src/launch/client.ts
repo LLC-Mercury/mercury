@@ -132,7 +132,7 @@ export type Turn = {
 };
 export type LogQuery = { app?: string; source?: string; rating?: string; status?: string; q?: string; before?: number; before_id?: string; limit?: number };
 
-export type BlueprintWarning = { what: string; name: string; kind?: string; matched_name?: string };
+export type BlueprintWarning = { what: string; name: string; kind?: string; matched_name?: string; message?: string };
 export type ImportResult = { kind: AppKind; id: string; name: string; warnings: BlueprintWarning[] };
 
 const orbit = (id: string) => `/api/v1/orbits/${id}`;

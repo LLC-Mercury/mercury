@@ -68,6 +68,52 @@ func (t Text) Both() Text {
 	return t
 }
 
+// Tag is a card's label in two languages. A file may write a tag as plain text
+// (kept for the language it is written in) or as {ru: ..., en: ...}.
+type Tag Text
+
+// UnmarshalYAML reads a plain string or a ru/en pair.
+func (t *Tag) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		var s string
+		if err := n.Decode(&s); err != nil {
+			return err
+		}
+		*t = Tag{RU: s}
+		if !hasCyrillic(s) {
+			t.EN = s // a Latin label (csv, faq) reads the same in both
+		}
+		return nil
+	}
+	var x Text
+	if err := n.Decode(&x); err != nil {
+		return err
+	}
+	*t = Tag(x)
+	return nil
+}
+
+func hasCyrillic(s string) bool {
+	for _, r := range s {
+		if r >= 0x400 && r <= 0x52F {
+			return true
+		}
+	}
+	return false
+}
+
+// For returns the tag in lang, or "" when it has none in that language:
+// the card then leaves it out instead of showing another language.
+func (t Tag) For(lang string) string {
+	if lang == "en" {
+		return strings.TrimSpace(t.EN)
+	}
+	if s := strings.TrimSpace(t.RU); s != "" {
+		return s
+	}
+	return strings.TrimSpace(t.EN)
+}
+
 // Setup is something the person must still do after the template is used and
 // that no import can do for them (a trigger, a recipient, a document).
 type Setup struct {
@@ -88,7 +134,7 @@ type Gallery struct {
 	Category    string       `yaml:"category" json:"category"`
 	Title       Text         `yaml:"title" json:"title"`
 	Description Text         `yaml:"description" json:"description"`
-	Tags        []string     `yaml:"tags,omitempty" json:"tags"`
+	Tags        []Tag        `yaml:"tags,omitempty" json:"tags"`
 	Needs       []string     `yaml:"needs,omitempty" json:"needs"`
 	Setup       []Setup      `yaml:"setup,omitempty" json:"setup,omitempty"`
 	Library     *LibrarySpec `yaml:"library,omitempty" json:"library,omitempty"`
@@ -162,7 +208,13 @@ func ParseTemplate(data []byte, source string) (*Template, error) {
 	}
 	g.Title, g.Description = g.Title.Both(), g.Description.Both()
 	if g.Tags == nil {
-		g.Tags = []string{}
+		g.Tags = []Tag{}
+	}
+	for i := range g.Tags {
+		// A tag with no Russian side reads the same in the Russian page.
+		if strings.TrimSpace(g.Tags[i].RU) == "" {
+			g.Tags[i].RU = g.Tags[i].EN
+		}
 	}
 	if g.Needs == nil {
 		g.Needs = []string{}

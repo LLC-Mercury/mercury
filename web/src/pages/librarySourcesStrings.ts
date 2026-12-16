@@ -87,7 +87,7 @@ const ru = {
   badge: { web: "Сайт", notion: "Notion", gdrive: "Drive" } as Record<string, string>,
   openPage: "Открыть страницу",
   errors: {
-    egress_blocked: "Адрес во внутренней сети. Такие адреса открываются, только если на сервере включён MERCURY_ALLOW_PRIVATE_EGRESS.",
+    egress_blocked: "Адрес во внутренней сети. Адреса локальной сети открываются, только если на сервере включён MERCURY_ALLOW_PRIVATE_EGRESS; адреса link-local и метаданных облака закрыты всегда.",
     robots_disallowed: "Сайт запретил обход этой страницы в robots.txt.",
     fetch_failed: "Не удалось открыть стартовую страницу.",
     page_too_large: "Стартовая страница больше 5 МБ.",
@@ -233,7 +233,7 @@ const en: typeof ru = {
   badge: { web: "Website", notion: "Notion", gdrive: "Drive" },
   openPage: "Open the page",
   errors: {
-    egress_blocked: "The address is in a private network. Such addresses open only when the server sets MERCURY_ALLOW_PRIVATE_EGRESS.",
+    egress_blocked: "The address is in a private network. Local addresses open only when the server sets MERCURY_ALLOW_PRIVATE_EGRESS; link-local and cloud-metadata addresses are always blocked.",
     robots_disallowed: "The site's robots.txt does not allow crawling this page.",
     fetch_failed: "Could not open the start page.",
     page_too_large: "The start page is larger than 5 MB.",

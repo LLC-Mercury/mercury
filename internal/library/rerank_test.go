@@ -279,12 +279,21 @@ func TestRerankModel(t *testing.T) {
 	if got := names(res.Hits); got[0] != "answer.txt" || res.Hits[0].FirstRank != 6 {
 		t.Fatalf("20 candidates: %v %+v", got, res.Hits[0])
 	}
-	// Clients that do not send rerank settings keep them.
+	// A search object without rerank replaces the old one whole: rerank is off.
 	plain := lib.Search
 	plain.Rerank = nil
 	l2, err := e.s.UpdateLibrary(ctx, e.orbit, lib.ID, "owner", LibraryInput{Name: lib.Name, Search: &plain})
-	if err != nil || l2.Search.Rerank == nil || l2.Search.Rerank.Mode != RerankModel {
-		t.Fatalf("rerank lost on save: %+v %v", l2.Search.Rerank, err)
+	if err != nil || l2.Search.Rerank.On() {
+		t.Fatalf("rerank kept on a save without it: %+v %v", l2.Search.Rerank, err)
+	}
+	// No search object at all leaves the settings alone.
+	plain.Rerank = &RerankSettings{Mode: RerankModel, CredentialID: lib.Search.Rerank.CredentialID, Model: lib.Search.Rerank.Model}
+	if _, err = e.s.UpdateLibrary(ctx, e.orbit, lib.ID, "owner", LibraryInput{Name: lib.Name, Search: &plain}); err != nil {
+		t.Fatal(err)
+	}
+	l2, err = e.s.UpdateLibrary(ctx, e.orbit, lib.ID, "owner", LibraryInput{Name: lib.Name})
+	if err != nil || !l2.Search.Rerank.On() {
+		t.Fatalf("rerank lost on a save without search: %+v %v", l2.Search.Rerank, err)
 	}
 	plain.Rerank = &RerankSettings{Mode: RerankOff}
 	l2, _ = e.s.UpdateLibrary(ctx, e.orbit, lib.ID, "owner", LibraryInput{Name: lib.Name, Search: &plain})

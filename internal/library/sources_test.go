@@ -440,7 +440,7 @@ func TestWebSourceErrors(t *testing.T) {
 	}
 	_, err := e.s.PreviewSource(ctx, e.orbit, lib, "editor", SourceInput{Kind: "web", Config: json.RawMessage(`{"url":"` + s.srv.URL + `/docs/"}`)})
 	var se *SourceError
-	if !errors.As(err, &se) || se.Code != "egress_blocked" {
+	if !errors.As(err, &se) || se.Code != "egress_blocked" || !strings.Contains(se.Message, "always blocked") {
 		t.Fatalf("private preview: %v", err)
 	}
 

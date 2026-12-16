@@ -9,7 +9,7 @@ gallery:
   description:
     ru: "Читает страницы из вашего списка (новости, блоги конкурентов, релизы), кратко пересказывает каждую и собирает общий дайджест. Запускайте по расписанию: триггер настраивается после импорта."
     en: "Reads the pages on your list (news, competitor blogs, release notes), summarises each and builds one digest. Run it on a schedule: the trigger is configured after import."
-  tags: [расписание, дайджест, мониторинг]
+  tags: [{ru: "расписание", en: "schedule"}, {ru: "дайджест", en: "digest"}, {ru: "мониторинг", en: "monitoring"}]
   needs: [chat_model]
   setup:
     - code: trigger

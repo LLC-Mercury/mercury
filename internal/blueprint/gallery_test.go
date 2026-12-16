@@ -242,3 +242,40 @@ func TestRemoteCatalogLimits(t *testing.T) {
 		t.Fatal("loopback was reachable")
 	}
 }
+
+func TestTagsFollowTheLanguage(t *testing.T) {
+	list, err := blueprint.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tpl := range list {
+		for _, tag := range tpl.Tags {
+			if en := tag.For("en"); en == "" || strings.ContainsAny(en, "абвгдеёжзийклмнопрстуфхцчшщъыьэюя") {
+				t.Errorf("%s: tag %+v has no English text", tpl.ID, tag)
+			}
+			if tag.For("ru") == "" {
+				t.Errorf("%s: tag %+v has no Russian text", tpl.ID, tag)
+			}
+		}
+	}
+	// A plain tag of a remote template stays in the language it is written in.
+	file := `mercury: blueprint/1
+kind: assistant
+name: X
+config: {prompt: hi}
+gallery:
+  id: x
+  category: support
+  title: {ru: "Х", en: "X"}
+  description: {ru: "Описание", en: "Description"}
+  tags: [письма, csv, {ru: "чат", en: "chat"}]
+`
+	tpl, err := blueprint.ParseTemplate([]byte(file), "remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tpl.Tags) != 3 || tpl.Tags[0].For("en") != "" || tpl.Tags[0].For("ru") != "письма" ||
+		tpl.Tags[1].For("en") != "csv" || tpl.Tags[2].For("en") != "chat" || tpl.Tags[2].For("ru") != "чат" {
+		t.Fatalf("tags %+v", tpl.Tags)
+	}
+}

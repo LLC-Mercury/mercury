@@ -63,6 +63,13 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many requests for this key, try again in a minute")
 		return
 	}
+	// A key that does not exist or was revoked is refused for the transport,
+	// like a missing one, not answered per method inside a 200.
+	if _, err := s.mcpTool(r, secret); errors.Is(err, studio.ErrBadAPIKey) || errors.Is(err, flow.ErrBadAPIKey) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="mercury"`)
+		writeError(w, http.StatusUnauthorized, "invalid_api_key", "the API key is invalid or revoked")
+		return
+	}
 	s.serveMCP(w, r, mcpBackend{
 		tool: func() (*mcpTool, error) { return s.mcpTool(r, secret) },
 		call: func(args map[string]any) map[string]any { return s.mcpCall(r, secret, args) },

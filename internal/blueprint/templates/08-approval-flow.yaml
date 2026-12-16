@@ -9,7 +9,7 @@ gallery:
   description:
     ru: "Модель пишет черновик ответа клиенту, процесс останавливается на шаге «Ждать человека», менеджер соглашается, правит текст или отклоняет. Если никто не ответил за сутки, процесс завершается отдельным исходом."
     en: "The model drafts a reply to a customer, the flow pauses on a Wait for a person step and a manager approves, edits or rejects it. If nobody answers within a day the flow ends with its own outcome."
-  tags: [согласование, человек в цикле, продажи]
+  tags: [{ru: "согласование", en: "approval"}, {ru: "человек в цикле", en: "human in the loop"}, {ru: "продажи", en: "sales"}]
   needs: [chat_model]
   setup:
     - code: notify

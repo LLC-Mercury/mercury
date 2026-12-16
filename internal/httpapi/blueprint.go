@@ -13,6 +13,7 @@ import (
 	"mercury/internal/billing"
 	"mercury/internal/blueprint"
 	"mercury/internal/flow"
+	"mercury/internal/identity"
 	"mercury/internal/launch"
 	"mercury/internal/studio"
 )
@@ -210,8 +211,15 @@ func (s *Server) createApp(ctx context.Context, orbitID, actor string, p *bluepr
 	}
 	if len(p.Site) > 0 {
 		var site launch.Site
-		if json.Unmarshal(p.Site, &site) == nil {
-			_, _ = s.d.Launch.SaveSite(ctx, orbitID, actor, id, site)
+		if err := json.Unmarshal(p.Site, &site); err != nil {
+			p.Warnings = append(p.Warnings, blueprint.Warning{What: "site", Name: "settings", Message: "the page settings in the file are broken"})
+		} else if _, err := s.d.Launch.SaveSite(ctx, orbitID, actor, id, site); err != nil {
+			msg := err.Error()
+			var ve *identity.ValidationError
+			if errors.As(err, &ve) {
+				msg = ve.Field + ": " + ve.Message
+			}
+			p.Warnings = append(p.Warnings, blueprint.Warning{What: "site", Name: "settings", Message: msg})
 		}
 	}
 	return id, nil

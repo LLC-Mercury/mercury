@@ -9,7 +9,7 @@ gallery:
   description:
     ru: "Вставляете расшифровку созвона или заметки. Получаете краткое резюме, принятые решения, задачи с ответственными и открытые вопросы — готовым текстом."
     en: "Paste a call transcript or notes. Get a short summary, decisions, action items with owners and open questions as ready text."
-  tags: [встречи, резюме, протокол]
+  tags: [{ru: "встречи", en: "meetings"}, {ru: "резюме", en: "summary"}, {ru: "протокол", en: "minutes"}]
   needs: [chat_model]
 graph:
   nodes:

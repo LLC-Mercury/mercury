@@ -77,6 +77,11 @@ func (s *Service) require(ctx context.Context, orbitID, actor, min string) error
 	return nil
 }
 
+// RequireEditor fails with ErrForbidden unless the actor may edit the orbit.
+func (s *Service) RequireEditor(ctx context.Context, orbitID, actor string) error {
+	return s.require(ctx, orbitID, actor, identity.RoleEditor)
+}
+
 func validation(field, reason, msg string) error {
 	return &identity.ValidationError{Field: field, Reason: reason, Message: msg}
 }

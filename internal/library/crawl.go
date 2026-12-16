@@ -499,7 +499,7 @@ func (c *crawler) inScope(u *url.URL) bool {
 }
 
 var errBlockedPrivate = &SourceError{Code: "egress_blocked",
-	Message: "the address is in a private network; such addresses are allowed only when the instance sets MERCURY_ALLOW_PRIVATE_EGRESS"}
+	Message: "the address is in a private network: local addresses are open only when the instance sets MERCURY_ALLOW_PRIVATE_EGRESS, and link-local and cloud-metadata addresses are always blocked"}
 
 // get fetches one URL within the page limits. Pages (accept set) do not
 // follow redirects; robots.txt and sitemaps do.

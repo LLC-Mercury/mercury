@@ -9,7 +9,7 @@ gallery:
   description:
     ru: "Переводит текст на выбранный язык, соблюдая ваши термины (по одному на строку: «исходный = перевод»), и вторым проходом проверяет, что глоссарий не нарушен."
     en: "Translates text into the chosen language, keeping your terms (one per line: «source = translation»), then makes a second pass to check the glossary was respected."
-  tags: [перевод, глоссарий, локализация]
+  tags: [{ru: "перевод", en: "translation"}, {ru: "глоссарий", en: "glossary"}, {ru: "локализация", en: "localization"}]
   needs: [chat_model]
 graph:
   nodes:

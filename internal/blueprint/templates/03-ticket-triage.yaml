@@ -9,7 +9,7 @@ gallery:
   description:
     ru: "Читает письмо или обращение, определяет тип (ошибка, оплата, вопрос, спам) и пишет подходящий черновик ответа. Результат можно забирать по API или из триггера."
     en: "Reads an email or ticket, decides its type (bug, billing, question, spam) and writes a fitting draft reply. Take the result through the API or a trigger."
-  tags: [письма, классификатор, ветки]
+  tags: [{ru: "письма", en: "email"}, {ru: "классификатор", en: "classifier"}, {ru: "ветки", en: "branches"}]
   needs: [chat_model]
 graph:
   nodes:

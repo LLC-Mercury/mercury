@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -90,14 +91,43 @@ func (s *Server) embedScript(w http.ResponseWriter, r *http.Request) {
 		h.Add("Vary", "Accept-Encoding")
 		accept := r.Header.Get("Accept-Encoding")
 		for _, enc := range []struct{ key, name string }{{"br", "br"}, {"gzip", "gzip"}} {
-			if z := s.d.EmbedJS[enc.key]; len(z) > 0 && strings.Contains(accept, enc.name) {
+			if z := s.d.EmbedJS[enc.key]; len(z) > 0 && acceptsEncoding(accept, enc.name) {
 				h.Set("Content-Encoding", enc.name)
 				body = z
 				break
 			}
 		}
 	}
+	h.Set("Content-Length", strconv.Itoa(len(body)))
 	_, _ = w.Write(body)
+}
+
+// acceptsEncoding reports whether an Accept-Encoding header allows coding:
+// listed with a q above 0, or covered by a "*" that is not q=0.
+func acceptsEncoding(header, coding string) bool {
+	star, seen := false, false
+	for _, part := range strings.Split(header, ",") {
+		name, params, _ := strings.Cut(part, ";")
+		name = strings.ToLower(strings.TrimSpace(name))
+		q := 1.0
+		for _, p := range strings.Split(params, ";") {
+			k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
+			if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+				if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+					q = f
+				} else {
+					q = 0
+				}
+			}
+		}
+		switch name {
+		case coding:
+			return q > 0
+		case "*":
+			star, seen = q > 0, true
+		}
+	}
+	return seen && star
 }
 
 // framable reports pages other sites may show in a frame: public app pages.
