@@ -591,6 +591,7 @@ func TestRecoverStuckSource(t *testing.T) {
 	e := setupSources(t, true, "")
 	lib := e.library(t)
 	src := e.addWeb(t, lib, map[string]any{"url": s.srv.URL + "/docs/b", "max_depth": 0})
+	e.waitNoLiveJobs(t)
 	if _, err := e.db.W.Exec(`UPDATE library_sources SET status = 'syncing', updated_at = ? WHERE id = ?`, e.now.Now().UnixMilli(), src.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -607,6 +608,27 @@ func TestRecoverStuckSource(t *testing.T) {
 	got, _ := e.s.source(context.Background(), e.orbit, lib, src.ID)
 	if got.Status != "error" || !strings.HasPrefix(got.Error, "interrupted") {
 		t.Fatalf("stuck source: %s %q", got.Status, got.Error)
+	}
+}
+
+// waitNoLiveJobs waits until no job is queued or running. A source turns idle
+// a moment before its sync job is marked done, and a live job rightly keeps
+// the source from being recovered or taken over.
+func (e *srcEnv) waitNoLiveJobs(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var live int
+		if err := e.db.R.QueryRow(`SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running')`).Scan(&live); err != nil {
+			t.Fatal(err)
+		}
+		if live == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d jobs still live", live)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -627,6 +649,7 @@ func TestSyncHeartbeat(t *testing.T) {
 	ctx := context.Background()
 	lib := e.library(t)
 	src := e.addWeb(t, lib, map[string]any{"url": s.srv.URL + "/docs/b", "max_depth": 0})
+	e.waitNoLiveJobs(t)
 	if _, err := e.db.W.Exec(`UPDATE library_sources SET status = 'syncing', updated_at = ? WHERE id = ?`, e.now.Now().UnixMilli(), src.ID); err != nil {
 		t.Fatal(err)
 	}
