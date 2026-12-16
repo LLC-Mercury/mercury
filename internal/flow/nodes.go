@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -917,7 +918,7 @@ func (t *toolNode) check(c *checker, n *cnode, cg *compiled) {
 }
 
 func (t *toolNode) outputs(*cnode) []Output {
-	return []Output{{"text", "string"}, {"json", "any"}}
+	return []Output{{"text", "string"}, {"json", "any"}, {"status", "number"}}
 }
 func (t *toolNode) handles() []string { return plainHandle }
 
@@ -938,10 +939,30 @@ func (t *toolNode) run(ctx context.Context, x *exec) (*result, error) {
 	if failed {
 		return res, &codedError{"tool_error", firstChars(text, 2000)}
 	}
-	out := map[string]any{"text": text, "json": nil}
-	if v, ok := parseJSONValue(text); ok {
+	out := map[string]any{"text": text, "json": nil, "status": nil}
+	body := text
+	if code, rest, ok := splitHTTPStatus(text); ok {
+		out["status"] = float64(code)
+		body = rest
+	}
+	if v, ok := parseJSONValue(body); ok {
 		out["json"] = v
 	}
 	res.outputs = out
 	return res, nil
+}
+
+// splitHTTPStatus separates the "HTTP <code>" first line that OpenAPI
+// connectors put before the response body.
+func splitHTTPStatus(text string) (int, string, bool) {
+	line, rest, _ := strings.Cut(text, "\n")
+	code, ok := strings.CutPrefix(strings.TrimSpace(line), "HTTP ")
+	if !ok {
+		return 0, text, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(code))
+	if err != nil || n < 100 || n > 599 {
+		return 0, text, false
+	}
+	return n, rest, true
 }

@@ -41,6 +41,8 @@ type fakeServices struct {
 	honorCtx bool
 	// lastSearch is the last knowledge search a step made.
 	lastSearch SearchCall
+	// httpStatic records the staticHost argument of every HTTP call.
+	httpStatic []bool
 }
 
 func (f *fakeServices) Generate(ctx context.Context, c GenerateCall) (*GenerateResult, error) {
@@ -93,10 +95,18 @@ func (f *fakeServices) Tool(ctx context.Context, orbitID, connector, tool string
 	if tool == "broken" {
 		return "it broke", true, nil
 	}
+	if tool == "openapi" {
+		return "HTTP 200\n{\"city\":\"Paris\",\"temp\":21}", false, nil
+	}
 	return string(b), false, nil
 }
 
-func (f *fakeServices) HTTP(bool) HTTPDoer { return http.DefaultClient }
+func (f *fakeServices) HTTP(static bool) HTTPDoer {
+	f.mu.Lock()
+	f.httpStatic = append(f.httpStatic, static)
+	f.mu.Unlock()
+	return http.DefaultClient
+}
 
 func (f *fakeServices) Code(ctx context.Context, code string, input map[string]any, timeout time.Duration) (map[string]any, string, error) {
 	res, err := f.box.Run(ctx, code, input, timeout)
@@ -831,4 +841,135 @@ func TestStopOwnRunAsViewer(t *testing.T) {
 	}
 	close(release)
 	<-done
+}
+
+func TestToolOpenAPIStatusLine(t *testing.T) {
+	s, _, _ := setup(t)
+	g := &Graph{
+		Nodes: []Node{
+			node("start", "start", startNode{}),
+			node("tl", "tool", toolNode{Connector: "c", Tool: "openapi"}),
+			node("end", "end", endNode{Outputs: []NamedValue{
+				{Name: "temp", Value: "{{tl.json.temp}}"}, {Name: "status", Value: "{{tl.status}}"}}}),
+		},
+		Edges: []Edge{edge("start", "", "tl"), edge("tl", "", "end")},
+	}
+	id := create(t, s, "flow", g)
+	res, err := s.Run(context.Background(), "o1", "vw", id, RunInput{}, nil, func(Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != "succeeded" || fmt.Sprint(res.Outputs["temp"]) != "21" || fmt.Sprint(res.Outputs["status"]) != "200" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestSaveNullGraph(t *testing.T) {
+	s, _, _ := setup(t)
+	ctx := context.Background()
+	g := &Graph{Nodes: []Node{node("start", "start", startNode{})}, Edges: []Edge{}}
+	id := create(t, s, "flow", g)
+	f, _ := s.Get(ctx, "o1", "ed", id)
+	bb, _ := json.Marshal(f.Graph)
+	before := string(bb)
+	f, err := s.Save(ctx, "o1", "ed", id, SaveInput{Graph: json.RawMessage("null"), Revision: f.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ab, _ := json.Marshal(f.Graph); string(ab) != before {
+		t.Fatalf("null graph changed the draft: %s", ab)
+	}
+	_, err = s.Save(ctx, "o1", "ed", id, SaveInput{Graph: json.RawMessage(`{"nodes":null,"edges":null}`), Revision: f.Revision})
+	var ve *identity.ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("want validation error, got %v", err)
+	}
+	f, _ = s.Get(ctx, "o1", "ed", id)
+	if ab, _ := json.Marshal(f.Graph); string(ab) != before {
+		t.Fatalf("draft changed: %s", ab)
+	}
+}
+
+func TestRefsFiltersAndIndexes(t *testing.T) {
+	start := node("start", "start", startNode{Inputs: []InputField{{Name: "t", Type: "text"}, {Name: "l", Type: "text"}}})
+	mk := func(tpl string) Graph {
+		return Graph{Nodes: []Node{start, node("a", "template", templateNode{Template: tpl})},
+			Edges: []Edge{edge("start", "", "a")}}
+	}
+	warns := func(tpl string) int {
+		g := mk(tpl)
+		n := 0
+		for _, i := range Check(&g, "flow") {
+			if i.Code == "unknown_ref" {
+				n++
+			}
+		}
+		return n
+	}
+	for _, tpl := range []string{`{{ start.t|upper }}`, `{{ start.t | upper }}`, `{{ start.l[0] }}`, `{{ start.l["k"].x }}`, `{{start.t|join(", ")}}`} {
+		if n := warns(tpl); n != 0 {
+			t.Errorf("%s: %d false warnings", tpl, n)
+		}
+	}
+	if n := warns(`{{ start.nope|upper }}`); n != 1 {
+		t.Errorf("a real unknown output should still warn, got %d", n)
+	}
+	if r := Refs(`{{ start.l[0].name | upper }}`); len(r) != 1 || r[0].String() != "start.l.name" {
+		t.Errorf("refs %v", r)
+	}
+}
+
+func TestPublishUnchangedKeepsVersion(t *testing.T) {
+	s, _, _ := setup(t)
+	ctx := context.Background()
+	g := &Graph{Nodes: []Node{node("start", "start", startNode{}), node("end", "end", endNode{})},
+		Edges: []Edge{edge("start", "", "end")}}
+	id := create(t, s, "flow", g)
+	first, err := s.Publish(ctx, "o1", "ed", id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Publish(ctx, "o1", "ed", id, "again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Changed || second.Live.ID != first.Live.ID || second.Live.Number != first.Live.Number {
+		t.Fatalf("live %+v then %+v", first.Live, second.Live)
+	}
+	vs, _ := s.Versions(ctx, "o1", "ed", id)
+	if len(vs) != 1 {
+		t.Fatalf("%d versions, want 1", len(vs))
+	}
+}
+
+func TestCheckRetryRange(t *testing.T) {
+	mk := func(r Retry) Graph {
+		a := node("a", "variables", variablesNode{Vars: []NamedValue{{Name: "v", Value: "1"}}})
+		a.Retry = &r
+		return Graph{Nodes: []Node{node("start", "start", startNode{}), a}, Edges: []Edge{edge("start", "", "a")}}
+	}
+	for _, c := range []struct {
+		r    Retry
+		want string
+	}{
+		{Retry{Max: 3, IntervalMS: 500}, ""},
+		{Retry{Max: 0, IntervalMS: 0}, ""},
+		{Retry{Max: 9, IntervalMS: 5}, "bad_range@a,bad_range@a"},
+		{Retry{Max: 2, IntervalMS: 70000}, "bad_range@a"},
+	} {
+		g := mk(c.r)
+		if got := codes(Check(&g, "flow")); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.r, got, c.want)
+		}
+	}
+	g := mk(Retry{Max: 9, IntervalMS: 5})
+	var fields []string
+	for _, i := range Check(&g, "flow") {
+		if i.Code == "bad_range" {
+			fields = append(fields, i.Field)
+		}
+	}
+	if strings.Join(fields, ",") != "retry.max,retry.interval_ms" {
+		t.Errorf("fields %v", fields)
+	}
 }

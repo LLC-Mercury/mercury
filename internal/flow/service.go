@@ -4,6 +4,7 @@
 package flow
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -544,8 +545,17 @@ func (s *Service) Save(ctx context.Context, orbitID, actor, id string, in SaveIn
 		}
 	}
 	graph := ""
-	if len(in.Graph) > 0 {
-		g, err := ParseGraph(in.Graph)
+	// JSON null means the same as an omitted graph: keep the draft.
+	if t := bytes.TrimSpace(in.Graph); len(t) > 0 && !bytes.Equal(t, []byte("null")) {
+		var probe struct {
+			Nodes json.RawMessage `json:"nodes"`
+		}
+		if json.Unmarshal(t, &probe) == nil {
+			if bytes.Equal(bytes.TrimSpace(probe.Nodes), []byte("null")) {
+				return nil, validation("graph.nodes", "invalid", "nodes must be a list, not null")
+			}
+		}
+		g, err := ParseGraph(t)
 		if err != nil {
 			return nil, validation("graph", "invalid", err.Error())
 		}
@@ -613,6 +623,10 @@ func (s *Service) Publish(ctx context.Context, orbitID, actor, id, notes string)
 	notes = strings.TrimSpace(notes)
 	if utf8.RuneCountInString(notes) > 500 {
 		return nil, validation("notes", "too_long", "at most 500 characters")
+	}
+	if f.Live != nil && !f.Changed {
+		// The draft equals the live version: nothing new to publish.
+		return f, nil
 	}
 	raw, _ := json.Marshal(f.Graph)
 	vid, now := newID(), s.now().UnixMilli()

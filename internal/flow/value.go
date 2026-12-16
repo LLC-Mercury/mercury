@@ -15,6 +15,10 @@ import (
 // refRe matches {{node.field.path}} references in text fields.
 var refRe = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)((?:\.[^\s{}.]+)+)\s*\}\}`)
 
+// checkRefRe finds references for validation. Unlike refRe it also accepts a
+// filter tail ({{ a.b|upper }}, {{ a.b | join(", ") }}).
+var checkRefRe = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)((?:\.[^\s{}.|]+)+)\s*(?:\|[^{}]*)?\}\}`)
+
 // Ref is one {{node.field...}} reference.
 type Ref struct {
 	Node string
@@ -26,8 +30,20 @@ func (r Ref) String() string { return r.Node + "." + strings.Join(r.Path, ".") }
 // Refs returns the references in a text field.
 func Refs(text string) []Ref {
 	var out []Ref
-	for _, m := range refRe.FindAllStringSubmatch(text, 200) {
-		out = append(out, Ref{Node: m[1], Path: strings.Split(m[2][1:], ".")})
+	for _, m := range checkRefRe.FindAllStringSubmatch(text, 200) {
+		var path []string
+		for _, seg := range strings.Split(m[2][1:], ".") {
+			// Indexes (l[0], m["k"]) are not part of the output name.
+			if i := strings.IndexByte(seg, '['); i >= 0 {
+				seg = seg[:i]
+			}
+			if seg != "" {
+				path = append(path, seg)
+			}
+		}
+		if len(path) > 0 {
+			out = append(out, Ref{Node: m[1], Path: path})
+		}
 	}
 	return out
 }

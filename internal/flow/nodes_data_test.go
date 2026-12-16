@@ -12,6 +12,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"mercury/internal/egress"
 )
 
 // ---- list_op ----
@@ -448,5 +450,67 @@ func TestDataStepsInAFlow(t *testing.T) {
 	}
 	if res.Status != "failed" || res.ErrorNode != "top" || !strings.Contains(res.Error, "array") {
 		t.Fatalf("%+v", res)
+	}
+}
+
+func TestDocExtractUsesHTTPNodeClientChoice(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprint(w, "hello")
+	}))
+	defer srv.Close() // listens on 127.0.0.1
+	run := func(source string, vars map[string]any) (*fakeServices, error) {
+		f := &fakeServices{}
+		sc := newScope(nil)
+		for k, v := range vars {
+			sc.set(k, v.(map[string]any))
+		}
+		d := docExtractNode{Source: source}
+		_, err := d.run(context.Background(), &exec{r: &runState{svc: f}, sc: sc})
+		return f, err
+	}
+	f, err := run(srv.URL+"/a.txt", nil)
+	if err != nil || len(f.httpStatic) != 1 || !f.httpStatic[0] {
+		t.Fatalf("static address: %v %v", f.httpStatic, err)
+	}
+	f, _ = run("{{start.url}}", map[string]any{"start": map[string]any{"url": srv.URL + "/a.txt"}})
+	if len(f.httpStatic) != 1 || f.httpStatic[0] {
+		t.Fatalf("templated address must use the public client: %v", f.httpStatic)
+	}
+}
+
+// egressServices picks the client like the production wiring does.
+type egressServices struct {
+	fakeServices
+	private, public HTTPDoer
+}
+
+func (e *egressServices) HTTP(static bool) HTTPDoer {
+	if static {
+		return e.private
+	}
+	return e.public
+}
+
+func TestDocExtractHonoursPrivateEgress(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprint(w, "hello")
+	}))
+	defer srv.Close()
+	run := func(allow bool) error {
+		e := &egressServices{
+			private: egress.NewClient(egress.Options{AllowPrivate: allow}),
+			public:  egress.NewClient(egress.Options{}),
+		}
+		d := docExtractNode{Source: srv.URL + "/a.txt"}
+		_, err := d.run(context.Background(), &exec{r: &runState{svc: e}, sc: newScope(nil)})
+		return err
+	}
+	if err := run(true); err != nil {
+		t.Fatalf("flag on: %v", err)
+	}
+	if err := run(false); err == nil {
+		t.Fatal("flag off: 127.0.0.1 must be refused")
 	}
 }

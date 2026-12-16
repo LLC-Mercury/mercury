@@ -72,7 +72,7 @@ func (d *docExtractNode) run(ctx context.Context, x *exec) (*result, error) {
 	case strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"):
 		inputs["source"] = firstChars(src, 2000)
 		var guess string
-		data, ctype, guess, err = fetchDoc(ctx, x, src)
+		data, ctype, guess, err = fetchDoc(ctx, x, src, staticHost(strings.TrimSpace(d.Source)))
 		if name == "" {
 			name = guess
 		}
@@ -141,8 +141,11 @@ func (d *docExtractNode) run(ctx context.Context, x *exec) (*result, error) {
 	return &result{inputs: inputs, outputs: out}, nil
 }
 
-// fetchDoc downloads a document through the egress-protected client.
-func fetchDoc(ctx context.Context, x *exec, raw string) (data []byte, ctype, name string, err error) {
+// fetchDoc downloads a document through the egress-protected client. A static
+// address (written in the node, not taken from run values) uses the same
+// client as the http node, which reaches private networks when the server
+// allows that; link-local and metadata addresses stay blocked either way.
+func fetchDoc(ctx context.Context, x *exec, raw string, static bool) (data []byte, ctype, name string, err error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, "", "", &codedError{"bad_source", fmt.Sprintf("the address %q is not an http(s) URL", firstChars(raw, 200))}
@@ -154,7 +157,7 @@ func fetchDoc(ctx context.Context, x *exec, raw string) (data []byte, ctype, nam
 		return nil, "", "", err
 	}
 	req.Header.Set("User-Agent", "Mercury-Flow/1")
-	resp, err := x.r.svc.HTTP(false).Do(req)
+	resp, err := x.r.svc.HTTP(static).Do(req)
 	if err != nil {
 		return nil, "", "", httpFailure(err)
 	}
