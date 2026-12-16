@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"mercury/internal/billing"
 	"mercury/internal/blueprint"
 	"mercury/internal/flow"
 	"mercury/internal/launch"
@@ -114,6 +115,9 @@ func (s *Server) importBlueprint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orbitID, actor := r.PathValue("orbitID"), accountID(r)
+	if !s.planGate(w, r, orbitID, billing.LimitAssistants, 1) {
+		return
+	}
 	items, err := s.orbitItems(r, orbitID)
 	if err != nil {
 		s.launchError(w, r, err)

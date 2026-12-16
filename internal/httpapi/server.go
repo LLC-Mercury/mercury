@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"mercury/internal/billing"
 	"mercury/internal/connector"
 	"mercury/internal/events"
 	"mercury/internal/flow"
@@ -39,6 +40,9 @@ type Deps struct {
 	Flows *flow.Service
 	// Triggers start flows on a schedule or by webhook; nil turns them off.
 	Triggers *trigger.Service
+	// Billing keeps plans and limits; nil leaves everything unlimited and
+	// turns the operator and plan endpoints off.
+	Billing *billing.Service
 	// Launch keeps app pages, feedback, ready answers and usage reports.
 	Launch *launch.Service
 	// Notify sends email and Telegram messages; nil turns the endpoints off.
@@ -116,6 +120,7 @@ func New(d Deps) http.Handler {
 	api.HandleFunc("POST /api/v1/invites/{token}/accept", s.limited(s.authed(s.acceptInvite)))
 	s.registerSSO(api)
 	s.registerAudit(api)
+	s.registerBilling(api)
 	s.registerStudio(api)
 	s.registerLibrary(api)
 	s.registerLibrarySources(api)

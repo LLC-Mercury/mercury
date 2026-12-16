@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"mercury/internal/billing"
 	"mercury/internal/library"
 )
 
@@ -160,6 +161,10 @@ func (s *Server) uploadDocument(w http.ResponseWriter, r *http.Request) {
 		if part.FormName() != "file" || part.FileName() == "" {
 			part.Close()
 			continue
+		}
+		if !s.planGate(w, r, r.PathValue("orbitID"), billing.LimitDocuments, 1) || !s.planGate(w, r, r.PathValue("orbitID"), billing.LimitStorage, max(r.ContentLength, 0)) {
+			part.Close()
+			return
 		}
 		d, err := s.d.Library.Upload(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), accountID(r), part.FileName(), part)
 		part.Close()

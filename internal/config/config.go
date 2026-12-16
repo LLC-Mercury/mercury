@@ -59,6 +59,12 @@ type Config struct {
 	// proxy); empty means https://api.notion.com.
 	NotionAPIURL string
 
+	// OperatorEmails run this instance (MERCURY_OPERATOR_EMAILS, comma
+	// separated): they manage plans and see every orbit's usage.
+	OperatorEmails []string
+	// Stripe turns on paid plans (MERCURY_STRIPE_*); see Stripe.Enabled.
+	Stripe Stripe
+
 	// OIDC is single sign-on; see MERCURY_OIDC_* in the README.
 	OIDC OIDC
 
@@ -66,6 +72,17 @@ type Config struct {
 	// derives the JWT signing key. Never logged.
 	MasterKey []byte
 }
+
+// Stripe is online payment for plans, from MERCURY_STRIPE_* only. Never logged.
+type Stripe struct {
+	SecretKey     string
+	WebhookSecret string
+	// APIURL is the Stripe API base (tests, a proxy); empty means https://api.stripe.com.
+	APIURL string
+}
+
+// Enabled reports whether both secrets are set.
+func (s Stripe) Enabled() bool { return s.SecretKey != "" && s.WebhookSecret != "" }
 
 // SMTP is the outgoing mail server, from MERCURY_SMTP_* only (no flags, so
 // the password never shows in the process list). Never logged.
@@ -134,6 +151,25 @@ func Load(args []string) (*Config, error) {
 	if c.TelegramAPIURL != "" {
 		if u, err := url.Parse(c.TelegramAPIURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			return nil, fmt.Errorf("invalid MERCURY_TELEGRAM_API_URL %q", c.TelegramAPIURL)
+		}
+	}
+
+	for _, e := range strings.Split(os.Getenv("MERCURY_OPERATOR_EMAILS"), ",") {
+		if e = strings.TrimSpace(e); e != "" {
+			if _, err := mail.ParseAddress(e); err != nil {
+				return nil, fmt.Errorf("MERCURY_OPERATOR_EMAILS: %q is not an email address", e)
+			}
+			c.OperatorEmails = append(c.OperatorEmails, e)
+		}
+	}
+	c.Stripe = Stripe{
+		SecretKey:     strings.TrimSpace(os.Getenv("MERCURY_STRIPE_SECRET_KEY")),
+		WebhookSecret: strings.TrimSpace(os.Getenv("MERCURY_STRIPE_WEBHOOK_SECRET")),
+		APIURL:        strings.TrimSpace(os.Getenv("MERCURY_STRIPE_API_URL")),
+	}
+	if c.Stripe.APIURL != "" {
+		if u, err := url.Parse(c.Stripe.APIURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return nil, fmt.Errorf("invalid MERCURY_STRIPE_API_URL %q", c.Stripe.APIURL)
 		}
 	}
 

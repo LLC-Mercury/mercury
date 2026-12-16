@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"mercury/internal/billing"
 	"mercury/internal/config"
 	"mercury/internal/connector"
 	"mercury/internal/egress"
@@ -137,6 +138,14 @@ func run(args []string) error {
 	launchSvc := launch.New(db, ids, log)
 	studioSvc.SetAnnotator(launchSvc)
 	registerMaintenance(queue, ids, launchSvc, log)
+	billingSvc := billing.New(db, egress.NewClient(egress.Options{RootCAs: roots}), billing.Options{
+		OperatorEmails: cfg.OperatorEmails,
+		Stripe: billing.StripeOptions{SecretKey: cfg.Stripe.SecretKey, WebhookSecret: cfg.Stripe.WebhookSecret,
+			APIURL: cfg.Stripe.APIURL, PublicURL: cfg.PublicURL},
+	})
+	if len(cfg.OperatorEmails) > 0 {
+		log.Info("operator area on", "operators", len(cfg.OperatorEmails), "stripe", billingSvc.StripeEnabled())
+	}
 	waitNotifier := newFlowNotifier() // the channels are set up below
 	flowSvc := flow.New(db, ids, &flowServices{studio: studioSvc, connectors: connectorSvc, box: box,
 		private: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
@@ -187,7 +196,7 @@ func run(args []string) error {
 	var srv *http.Server
 	if cfg.RunsHTTP() {
 		handler := httpapi.New(httpapi.Deps{
-			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, Triggers: triggerSvc, Launch: launchSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(),
+			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, Triggers: triggerSvc, Launch: launchSvc, Billing: billingSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(),
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken, VisitorKey: keys.DeriveKey("visitor-pseudonym-v1"),
 			Notify: notifySvc, SSO: sso,
