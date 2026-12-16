@@ -934,3 +934,35 @@ func TestPublishUnchangedKeepsVersion(t *testing.T) {
 		t.Fatalf("%d versions, want 1", len(vs))
 	}
 }
+
+func TestCheckRetryRange(t *testing.T) {
+	mk := func(r Retry) Graph {
+		a := node("a", "variables", variablesNode{Vars: []NamedValue{{Name: "v", Value: "1"}}})
+		a.Retry = &r
+		return Graph{Nodes: []Node{node("start", "start", startNode{}), a}, Edges: []Edge{edge("start", "", "a")}}
+	}
+	for _, c := range []struct {
+		r    Retry
+		want string
+	}{
+		{Retry{Max: 3, IntervalMS: 500}, ""},
+		{Retry{Max: 0, IntervalMS: 0}, ""},
+		{Retry{Max: 9, IntervalMS: 5}, "out_of_range@a,out_of_range@a"},
+		{Retry{Max: 2, IntervalMS: 70000}, "out_of_range@a"},
+	} {
+		g := mk(c.r)
+		if got := codes(Check(&g, "flow")); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.r, got, c.want)
+		}
+	}
+	g := mk(Retry{Max: 9, IntervalMS: 5})
+	var fields []string
+	for _, i := range Check(&g, "flow") {
+		if i.Code == "out_of_range" {
+			fields = append(fields, i.Field)
+		}
+	}
+	if strings.Join(fields, ",") != "retry.max,retry.interval_ms" {
+		t.Errorf("fields %v", fields)
+	}
+}
