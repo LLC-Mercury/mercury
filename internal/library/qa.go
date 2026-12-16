@@ -482,13 +482,18 @@ func (s *Service) ImportQA(ctx context.Context, orbitID, libraryID, actor, name 
 	if int64(len(data)) > s.opt.MaxUpload {
 		return nil, validation("file", "too_large", fmt.Sprintf("file is larger than %d MB", s.opt.MaxUpload>>20))
 	}
+	if s.guard != nil && len(data) > 0 { // scanned before it is parsed or stored
+		if err := s.guard(ctx, FileInfo{OrbitID: orbitID, Actor: actor, Name: name, Source: "qa_import", Size: int64(len(data)), R: bytes.NewReader(data)}); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := ParseQA(data); err != nil {
 		return nil, err
 	}
 	if err := s.checkGate(ctx, orbitID, billing.LimitDocuments, 1); err != nil {
 		return nil, err
 	}
-	sha, size, release, err := s.storeFile(bytes.NewReader(data), func(n int64) error { return s.checkGate(ctx, orbitID, billing.LimitStorage, n) })
+	sha, size, release, err := s.storeFile(ctx, bytes.NewReader(data), nil, func(n int64) error { return s.checkGate(ctx, orbitID, billing.LimitStorage, n) })
 	if err != nil {
 		return nil, err
 	}

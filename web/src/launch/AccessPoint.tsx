@@ -9,6 +9,8 @@ import { useShellText } from "../shell/shellStrings";
 import { FlowShare } from "./FlowShare";
 import { launchApi, type AppKind, type Site } from "./client";
 import { Mcp, SitePanel } from "./SitePanel";
+import { setQuery } from "../router";
+import { AppIpPolicyCard } from "../security/AppIpPolicyCard";
 import "../pages/console.css";
 
 type Props = { orbit: Orbit; canEdit: boolean } & (
@@ -86,6 +88,12 @@ export function AccessPoint(props: Props) {
       {props.kind === "flow" && props.flow.kind === "flow" && (
         <Card id="triggers" title={st.apTriggers}>
           <Triggers orbitId={orbit.id} flow={props.flow} graph={props.graph} canEdit={canEdit} />
+        </Card>
+      )}
+
+      {(orbit.role === "owner" || orbit.role === "admin") && (
+        <Card id="ip" title={st.apIp}>
+          <AppIpPolicyCard orbitId={orbit.id} appId={app.id} onOpenPolicies={() => setQuery({ settings: "ip" })} />
         </Card>
       )}
 

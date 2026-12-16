@@ -115,6 +115,18 @@ var orbitRules = map[string]rule{
 	"DELETE /providers/{credID}":     byVerb(aSettings),
 	"GET /providers/{credID}/models": anyView(aSettings, aAssistants, aFlows, aLibraries),
 
+	// IP policies (admin-only in the service) and the file security scan.
+	"GET /ip-policies":                             byVerb(aSettings),
+	"POST /ip-policies":                            byVerb(aSettings),
+	"PUT /ip-policies/{policyID}":                  byVerb(aSettings),
+	"DELETE /ip-policies/{policyID}":               byVerb(aSettings),
+	"GET /apps/{appID}/ip-policies":                byVerb(aSettings),
+	"PUT /apps/{appID}/ip-policies/{point}":        byVerb(aSettings),
+	"POST /apps/{appID}/ip-policies/{point}/check": asView(aSettings),
+	"GET /file-scan":                               byVerb(aSettings),
+	"PUT /file-scan":                               byVerb(aSettings),
+	"GET /file-scan/blocked":                       byVerb(aSettings),
+
 	// Spend.
 	"GET /usage":  byVerb(aSpend),
 	"PUT /budget": byVerb(aSpend),

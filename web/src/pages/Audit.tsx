@@ -31,6 +31,8 @@ const groups = [
   "library.*",
   "connector.*",
   "channels.*",
+  "ip_policy.*",
+  "file_scan.*",
 ];
 
 function query(params: Record<string, string>): string {

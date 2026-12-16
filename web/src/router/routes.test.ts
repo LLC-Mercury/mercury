@@ -27,6 +27,7 @@ test("parses every console path and serializes it back", () => {
     "/o/x/agents/ag1/monitoring",
     "/o/x/integrations/skills",
     "/o/x/integrations/strategies",
+    "/o/x/integrations/filescan",
     "/o/x/apps/a1",
     "/o/x/apps/a1/access",
     "/o/x/apps/a1/logs",

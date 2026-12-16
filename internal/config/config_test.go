@@ -9,7 +9,7 @@ import (
 func loadWith(t *testing.T, vars map[string]string) (*Config, error) {
 	t.Helper()
 	for _, k := range []string{"MERCURY_SMTP_HOST", "MERCURY_SMTP_PORT", "MERCURY_SMTP_USER", "MERCURY_SMTP_PASSWORD",
-		"MERCURY_SMTP_FROM", "MERCURY_SMTP_TLS", "MERCURY_TELEGRAM_API_URL", "MERCURY_PYTHON_SIDECAR_URL", "MERCURY_PYTHON_SIDECAR_TOKEN", "MERCURY_MARKETPLACE_INDEXES"} {
+		"MERCURY_SMTP_FROM", "MERCURY_SMTP_TLS", "MERCURY_TELEGRAM_API_URL", "MERCURY_PYTHON_SIDECAR_URL", "MERCURY_PYTHON_SIDECAR_TOKEN", "MERCURY_MARKETPLACE_INDEXES", "MERCURY_CLAMAV_ADDR", "MERCURY_CLAMAV_TIMEOUT"} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("MERCURY_MASTER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
@@ -98,6 +98,26 @@ func TestMarketplaceIndexes(t *testing.T) {
 	for _, bad := range []string{"ftp://a.example.com/i.json", "not a url", "https://user:pw@a.example.com/i.json"} {
 		if _, err := loadWith(t, map[string]string{"MERCURY_MARKETPLACE_INDEXES": bad}); err == nil {
 			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestClamAV(t *testing.T) {
+	c, err := loadWith(t, nil)
+	if err != nil || c.ClamAVAddr != "" || c.ClamAVTimeout.Seconds() != 30 {
+		t.Fatalf("off by default: %v %+v", err, c)
+	}
+	c, err = loadWith(t, map[string]string{"MERCURY_CLAMAV_ADDR": "tcp://clamav:3310", "MERCURY_CLAMAV_TIMEOUT": "45s"})
+	if err != nil || c.ClamAVAddr != "clamav:3310" || c.ClamAVTimeout.Seconds() != 45 {
+		t.Fatalf("set: %v %+v", err, c)
+	}
+	for _, v := range []map[string]string{
+		{"MERCURY_CLAMAV_ADDR": "clamav"},
+		{"MERCURY_CLAMAV_ADDR": "clamav:3310", "MERCURY_CLAMAV_TIMEOUT": "soon"},
+		{"MERCURY_CLAMAV_ADDR": "clamav:3310", "MERCURY_CLAMAV_TIMEOUT": "1ms"},
+	} {
+		if _, err := loadWith(t, v); err == nil {
+			t.Errorf("accepted %v", v)
 		}
 	}
 }

@@ -44,6 +44,9 @@ func isUpload(r *http.Request) bool {
 }
 
 func (s *Server) libraryError(w http.ResponseWriter, r *http.Request, err error) {
+	if s.fileScanError(w, err) {
+		return
+	}
 	if s.writePlanLimit(w, r, err) {
 		return
 	}

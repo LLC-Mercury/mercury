@@ -110,6 +110,8 @@ type Service struct {
 
 	afterStore func() // test hook: runs when storeFile has the file in place
 
+	guard FileGuard // nil: files are stored unchecked
+
 	hits hitCounter
 }
 
@@ -572,7 +574,7 @@ func (s *Service) readFile(sha string) ([]byte, error) {
 // storeFile writes r to the content-addressed store and returns its hash and
 // size. On success it holds s.files: the caller calls release once the
 // document row that uses the file is written (or failed to be).
-func (s *Service) storeFile(r io.Reader, check func(size int64) error) (sha string, size int64, release func(), err error) {
+func (s *Service) storeFile(ctx context.Context, r io.Reader, scan *FileInfo, check func(size int64) error) (sha string, size int64, release func(), err error) {
 	// The upload is spooled to a temporary file first: its hash is its name
 	// and its size must be known before it goes to object storage.
 	if s.opt.TmpDir != "" {
@@ -587,6 +589,12 @@ func (s *Service) storeFile(r io.Reader, check func(size int64) error) (sha stri
 	defer os.Remove(tmp.Name())
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r, s.opt.MaxUpload+1))
+	if err == nil && n <= s.opt.MaxUpload && n > 0 && scan != nil && s.guard != nil {
+		// The scan sees the whole file, before anything is stored or processed.
+		f := *scan
+		f.Size, f.R = n, tmp
+		err = s.guard(ctx, f)
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -607,7 +615,7 @@ func (s *Service) storeFile(r io.Reader, check func(size int64) error) (sha stri
 		}
 	}
 	sha = hex.EncodeToString(h.Sum(nil))
-	ctx := context.Background()
+	ctx = context.Background()
 	s.files.Lock()
 	if _, err := s.blobs.Stat(ctx, fileKey(sha)); err != nil {
 		if !errors.Is(err, blob.ErrNotFound) {
@@ -744,7 +752,7 @@ func (s *Service) Upload(ctx context.Context, orbitID, libraryID, actor, name st
 	if err := s.checkGate(ctx, orbitID, billing.LimitDocuments, 1); err != nil {
 		return nil, err
 	}
-	sha, size, release, err := s.storeFile(r, func(n int64) error { return s.checkGate(ctx, orbitID, billing.LimitStorage, n) })
+	sha, size, release, err := s.storeFile(ctx, r, &FileInfo{OrbitID: orbitID, Actor: actor, Name: name, Source: "library"}, func(n int64) error { return s.checkGate(ctx, orbitID, billing.LimitStorage, n) })
 	if err != nil {
 		return nil, err
 	}
@@ -902,3 +910,21 @@ func (s *Service) extract(d *Document) (*extract.Doc, error) {
 	}
 	return doc, nil
 }
+
+// FileInfo describes a file that is about to be stored, for the FileGuard.
+type FileInfo struct {
+	OrbitID string
+	Actor   string // who uploaded it; empty for a source sync
+	Name    string
+	Source  string // library, qa_import or source
+	Size    int64
+	R       io.ReaderAt // the whole file
+}
+
+// FileGuard checks a file before it is stored or processed. A non-nil error
+// refuses it and is returned to the caller as is.
+type FileGuard func(ctx context.Context, f FileInfo) error
+
+// SetFileGuard sets the security scan every uploaded file goes through; nil
+// (the default) stores files unchecked.
+func (s *Service) SetFileGuard(g FileGuard) { s.guard = g }

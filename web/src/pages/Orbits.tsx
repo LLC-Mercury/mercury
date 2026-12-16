@@ -22,7 +22,8 @@ import { Home } from "./Home";
 import { Integrations, type IntegrationSection } from "./Integrations";
 import { Libraries } from "./Libraries";
 import { LibraryPage } from "./LibraryPage";
-import { MarketplaceHome } from "./MarketplaceHome";
+import { Marketplace } from "./Marketplace";
+import { FileScan } from "../security/FileScan";
 import { SnippetsPage } from "./SnippetsPage";
 import { Providers } from "./Providers";
 import { SettingsDialog } from "./SettingsDialog";
@@ -392,6 +393,13 @@ function OrbitWorkspace(props: {
       visible: perms.can("assistants"),
       render: () => <AgentStrategies />,
     },
+    {
+      id: "filescan",
+      label: st.subFileScan,
+      icon: "file",
+      visible: perms.can("settings"),
+      render: () => <FileScan orbit={panel("settings")} />,
+    },
   ];
 
   const webApps: WebApp[] = [
@@ -478,7 +486,7 @@ function OrbitWorkspace(props: {
             <Libraries orbit={panel("libraries")} libraries={libraries} providers={providers} onOpen={(id) => navigate(orbitPath(orbit.id, "knowledge", id))} onChanged={loadLibraries} />
           )}
           {tabAllowed && tab === "integrations" && <Integrations orbitId={orbit.id} sections={integrationSections} active={route?.item} />}
-          {tabAllowed && tab === "marketplace" && <MarketplaceHome orbit={panel(firstFlowOrAssistant)} />}
+          {tabAllowed && tab === "marketplace" && <Marketplace orbit={panel(firstFlowOrAssistant)} onOpenApp={(_kind, id) => openApp(id)} />}
         </main>
       )}
       {settingsTab !== null && (

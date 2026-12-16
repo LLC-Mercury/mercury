@@ -249,6 +249,7 @@ func (s *Server) uploadPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var wasm, manifest []byte
+	var pluginName string
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -265,6 +266,7 @@ func (s *Server) uploadPlugin(w http.ResponseWriter, r *http.Request) {
 		}
 		switch part.FormName() {
 		case "file":
+			pluginName = part.FileName()
 			wasm, err = io.ReadAll(io.LimitReader(part, connector.MaxPluginSize+1))
 		case "manifest":
 			manifest, err = io.ReadAll(io.LimitReader(part, 256<<10))
@@ -281,6 +283,13 @@ func (s *Server) uploadPlugin(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(wasm) == 0 {
 		writeError(w, http.StatusBadRequest, "bad_request", "no file in the request")
+		return
+	}
+	if err := s.scanPlugin(r, r.PathValue("orbitID"), pluginName, wasm); err != nil {
+		if !s.fileScanError(w, err) {
+			s.d.Log.Error("file scan failed", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "internal error")
+		}
 		return
 	}
 	up, err := s.d.Connectors.UploadPlugin(r.Context(), r.PathValue("orbitID"), accountID(r), bytes.NewReader(wasm), manifest)

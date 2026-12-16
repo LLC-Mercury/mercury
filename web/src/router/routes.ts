@@ -30,7 +30,7 @@ export type Tab = (typeof TABS)[number];
  * The sections of Integrations. Adding one here (and a section in pages/Integrations.tsx)
  * is all a new section needs for its URL.
  */
-export const INTEGRATION_SUBS = ["providers", "tools", "triggers", "skills", "strategies"] as const;
+export const INTEGRATION_SUBS = ["providers", "tools", "triggers", "skills", "strategies", "filescan"] as const;
 
 /** The sections of an app after its id; the first section (orchestration) has no segment. */
 export const APP_VIEWS = ["access", "logs", "annotations", "monitoring"] as const;
@@ -40,7 +40,7 @@ export const LIBRARY_VIEWS = ["search", "settings"] as const;
 export const AGENT_VIEWS = ["access", "logs", "monitoring"] as const;
 
 /** The tabs of the workspace settings dialog. */
-export const SETTINGS_TABS = ["members", "plan", "spend", "analytics", "notify", "audit", "general"] as const;
+export const SETTINGS_TABS = ["members", "plan", "spend", "analytics", "notify", "ip", "audit", "general"] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 export type OrbitRoute = {
