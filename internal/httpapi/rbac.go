@@ -170,8 +170,17 @@ var orbitRules = map[string]rule{
 	"PATCH /flows/{flowID}/triggers/{triggerID}":                 byVerb(aFlows),
 	"DELETE /flows/{flowID}/triggers/{triggerID}":                byVerb(aFlows),
 	"POST /flows/{flowID}/triggers/{triggerID}/rotate":           byVerb(aFlows),
-	"GET /flows/{flowID}/waits":                                  byVerb(aFlows),
-	"POST /flows/{flowID}/waits/{waitID}/respond":                asView(aFlows),
+	// Snippets: saved groups of flow nodes; they follow the flows area.
+	"GET /snippets":                               byVerb(aFlows),
+	"POST /snippets":                              byVerb(aFlows),
+	"POST /snippets/import":                       byVerb(aFlows),
+	"GET /snippets/{snippetID}":                   byVerb(aFlows),
+	"PATCH /snippets/{snippetID}":                 byVerb(aFlows),
+	"DELETE /snippets/{snippetID}":                byVerb(aFlows),
+	"POST /snippets/{snippetID}/duplicate":        asEdit(aFlows),
+	"GET /snippets/{snippetID}/export":            byVerb(aFlows),
+	"GET /flows/{flowID}/waits":                   byVerb(aFlows),
+	"POST /flows/{flowID}/waits/{waitID}/respond": asView(aFlows),
 
 	// Libraries.
 	"GET /libraries":                                                           byVerb(aLibraries).listing(aLibraries),

@@ -37,6 +37,10 @@ import { NotFound } from "../router/NotFound";
 import { AppFrame, type AppNavProps, type AppSection } from "../shell/AppNav";
 import { useShellText } from "../shell/shellStrings";
 import { AppLogsPage, AppMetricsPage } from "../launch/AppInsights";
+import { placeSnippet } from "./snippets/place";
+import { extractFragment, type Snippet } from "./snippets/snippetModel";
+import { useSnippetText } from "./snippets/snippetStrings";
+import { scopeVariables, SnippetDialogs, SnippetPaletteGroup, type SnippetDialog } from "./snippets/SnippetUI";
 
 type Props = {
   orbit: Orbit;
@@ -122,6 +126,8 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
     api.meta().then((m) => setPython(!!m.python), () => {});
   }, []);
   const [menu, setMenu] = useState<"add" | "check" | null>(null);
+  const sn = useSnippetText();
+  const [snippetDlg, setSnippetDlg] = useState<SnippetDialog>(null);
   const [view, setView] = useState<RunView>({ nodes: [], live: false });
   const [publishing, setPublishing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -749,6 +755,31 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
     setSelected(new Set([id]));
   };
 
+  // ---- snippets: save the selected steps, insert a saved group ----
+  const saveSnippetOpen = () => {
+    const f = extractFragment(latest.current.graph, [...selected]);
+    if (f.nodes.length === 0) setNotice(sn.noSteps);
+    else setSnippetDlg({ kind: "save", ...f });
+  };
+
+  const pickSnippet = (s: Snippet) => {
+    setMenu(null);
+    if (s.inputs.length === 0) return insertSnippet(s, {});
+    const g = latest.current.graph;
+    const after = selected.size === 1 ? g.nodes.find((n) => selected.has(n.id)) : undefined;
+    setSnippetDlg({ kind: "insert", snippet: s, variables: scopeVariables(g, latest.current.flow?.kind ?? "flow", after, ft.sys) });
+  };
+
+  const insertSnippet = (s: Snippet, mapping: Record<string, string>) => {
+    setSnippetDlg(null);
+    const g = latest.current.graph;
+    const after = selected.size === 1 ? g.nodes.find((n) => selected.has(n.id)) : undefined;
+    const r = placeSnippet(g, s, mapping, after, freeSpot(g, viewCenter()));
+    commit(r.graph);
+    setSelected(new Set(r.ids));
+    setNotice(sn.inserted(s.name, r.unmapped));
+  };
+
   const tidy = async () => {
     const before = latest.current.graph;
     const laid = await autoLayoutAsync(before);
@@ -1030,6 +1061,12 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
                     <path d="M7 5h4M9 5v8h2" fill="none" stroke="currentColor" strokeWidth="1.5" />
                   </svg>
                 </button>
+                <button className="btn-icon" title={sn.saveButton} aria-label={sn.saveButton} disabled={![...selected].some((id) => graph.nodes.some((n) => n.id === id && n.type !== "start"))} onClick={saveSnippetOpen}>
+                  <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+                    <rect x="2.5" y="2.5" width="13" height="13" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="3 2" />
+                    <path d="M9 6v6M6 9h6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                </button>
                 <button className="btn-icon" title={ft.addNote} aria-label={ft.addNote} onClick={addNote}>
                   <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
                     <path d="M3 3h12v8l-4 4H3z M11 15v-4h4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
@@ -1075,6 +1112,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
                       ))}
                   </div>
                 ))}
+                <SnippetPaletteGroup orbitId={orbit.id} onPick={pickSnippet} />
               </m.div>
             )}
             {menu === "check" && (
@@ -1110,6 +1148,17 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
               </m.div>
             )}
           </AnimatePresence>
+
+          <SnippetDialogs
+            orbitId={orbit.id}
+            dialog={snippetDlg}
+            onClose={() => setSnippetDlg(null)}
+            onSaved={(s) => {
+              setSnippetDlg(null);
+              setNotice(sn.saved(s.name));
+            }}
+            onInsert={insertSnippet}
+          />
 
           <AnimatePresence>
             {notice && (

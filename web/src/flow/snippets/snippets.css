@@ -1,0 +1,244 @@
+/* Snippets: the dialogs over the editor, the palette group and the page. */
+
+.sn-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: clamp(8px, 3vw, 32px);
+  background: color-mix(in oklab, var(--bg) 70%, transparent);
+  backdrop-filter: blur(4px);
+}
+
+.sn-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(520px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: clamp(16px, 3vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 24px 64px var(--qs-shadow);
+}
+
+.sn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sn-head h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 500;
+}
+
+.sn-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sn-form textarea,
+.sn-form input:not([type="checkbox"]),
+.sn-form select {
+  width: 100%;
+}
+
+.sn-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.sn-note {
+  font-size: 0.8125rem;
+}
+
+.sn-inputs ul,
+.sn-map {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sn-inputs li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+
+.sn-inputs code,
+.sn-map code {
+  font-size: 0.8125rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.sn-map li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 10px;
+  align-items: center;
+}
+
+.sn-map-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sn-steps {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+}
+
+.sn-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 180px;
+  padding: 3px 9px 3px 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+  font-size: 0.8125rem;
+}
+
+.sn-step .node-glyph {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.sn-step-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sn-more {
+  padding-left: 9px;
+  color: var(--muted);
+}
+
+.sn-group .sn-hint {
+  padding: 4px 8px;
+  font-size: 0.8125rem;
+}
+
+.sn-glyph {
+  display: grid;
+  place-items: center;
+  font-size: 1rem;
+}
+
+/* The page. */
+.sn-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 920px;
+}
+
+.sn-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sn-tools .field {
+  flex: 1 1 240px;
+  max-width: 360px;
+}
+
+.sn-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sn-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.sn-card-head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.sn-card-title {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+}
+
+.sn-card-title h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.sn-card-icon {
+  font-size: 1.25rem;
+}
+
+.sn-card-meta {
+  font-size: 0.8125rem;
+}
+
+.sn-card-desc {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sn-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sn-edit {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.sn-edit input,
+.sn-edit textarea {
+  flex: 1;
+}
+
+.sn-outputs {
+  font-size: 0.8125rem;
+}
