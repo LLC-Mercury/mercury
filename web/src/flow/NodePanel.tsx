@@ -5,6 +5,7 @@ import { ModelPicker } from "../pages/ModelPicker";
 import { ToolsPicker } from "../pages/ToolsPicker";
 import { outputsOf, variablesFor, type Var } from "./model";
 import { Glyph } from "./NodeCard";
+import { AgentPicker } from "../agents/AgentPicker";
 import { RefField, VarsContext } from "./RefField";
 import type { RunView } from "./RunPanel";
 import { StepRun } from "./StepRun";
@@ -387,6 +388,13 @@ function Settings({ node, ctx, kind }: { node: FlowNode; ctx: Ctx; kind: FlowKin
         <>
           <RefField label={ft.items} value={str(d.items)} single onChange={(items) => set({ items })} invalid={bad("items")} />
           <ListOps d={d} set={set} ft={ft} bad={bad} />
+        </>
+      );
+    case "agent_app":
+      return (
+        <>
+          <AgentPicker orbitId={orbitId} value={str(d.agent_id)} onChange={(agent_id) => set({ agent_id })} invalid={bad("agent_id")} />
+          <RefField label={ft.agentAppInput} value={str(d.input)} rows={3} onChange={(input) => set({ input })} invalid={bad("input")} />
         </>
       );
     case "agent":

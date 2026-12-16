@@ -20,6 +20,7 @@ export const KINDS: { type: string; group: Group; chatOnly?: boolean; flowOnly?:
   { type: "classifier", group: "ai", data: () => ({ credential_id: "", model: "", input: "", instructions: "", classes: [{ id: "c1", name: "" }, { id: "c2", name: "" }] }) },
   { type: "extractor", group: "ai", data: () => ({ credential_id: "", model: "", input: "", instructions: "", fields: [{ name: "value", type: "string", required: true }] }) },
   { type: "agent", group: "ai", data: () => ({ credential_id: "", model: "", instructions: "", prompt: "", tools: [], max_steps: 5, params: {} }) },
+  { type: "agent_app", group: "ai", data: () => ({ agent_id: "", input: "" }) },
   { type: "knowledge", group: "data", data: () => ({ libraries: [], query: "", top_k: 4, min_score: 0 }) },
   { type: "template", group: "data", data: () => ({ template: "", inputs: [] }) },
   { type: "code", group: "data", data: () => ({ code: "function main(input) {\n  return { result: input };\n}\n", inputs: [], outputs: [{ name: "result", type: "any" }], timeout_ms: 5000 }) },
@@ -143,6 +144,13 @@ export function outputsOf(n: FlowNode): Out[] {
       out = [
         { name: "text", type: "string" },
         { name: "steps", type: "array" },
+      ];
+      break;
+    case "agent_app":
+      out = [
+        { name: "text", type: "string" },
+        { name: "steps", type: "array" },
+        { name: "step_count", type: "number" },
       ];
       break;
     case "doc_extract":
@@ -344,6 +352,8 @@ export function summaryOf(n: FlowNode, words: SummaryWords = plainWords): string
     case "extractor":
     case "agent":
       return str(d.model);
+    case "agent_app":
+      return clip(str(d.input));
     case "knowledge":
       return clip(str(d.query));
     case "template":
