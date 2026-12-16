@@ -23,10 +23,30 @@ export function useRoute(): Route {
   return useMemo(() => parseRoute(path), [path]);
 }
 
+/** The query of the current address (?settings=..., ?panel=...). Re-renders when it changes. */
+export function useSearch(): URLSearchParams {
+  const search = useSyncExternalStore(subscribe, () => location.search);
+  return useMemo(() => new URLSearchParams(search), [search]);
+}
+
+/**
+ * Change query parameters of the current address and keep the path: a value sets
+ * one, null removes it. `replace` keeps Back from returning to the old query.
+ */
+export function setQuery(patch: Record<string, string | null>, opts?: { replace?: boolean }) {
+  const q = new URLSearchParams(location.search);
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null) q.delete(k);
+    else q.set(k, v);
+  }
+  const s = q.toString();
+  navigate(location.pathname + (s ? `?${s}` : ""), opts);
+}
+
 /** Go to a console path (a string or a route). `replace` keeps Back from returning here. */
 export function navigate(to: string | Route, opts?: { replace?: boolean }) {
   const path = typeof to === "string" ? to : toPath(to);
-  if (path === location.pathname && !location.search) return;
+  if (path === location.pathname + location.search) return;
   history[opts?.replace ? "replaceState" : "pushState"](null, "", path);
   window.dispatchEvent(new Event(NAV));
 }
