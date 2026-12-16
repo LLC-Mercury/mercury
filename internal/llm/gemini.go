@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -47,6 +48,12 @@ type geminiPart struct {
 	FunctionCall     *geminiCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiResponse `json:"functionResponse,omitempty"`
 	ThoughtSignature string          `json:"thoughtSignature,omitempty"`
+	InlineData       *geminiInline   `json:"inline_data,omitempty"`
+}
+
+type geminiInline struct {
+	MIMEType string `json:"mime_type"`
+	Data     string `json:"data"`
 }
 
 type geminiCall struct {
@@ -108,7 +115,11 @@ func geminiContents(in []Message) []geminiContent {
 			}
 			out = append(out, geminiContent{Role: "model", Parts: parts})
 		default:
-			out = append(out, geminiContent{Role: "user", Parts: []geminiPart{{Text: m.Content}}})
+			parts := []geminiPart{{Text: m.Content}}
+			for _, im := range m.Images {
+				parts = append(parts, geminiPart{InlineData: &geminiInline{MIMEType: im.MIME, Data: base64.StdEncoding.EncodeToString(im.Data)}})
+			}
+			out = append(out, geminiContent{Role: "user", Parts: parts})
 		}
 	}
 	return out

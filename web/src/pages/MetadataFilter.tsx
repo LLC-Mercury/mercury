@@ -15,7 +15,7 @@ import { useLibrarySearchText } from "./librarySearchStrings";
 import "./library-search.css";
 
 const KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
-const RESERVED = ["source", "url", "title"];
+const RESERVED = ["source", "url", "title", "ocr", "ocr_model"];
 const BUILTIN: MetadataKey[] = [
   { key: "document_name", type: "string", count: 0, examples: [], builtin: true },
   { key: "uploaded_at", type: "number", count: 0, examples: [], builtin: true },

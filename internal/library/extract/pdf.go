@@ -10,8 +10,8 @@ import (
 	"github.com/ledongthuc/pdf"
 )
 
-// emptyPage is the least text a page needs to count as having a text layer.
-const emptyPage = 16
+// EmptyPage is the least text a page needs to count as having a text layer.
+const EmptyPage = 16
 
 func pdfText(data []byte) (d *Doc, err error) {
 	// The PDF parser panics on some malformed files; treat that as damage.
@@ -28,6 +28,8 @@ func pdfText(data []byte) (d *Doc, err error) {
 		return nil, errors.New("file is damaged or not a PDF")
 	}
 	d = &Doc{}
+	pp := &pdfPictures{r: r, data: data}
+	d.Pictures = pp.pictures
 	n := r.NumPage()
 	bud := &pdfBudget{}
 	for i := 1; i <= n && !bud.spent(); i++ {
@@ -36,7 +38,7 @@ func pdfText(data []byte) (d *Doc, err error) {
 		if !p.V.IsNull() {
 			text = pageText(p, bud)
 		}
-		if len(strings.TrimSpace(text)) < emptyPage {
+		if len(strings.TrimSpace(text)) < EmptyPage {
 			d.Empty++
 		}
 		d.Pages = append(d.Pages, Page{Number: i, Text: text})

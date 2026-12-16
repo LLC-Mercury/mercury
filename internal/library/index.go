@@ -76,11 +76,15 @@ func (s *Service) fail(ctx context.Context, d *Document, de *DocumentError) {
 
 // setStatus moves the document to the next phase, unless it changed meanwhile.
 // "generating" is stored as status 'chunking' with phase 'generating' (see
-// migration 0018); every other status clears the phase.
+// migration 0018) and "recognizing" as 'parsing' with phase 'recognizing';
+// every other status clears the phase.
 func (s *Service) setStatus(ctx context.Context, d *Document, status string, extra string, args ...any) error {
 	phase := ""
-	if status == "generating" {
+	switch status {
+	case "generating":
 		status, phase = "chunking", "generating"
+	case "recognizing":
+		status, phase = "parsing", "recognizing"
 	}
 	q := `UPDATE documents SET status = ?, phase = ?, updated_at = ?` + extra + ` WHERE id = ? AND generation = ? AND status NOT IN ('paused', 'error')`
 	all := append([]any{status, phase, s.opt.Now().UnixMilli()}, args...)
@@ -129,6 +133,15 @@ func (s *Service) index(ctx context.Context, d *Document) error {
 	doc, err := s.extract(d)
 	if err != nil {
 		return err
+	}
+	if lib.OCR != nil && doc.Empty > 0 && doc.Pictures != nil {
+		n, err := s.recognize(ctx, d, lib, doc)
+		if err != nil {
+			return err
+		}
+		s.markOCR(ctx, d.ID, lib.OCR, n > 0)
+	} else {
+		s.markOCR(ctx, d.ID, nil, false)
 	}
 	if len(doc.Pages) > 0 && doc.Empty == len(doc.Pages) {
 		return &DocumentError{Code: "no_text"}

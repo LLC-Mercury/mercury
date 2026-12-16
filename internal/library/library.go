@@ -174,14 +174,16 @@ type Library struct {
 	// EmbeddingFallback is the provider and model that embed when the
 	// primary one is down; nil when none is set.
 	EmbeddingFallback *EmbeddingFallback `json:"embedding_fallback"`
-	Chunks            ChunkSettings      `json:"chunks"`
-	Search            SearchSettings     `json:"search"`
-	Documents         int                `json:"documents"`
-	Passages          int                `json:"passages"`
-	Size              int64              `json:"size"`
-	Pending           int                `json:"pending"`
-	CreatedAt         time.Time          `json:"created_at"`
-	UpdatedAt         time.Time          `json:"updated_at"`
+	// OCR is the vision model that reads scans and pictures; nil when off.
+	OCR       *OCRSettings   `json:"ocr"`
+	Chunks    ChunkSettings  `json:"chunks"`
+	Search    SearchSettings `json:"search"`
+	Documents int            `json:"documents"`
+	Passages  int            `json:"passages"`
+	Size      int64          `json:"size"`
+	Pending   int            `json:"pending"`
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
 
 	orbitID      string
 	indexVersion int64
@@ -199,12 +201,15 @@ type LibraryInput struct {
 	// EmbeddingFallback: nil keeps the current fallback; an empty
 	// credential_id and model remove it.
 	EmbeddingFallback *EmbeddingFallback `json:"embedding_fallback"`
-	Chunks            *ChunkSettings     `json:"chunks"`
-	Search            *SearchSettings    `json:"search"`
+	// OCR: nil keeps the current setting; an empty credential_id and model
+	// turn recognition off.
+	OCR    *OCRSettings    `json:"ocr"`
+	Chunks *ChunkSettings  `json:"chunks"`
+	Search *SearchSettings `json:"search"`
 }
 
 const librarySelect = `SELECT l.id, l.orbit_id, l.name, l.description, COALESCE(l.credential_id, ''), l.embedding_model, l.dims,
-	l.chunk_json, l.search_json, l.index_version, l.created_at, l.updated_at, l.embedding_fallback_json,
+	l.chunk_json, l.search_json, l.index_version, l.created_at, l.updated_at, l.embedding_fallback_json, l.ocr_json,
 	(SELECT COUNT(*) FROM documents d WHERE d.library_id = l.id),
 	(SELECT COALESCE(SUM(d.passages), 0) FROM documents d WHERE d.library_id = l.id AND d.status = 'ready'),
 	(SELECT COALESCE(SUM(d.size), 0) FROM documents d WHERE d.library_id = l.id),
@@ -213,10 +218,10 @@ const librarySelect = `SELECT l.id, l.orbit_id, l.name, l.description, COALESCE(
 
 func scanLibrary(row interface{ Scan(...any) error }) (*Library, error) {
 	var l Library
-	var chunks, search, fallback string
+	var chunks, search, fallback, ocr string
 	var created, updated int64
 	err := row.Scan(&l.ID, &l.orbitID, &l.Name, &l.Description, &l.CredentialID, &l.EmbeddingModel, &l.Dims,
-		&chunks, &search, &l.indexVersion, &created, &updated, &fallback, &l.Documents, &l.Passages, &l.Size, &l.Pending)
+		&chunks, &search, &l.indexVersion, &created, &updated, &fallback, &ocr, &l.Documents, &l.Passages, &l.Size, &l.Pending)
 	if err != nil {
 		return nil, err
 	}
@@ -226,6 +231,7 @@ func scanLibrary(row interface{ Scan(...any) error }) (*Library, error) {
 			l.EmbeddingFallback = &fb
 		}
 	}
+	l.OCR = parseOCR(ocr)
 	l.Chunks = DefaultChunks
 	_ = json.Unmarshal([]byte(chunks), &l.Chunks)
 	l.Chunks = l.Chunks.normalized()
@@ -302,6 +308,9 @@ func (s *Service) checkInput(ctx context.Context, orbitID string, in *LibraryInp
 	if err := s.checkFallback(ctx, orbitID, in); err != nil {
 		return err
 	}
+	if err := s.checkOCR(ctx, orbitID, in); err != nil {
+		return err
+	}
 	if in.Chunks != nil && in.Chunks.Separator != "" && utf8.RuneCountInString(in.Chunks.Separator) > 20 {
 		return validation("separator", "too_long", "separator is longer than 20 characters")
 	}
@@ -335,9 +344,9 @@ func (s *Service) CreateLibrary(ctx context.Context, orbitID, actor string, in L
 	sj, _ := json.Marshal(search)
 	id := uuid.Must(uuid.NewV7()).String()
 	now := s.opt.Now().UnixMilli()
-	_, err := s.db.W.ExecContext(ctx, `INSERT INTO libraries(id, orbit_id, name, description, credential_id, embedding_model, chunk_json, search_json, embedding_fallback_json, created_by, created_at, updated_at)
-		VALUES (?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?)`,
-		id, orbitID, in.Name, in.Description, in.CredentialID, in.EmbeddingModel, string(cj), string(sj), fallbackJSON(in.EmbeddingFallback), actor, now, now)
+	_, err := s.db.W.ExecContext(ctx, `INSERT INTO libraries(id, orbit_id, name, description, credential_id, embedding_model, chunk_json, search_json, embedding_fallback_json, ocr_json, created_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, orbitID, in.Name, in.Description, in.CredentialID, in.EmbeddingModel, string(cj), string(sj), fallbackJSON(in.EmbeddingFallback), ocrJSON(in.OCR), actor, now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -379,6 +388,11 @@ func (s *Service) UpdateLibrary(ctx context.Context, orbitID, id, actor string, 
 	case modelChanged:
 		fallback = ""
 	}
+	ocr := ocrJSON(old.OCR)
+	if in.OCR != nil {
+		ocr = ocrJSON(in.OCR)
+	}
+	ocrOn := ocr != "" && ocr != ocrJSON(old.OCR)
 	reindex := modelChanged || chunks != old.Chunks
 	cj, _ := json.Marshal(chunks)
 	sj, _ := json.Marshal(search)
@@ -390,15 +404,19 @@ func (s *Service) UpdateLibrary(ctx context.Context, orbitID, id, actor string, 
 			dims = "0"
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE libraries SET name = ?, description = ?, credential_id = NULLIF(?, ''), embedding_model = ?,
-			chunk_json = ?, search_json = ?, embedding_fallback_json = ?, dims = `+dims+`, updated_at = ? WHERE id = ?`,
-			in.Name, in.Description, in.CredentialID, in.EmbeddingModel, string(cj), string(sj), fallback, now, id); err != nil {
+			chunk_json = ?, search_json = ?, embedding_fallback_json = ?, ocr_json = ?, dims = `+dims+`, updated_at = ? WHERE id = ?`,
+			in.Name, in.Description, in.CredentialID, in.EmbeddingModel, string(cj), string(sj), fallback, ocr, now, id); err != nil {
 			return err
 		}
-		if !reindex {
-			return nil
-		}
 		var err error
-		docs, err = requeueAll(ctx, tx, id, now)
+		if reindex {
+			docs, err = requeueAll(ctx, tx, id, now)
+			return err
+		}
+		if ocrOn {
+			// Files that failed for having no text can be read now.
+			docs, err = requeueNoText(ctx, tx, id, now)
+		}
 		return err
 	})
 	if err != nil {
@@ -410,6 +428,25 @@ func (s *Service) UpdateLibrary(ctx context.Context, orbitID, id, actor string, 
 		s.opt.Notify(orbitID, "library.updated", l)
 	}
 	return l, err
+}
+
+// requeueNoText marks the documents that failed for having no text for indexing again.
+func requeueNoText(ctx context.Context, tx *sql.Tx, libraryID string, now int64) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `UPDATE documents SET status = 'queued', error = '', done = 0, generation = generation + 1, updated_at = ?
+		WHERE library_id = ? AND status = 'error' AND error LIKE 'no_text%' RETURNING id`, now, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // requeueAll marks every document of a library for indexing again.
@@ -573,7 +610,7 @@ func scanDocument(row interface{ Scan(...any) error }) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	if d.Status == "chunking" && phase != "" {
+	if (d.Status == "chunking" || d.Status == "parsing") && phase != "" {
 		d.Status = phase // "generating": see setStatus
 	}
 	d.Metadata = meta.Parse(metadata)
@@ -620,16 +657,19 @@ func (s *Service) Upload(ctx context.Context, orbitID, libraryID, actor, name st
 	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return nil, err
 	}
-	if _, err := s.library(ctx, orbitID, libraryID); err != nil {
-		return nil, err
-	}
 	name = strings.TrimSpace(filepath.Base(strings.ReplaceAll(name, `\`, "/")))
 	switch {
 	case name == "" || name == "." || name == "/":
 		return nil, validation("file", "required", "file name is required")
 	case utf8.RuneCountInString(name) > 200:
 		return nil, validation("file", "too_long", "file name is longer than 200 characters")
-	case !extract.Supported(name):
+	}
+	if lib, err := s.library(ctx, orbitID, libraryID); err != nil {
+		return nil, err
+	} else if !extract.SupportedWith(name, lib.OCR != nil) {
+		if extract.IsImage(name) {
+			return nil, validation("file", "unsupported", "pictures can be uploaded when scan recognition is on in the library settings")
+		}
 		return nil, validation("file", "unsupported", "this file type is not supported")
 	}
 	sha, size, release, err := s.storeFile(r)
@@ -708,7 +748,7 @@ func (s *Service) DocumentAction(ctx context.Context, orbitID, libraryID, id, ac
 
 func (d *Document) indexing() bool {
 	switch d.Status {
-	case "queued", "parsing", "chunking", "generating", "embedding":
+	case "queued", "parsing", "chunking", "generating", "recognizing", "embedding":
 		return true
 	}
 	return false

@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -180,6 +181,13 @@ func openAIMessages(system, systemRole string, in []Message) []map[string]any {
 				msg["content"] = m.Content
 			}
 			msgs = append(msgs, msg)
+		case len(m.Images) > 0:
+			parts := []map[string]any{{"type": "text", "text": m.Content}}
+			for _, im := range m.Images {
+				parts = append(parts, map[string]any{"type": "image_url",
+					"image_url": map[string]string{"url": "data:" + im.MIME + ";base64," + base64.StdEncoding.EncodeToString(im.Data)}})
+			}
+			msgs = append(msgs, map[string]any{"role": m.Role, "content": parts})
 		default:
 			msgs = append(msgs, map[string]any{"role": m.Role, "content": m.Content})
 		}

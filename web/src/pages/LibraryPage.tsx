@@ -21,6 +21,7 @@ import {
   EmbeddingPicker,
   LibraryMark,
   embedders,
+  chatProviders,
   librarySummary,
   useCatalog,
 } from "./Libraries";
@@ -37,9 +38,11 @@ import {
 import { RerankBadge, RerankNote, RerankSettingsEditor, RerankToggle, reranks } from "./LibrarySearchSettings";
 import { DocMetadata, MetadataFilterEditor, useMetadataKeys } from "./MetadataFilter";
 import { EmbeddingFallbackPicker, fallbackOf, fallbackToSend } from "./EmbeddingFallback";
+import { OCRPicker, ocrFormatsNote, ocrOf, ocrToSend } from "./LibraryOCR";
 import { LibrarySources, SourceBadge, SourceFileBadge, isSourced } from "./LibrarySources";
 
 const ACCEPT = ".pdf,.docx,.pptx,.xlsx,.html,.htm,.md,.markdown,.txt,.csv";
+const ACCEPT_IMAGES = ".png,.jpg,.jpeg,.webp,.gif";
 type Pane = "documents" | "search" | "settings";
 
 export function LibraryPage(props: {
@@ -234,7 +237,7 @@ function Documents(props: {
   onRemoved: (id: string) => void;
 }) {
   const { orbit, library, docs, onDoc, onRemoved } = props;
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const canEdit = orbit.role !== "viewer";
   const maxMb = useMaxUpload();
   const [uploads, setUploads] = useState<Upload[]>([]);
@@ -310,12 +313,15 @@ function Documents(props: {
               </>
             )}
           </p>
-          <p className="field-hint">{t.lib.formats(maxMb)}</p>
+          <p className="field-hint">
+            {t.lib.formats(maxMb)}
+            {library.ocr && ` ${ocrFormatsNote(lang)}`}
+          </p>
           <input
             ref={input}
             type="file"
             multiple
-            accept={ACCEPT}
+            accept={library.ocr ? `${ACCEPT},${ACCEPT_IMAGES}` : ACCEPT}
             hidden
             onChange={(e) => {
               send(Array.from(e.target.files ?? []));
@@ -414,6 +420,7 @@ const PHASE: Record<string, number> = {
   parsing: 0,
   chunking: 1,
   generating: 1,
+  recognizing: 0,
   embedding: 2,
 };
 
@@ -427,7 +434,7 @@ function PhaseTrack({ doc, semantic }: { doc: LibraryDocument; semantic: boolean
     <span className="phase-track" role="img" aria-label={statusLabel(doc)}>
       {phases.map((label, i) => {
         const fill =
-          i < at ? 1 : i === at && (i === 2 || doc.status === "generating") && doc.passages > 0 ? doc.done / doc.passages : 0;
+          i < at ? 1 : i === at && (i === 2 || doc.status === "generating" || doc.status === "recognizing") && doc.passages > 0 ? doc.done / doc.passages : 0;
         return (
           <span
             key={label}
@@ -462,7 +469,7 @@ function DocRow(props: {
   const canEdit = orbit.role !== "viewer";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const indexing = ["queued", "parsing", "chunking", "generating", "embedding"].includes(doc.status);
+  const indexing = ["queued", "parsing", "chunking", "generating", "recognizing", "embedding"].includes(doc.status);
   const statusLabel = useDocStatusLabel();
   const semantic = Boolean(library.embedding_model);
 
@@ -890,6 +897,7 @@ function Settings(props: {
     embedding_model: library.embedding_model,
   });
   const [fallback, setFallback] = useState(fallbackOf(library));
+  const [ocr, setOcr] = useState(ocrOf(library));
   const [chunks, setChunks] = useState<ChunkSettings>(library.chunks);
   const [search, setSearch] = useState<SearchSettings>(library.search);
   const [state, setState] = useState<{ kind: "idle" | "saving" | "saved" } | { kind: "error"; text: string }>({
@@ -913,6 +921,7 @@ function Settings(props: {
           description,
           ...emb,
           embedding_fallback: fallbackToSend(fallback, Boolean(emb.credential_id)),
+          ocr: ocrToSend(ocr),
           chunks,
           search: semantic ? search : { ...search, mode: "keyword" },
         }),
@@ -962,6 +971,7 @@ function Settings(props: {
           value={fallback}
           onChange={setFallback}
         />
+        <OCRPicker orbitId={orbit.id} providers={chatProviders(providers, catalog)} value={ocr} onChange={setOcr} />
         {library.dims > 0 && !reindex && (
           <p className="field-hint">{t.lib.dims(library.dims)}</p>
         )}
