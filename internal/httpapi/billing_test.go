@@ -581,3 +581,52 @@ func TestNoBillingServiceMeansNoLimits(t *testing.T) {
 		t.Fatalf("operator routes without billing: %d", resp.StatusCode)
 	}
 }
+
+func TestPlanLimitChunkedUploadAndQAImport(t *testing.T) {
+	var svc *billing.Service
+	e := newLibraryEnvWith(t, func(d *Deps) {
+		svc = billing.New(d.DB, nil, billing.Options{OperatorEmails: []string{"ops@example.com"}})
+		d.Billing = svc
+		d.MaxUpload = 8 << 20
+	})
+	ops, _ := e.signUp(t, "ops@example.com")
+	owner, orbit := e.signUp(t, "ann@example.com")
+	orbitID := orbit[strings.LastIndex(orbit, "/")+1:]
+	p := e.makePlan(t, ops, map[string]any{"name": "Docs", "max_documents": 2, "max_storage_mb": 1})
+	e.do(t, "PUT", "/api/v1/operator/orbits/"+orbitID+"/plan", ops, map[string]string{"plan_id": p})
+	_, lib := e.do(t, "POST", orbit+"/libraries", owner, map[string]any{"name": "L"})
+	path := orbit + "/libraries/" + lib["id"].(string)
+
+	// Chunked: no Content-Length, so the size is checked once the file is spooled.
+	req := uploadRequest(t, e, path+"/documents", owner, "big.txt", strings.Repeat("x", 2<<20))
+	raw, _ := io.ReadAll(req.Body)
+	req.Body = io.NopCloser(io.MultiReader(strings.NewReader(string(raw))))
+	req.ContentLength = -1
+	resp, err := e.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	resp.Body.Close()
+	if resp.StatusCode != 402 || errBody(body)["limit"] != "storage_mb" {
+		t.Fatalf("chunked big upload: %d %v", resp.StatusCode, body)
+	}
+	_, docs := e.do(t, "GET", path+"/documents", owner, nil)
+	if len(docs["data"].([]any)) != 0 {
+		t.Fatalf("document created by a refused upload: %v", docs)
+	}
+
+	// Q&A import counts as a document.
+	csv := "question,answer\nA?,B\n"
+	for i := 0; i < 2; i++ {
+		resp, doc := e.uploadCSV(t, path+"/qa-import", owner, csv+strings.Repeat("c,d\n", i))
+		if resp.StatusCode != 201 {
+			t.Fatalf("import %d: %d %v", i, resp.StatusCode, doc)
+		}
+	}
+	resp, body = e.uploadCSV(t, path+"/qa-import", owner, csv+"e,f\n")
+	if resp.StatusCode != 402 || errBody(body)["limit"] != "documents" {
+		t.Fatalf("import over the document limit: %d %v", resp.StatusCode, body)
+	}
+}

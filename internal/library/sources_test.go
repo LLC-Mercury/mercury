@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"mercury/internal/billing"
 	"mercury/internal/blob"
 	"mercury/internal/egress"
 	"mercury/internal/identity"
@@ -678,3 +679,68 @@ func (b *beatSink) page(context.Context, fetchedPage) error { b.pages++; return 
 func (b *beatSink) failed(string)                           { b.fails++ }
 func (b *beatSink) skipped()                                { b.skips++ }
 func (b *beatSink) heartbeat(context.Context) error         { b.beats++; return nil }
+
+// docGate allows at most max documents in the orbit and max bytes of upload each.
+func (e *srcEnv) docGate(max int64) Gate {
+	return func(ctx context.Context, orbitID, limit string, add int64) error {
+		if limit != billing.LimitDocuments {
+			return nil
+		}
+		var n int64
+		e.db.R.QueryRow(`SELECT COUNT(*) FROM documents WHERE orbit_id = ?`, orbitID).Scan(&n)
+		if n+add > max {
+			return &billing.LimitError{Limit: limit, Used: float64(n), Max: float64(max), Plan: "Free"}
+		}
+		return nil
+	}
+}
+
+func TestSourceSyncStopsAtDocumentLimit(t *testing.T) {
+	e := setupSources(t, true, "")
+	s := newSite(t)
+	ctx := context.Background()
+	lib := e.library(t)
+	e.s.SetGate(e.docGate(2))
+	src := e.addWeb(t, lib, map[string]any{"url": s.srv.URL + "/docs/"})
+	if src.Status != "error" || !strings.HasPrefix(src.Error, "plan_limit:") {
+		t.Fatalf("sync: %s %q", src.Status, src.Error)
+	}
+	docs, _ := e.s.ListDocuments(ctx, e.orbit, lib, "viewer")
+	if len(docs) != 2 {
+		t.Fatalf("documents added past the limit: %d", len(docs))
+	}
+	// At the limit, a new sync is refused before it starts.
+	_, err := e.s.SyncSource(ctx, e.orbit, lib, src.ID, "editor")
+	var le *billing.LimitError
+	if !errors.As(err, &le) {
+		t.Fatalf("sync at the limit: %v", err)
+	}
+	got, _ := e.s.source(ctx, e.orbit, lib, src.ID)
+	if got.Status != "error" || !strings.HasPrefix(got.Error, "plan_limit:") {
+		t.Fatalf("source after refused sync: %s %q", got.Status, got.Error)
+	}
+}
+
+func TestUploadChecksRealSizeAfterSpooling(t *testing.T) {
+	e := setupSources(t, true, "")
+	lib := e.library(t)
+	e.s.SetGate(func(ctx context.Context, orbitID, limit string, add int64) error {
+		if limit == billing.LimitStorage && add > 10 {
+			return &billing.LimitError{Limit: limit, Used: 0, Max: 1, Plan: "Free"}
+		}
+		return nil
+	})
+	_, err := e.s.Upload(context.Background(), e.orbit, lib, "editor", "big.txt", strings.NewReader(strings.Repeat("x", 50)))
+	var le *billing.LimitError
+	if !errors.As(err, &le) {
+		t.Fatalf("upload over the limit: %v", err)
+	}
+	var n int
+	e.db.R.QueryRow(`SELECT COUNT(*) FROM documents`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("document created: %d", n)
+	}
+	if _, err := e.s.Upload(context.Background(), e.orbit, lib, "editor", "ok.txt", strings.NewReader("small")); err != nil {
+		t.Fatal(err)
+	}
+}

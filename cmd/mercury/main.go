@@ -165,6 +165,7 @@ func run(args []string) error {
 		Stripe: billing.StripeOptions{SecretKey: cfg.Stripe.SecretKey, WebhookSecret: cfg.Stripe.WebhookSecret,
 			APIURL: cfg.Stripe.APIURL, PublicURL: cfg.PublicURL},
 	})
+	librarySvc.SetGate(billingSvc.Check) // documents and storage limits, for uploads and source syncs
 	if len(cfg.OperatorEmails) > 0 {
 		log.Info("operator area on", "operators", len(cfg.OperatorEmails), "stripe", billingSvc.StripeEnabled())
 		// Emails are not verified at sign-up: an operator address nobody has

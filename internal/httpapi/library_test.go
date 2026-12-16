@@ -26,6 +26,9 @@ func newLibraryEnvWith(t *testing.T, more ...func(*Deps)) *env {
 		q := jobs.NewQueue(d.DB, slog.New(slog.DiscardHandler)) // not run: documents stay queued
 		d.Library = library.New(d.DB, d.Identity, d.Studio, q, library.Options{FilesDir: filepath.Join(dir, "files"),
 			Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		if d.Billing != nil {
+			d.Library.SetGate(d.Billing.Check) // as cmd/mercury wires it
+		}
 	})
 }
 
