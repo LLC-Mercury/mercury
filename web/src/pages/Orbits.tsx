@@ -38,100 +38,49 @@ import { Droplet } from "../components/Droplet";
 import { ImportBlueprint } from "../launch/ImportBlueprint";
 import { useLaunchText } from "../launch/strings";
 import { TemplatesEntry } from "../templates/TemplatesEntry";
+import { Link, navigate, orbitPath, useRoute, useTitle, type OrbitRoute, type Tab } from "../router";
+import { NotFound } from "../router/NotFound";
 
 // The flow editor and its canvas library load only when a flow is opened.
 const FlowEditor = lazy(() => import("../flow/FlowEditor"));
 const Insights = lazy(() => import("../launch/Insights").then((x) => ({ default: x.Insights })));
 
-export function Orbits({
-  account,
-  focus,
-}: {
-  account: Account;
-  focus?: string;
-}) {
+// Providers per orbit, kept from the last load so an item page opens without waiting for them.
+const providersSeen = new Map<string, Provider[]>();
+
+export function Orbits({ account }: { account: Account }) {
   const { t, lang } = useI18n();
   const at = useAccountText();
+  const route = useRoute();
   const [orbits, setOrbits] = useState<Orbit[] | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [studio, setStudio] = useState<{
-    assistantId: string;
-    providers: Provider[];
-  } | null>(null);
-  // Kept here so coming back from an assistant or a library returns to the same tab.
-  const [tab, setTab] = useState<Tab>("assistants");
-  const [libraryView, setLibraryView] = useState<{
-    libraryId: string;
-    providers: Provider[];
-  } | null>(null);
-  const [flowView, setFlowView] = useState<{ flowId: string; providers: Provider[] } | null>(null);
 
   const reload = () =>
     api
       .orbits()
-      .then((list) => {
-        setOrbits(list);
-        setSelected((s) =>
-          s && list.some((o) => o.id === s) ? s : (list[0]?.id ?? null),
-        );
-      })
+      .then(setOrbits)
       .catch((e) => setError(errorText(t, e)));
 
   useEffect(() => {
-    if (focus) setSelected(focus);
     reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const current = orbits?.find((o) => o.id === selected) ?? null;
+  // "/" shows the first orbit; /o/{id}/... shows that one, if the person is in it.
+  const wanted = route.kind === "orbit" ? route.orbit : (orbits?.[0]?.id ?? null);
+  const current = orbits?.find((o) => o.id === wanted) ?? null;
+  const missingOrbit = route.kind === "orbit" && orbits !== null && !current;
   const perms = useOrbitPermissions(current?.id);
   const dateFmt = new Intl.DateTimeFormat(lang, {
     day: "numeric",
     month: "long",
     year: "numeric",
   });
+  useTitle(t.orbits);
 
-  if (libraryView && current) {
-    return (
-      <LibraryPage
-        orbit={perms.orbitFor(current, "libraries")}
-        libraryId={libraryView.libraryId}
-        providers={libraryView.providers}
-        onClose={() => setLibraryView(null)}
-      />
-    );
-  }
-
-  if (flowView && current) {
-    return (
-      <Suspense
-        fallback={
-          <div className="splash" aria-busy="true">
-            <Droplet size={72} />
-          </div>
-        }
-      >
-        <FlowEditor
-          orbit={perms.orbitFor(current, "flows")}
-          flowId={flowView.flowId}
-          providers={flowView.providers}
-          onClose={() => setFlowView(null)}
-        />
-      </Suspense>
-    );
-  }
-
-  if (studio && current) {
-    return (
-      <AssistantStudio
-        orbit={perms.orbitFor(current, "assistants")}
-        assistantId={studio.assistantId}
-        providers={studio.providers}
-        onClose={() => setStudio(null)}
-      />
-    );
+  if (route.kind === "orbit" && route.item && current) {
+    return <ItemPage orbit={current} perms={perms} route={route} />;
   }
 
   return (
@@ -156,15 +105,15 @@ export function Orbits({
                 animate={{ opacity: 1, height: "auto" }}
                 transition={{ duration: 0.25, ease: [0.2, 0.7, 0.2, 1] }}
               >
-                <button
+                <Link
                   className="orbit-row"
-                  aria-current={o.id === selected ? "true" : undefined}
-                  onClick={() => setSelected(o.id)}
+                  to={orbitPath(o.id)}
+                  aria-current={o.id === wanted ? "true" : undefined}
                 >
                   <OrbitGlyph id={o.id} />
                   <span className="orbit-row-name">{o.name}</span>
                   <span className="orbit-row-role">{t.role[o.role]}</span>
-                </button>
+                </Link>
               </m.li>
             ))}
           </AnimatePresence>
@@ -175,7 +124,7 @@ export function Orbits({
             onCancel={() => setCreating(false)}
             onCreated={(o) => {
               setOrbits((list) => [...(list ?? []), o]);
-              setSelected(o.id);
+              navigate(orbitPath(o.id));
               setCreating(false);
             }}
           />
@@ -187,6 +136,7 @@ export function Orbits({
       </section>
 
       <section className="orbit-detail" aria-live="polite">
+        {missingOrbit && <NotFound what="orbit" />}
         <AnimatePresence mode="wait">
           {current && (
             <m.div
@@ -202,25 +152,65 @@ export function Orbits({
                 perms={perms}
                 created={dateFmt.format(new Date(current.created_at))}
                 onLeft={() => {
-                  setSelected(null);
+                  navigate("/", { replace: true });
                   reload();
                 }}
                 onRoleChanged={reload}
-                onOpenAssistant={(assistantId, providers) =>
-                  setStudio({ assistantId, providers })
-                }
-                onOpenLibrary={(libraryId, providers) =>
-                  setLibraryView({ libraryId, providers })
-                }
-                onOpenFlow={(flowId, providers) => setFlowView({ flowId, providers })}
-                tab={tab}
-                onTab={setTab}
+                route={route.kind === "orbit" ? route : undefined}
               />
             </m.div>
           )}
         </AnimatePresence>
       </section>
     </main>
+  );
+}
+
+/** A flow, an assistant or a library opened on a page of its own. */
+function ItemPage({ orbit, perms, route }: { orbit: Orbit; perms: OrbitPermissions; route: OrbitRoute }) {
+  const tab = route.tab as "assistants" | "flows" | "libraries";
+  const item = route.item!;
+  const [providers, setProviders] = useState<Provider[] | null>(() => providersSeen.get(orbit.id) ?? null);
+  useEffect(() => {
+    api
+      .providers(orbit.id)
+      .then((p) => (providersSeen.set(orbit.id, p), setProviders(p)))
+      .catch(() => setProviders((p) => p ?? []));
+  }, [orbit.id]);
+  const back = orbitPath(orbit.id, tab);
+  const close = () => navigate(back);
+
+  if (!perms.can(tab)) {
+    return (
+      <main className="orbits">
+        <NotFound what="tab" back={orbitPath(orbit.id)} />
+      </main>
+    );
+  }
+  const splash = (
+    <div className="splash" aria-busy="true">
+      <Droplet size={72} />
+    </div>
+  );
+  if (!providers) return splash;
+  const o = perms.orbitFor(orbit, tab);
+  if (tab === "libraries") return <LibraryPage orbit={o} libraryId={item} providers={providers} onClose={close} />;
+  if (tab === "flows") {
+    return (
+      <Suspense fallback={splash}>
+        <FlowEditor orbit={o} flowId={item} providers={providers} onClose={close} />
+      </Suspense>
+    );
+  }
+  return (
+    <AssistantStudio
+      orbit={o}
+      assistantId={item}
+      providers={providers}
+      pane={route.view === "access" || route.view === "site" ? route.view : "setup"}
+      onPane={(p) => navigate(orbitPath(orbit.id, "assistants", item) + (p === "setup" ? "" : `/${p}`))}
+      onClose={close}
+    />
   );
 }
 
@@ -287,8 +277,6 @@ function CreateOrbit({
   );
 }
 
-type Tab = "settings" | "assistants" | "flows" | "libraries" | "tools" | "notify" | "providers" | "spend" | "insights" | "members" | "audit" | "plan";
-
 function OrbitDetail(props: {
   orbit: Orbit;
   account: Account;
@@ -296,11 +284,8 @@ function OrbitDetail(props: {
   created: string;
   onLeft: () => void;
   onRoleChanged: () => void;
-  onOpenAssistant: (id: string, providers: Provider[]) => void;
-  onOpenLibrary: (id: string, providers: Provider[]) => void;
-  onOpenFlow: (id: string, providers: Provider[]) => void;
-  tab: Tab;
-  onTab: (t: Tab) => void;
+  /** Absent on "/", where the first orbit is shown on its first tab. */
+  route?: OrbitRoute;
 }) {
   const {
     orbit,
@@ -309,12 +294,9 @@ function OrbitDetail(props: {
     created,
     onLeft,
     onRoleChanged,
-    onOpenAssistant,
-    onOpenLibrary,
-    onOpenFlow,
-    tab,
-    onTab: setTab,
+    route,
   } = props;
+  const openItem = (tab: Tab, id: string) => navigate(orbitPath(orbit.id, tab, id));
   const { t } = useI18n();
   const lt = useLaunchText();
   const [members, setMembers] = useState<Member[]>([]);
@@ -346,7 +328,7 @@ function OrbitDetail(props: {
   const loadProviders = () =>
     api
       .providers(orbit.id)
-      .then(setProviders)
+      .then((p) => (providersSeen.set(orbit.id, p), setProviders(p)))
       .catch(() => setProviders([]))
       .finally(() => setProvidersLoaded(true));
   const loadAssistants = () =>
@@ -447,10 +429,11 @@ function OrbitDetail(props: {
     settings: "settings",
   };
   const tabs = allTabs.filter(([id]) => perms.can(tabArea[id]));
-  useEffect(() => {
-    if (tabs.length > 0 && !tabs.some(([id]) => id === tab)) setTab(tabs[0][0]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [perms.perms, tab]);
+  // /o/{orbit} opens the first tab the person may see; a tab they may not see says so.
+  const tab: Tab = route?.tab ?? tabs[0]?.[0] ?? "assistants";
+  const tabAllowed = tabs.some(([id]) => id === tab);
+  const tabLabel = allTabs.find(([id]) => id === tab)?.[1];
+  useTitle(tabAllowed && tabLabel ? `${tabLabel} - ${orbit.name}` : orbit.name);
   const panel = (area: Area): Orbit => perms.orbitFor(orbit, area);
 
   // The strip scrolls sideways when there are many tabs: keep the active one in view.
@@ -483,13 +466,13 @@ function OrbitDetail(props: {
 
       <div className="tabs" role="tablist">
         {tabs.map(([id, label, n]) => (
-          <button
+          <Link
             key={id}
             role="tab"
             id={`tab-${id}`}
+            to={orbitPath(orbit.id, id)}
             aria-selected={tab === id}
             aria-controls={`panel-${id}`}
-            onClick={() => setTab(id)}
           >
             {label}
             {n > 0 && <span className="tab-count">{n}</span>}
@@ -500,10 +483,12 @@ function OrbitDetail(props: {
                 transition={{ type: "spring", stiffness: 500, damping: 40 }}
               />
             )}
-          </button>
+          </Link>
         ))}
       </div>
 
+      {!tabAllowed && <NotFound what="tab" back={tabs[0] ? orbitPath(orbit.id, tabs[0][0]) : undefined} />}
+      {tabAllowed && (
       <div
         role="tabpanel"
         id={`panel-${tab}`}
@@ -514,8 +499,8 @@ function OrbitDetail(props: {
           <TemplatesEntry
             orbit={panel("assistants")}
             providers={providers}
-            onOpenAssistant={(id) => onOpenAssistant(id, providers)}
-            onOpenFlow={(id) => onOpenFlow(id, providers)}
+            onOpenAssistant={(id) => openItem("assistants", id)}
+            onOpenFlow={(id) => openItem("flows", id)}
             onCreated={() => (loadAssistants(), loadFlows(), loadLibraries())}
           />
         )}
@@ -525,20 +510,20 @@ function OrbitDetail(props: {
             assistants={assistants}
             providers={providers}
             loaded={providersLoaded}
-            onOpen={(id) => onOpenAssistant(id, providers)}
-            onGoProviders={() => setTab("providers")}
+            onOpen={(id) => openItem("assistants", id)}
+            onGoProviders={() => navigate(orbitPath(orbit.id, "providers"))}
             onProvidersChanged={loadProviders}
           />
         )}
         {tab === "flows" && (
-          <Flows orbit={panel("flows")} flows={flows} onOpen={(id) => onOpenFlow(id, providers)} />
+          <Flows orbit={panel("flows")} flows={flows} onOpen={(id) => openItem("flows", id)} />
         )}
         {tab === "libraries" && (
           <Libraries
             orbit={panel("libraries")}
             libraries={libraries}
             providers={providers}
-            onOpen={(id) => onOpenLibrary(id, providers)}
+            onOpen={(id) => openItem("libraries", id)}
             onChanged={loadLibraries}
           />
         )}
@@ -584,6 +569,7 @@ function OrbitDetail(props: {
           />
         )}
       </div>
+      )}
     </>
   );
 }

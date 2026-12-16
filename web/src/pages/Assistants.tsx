@@ -2,6 +2,7 @@ import { AnimatePresence, m } from "motion/react";
 import { useState, type FormEvent } from "react";
 import { api, type Assistant, type Orbit, type Provider } from "../api";
 import { errorText } from "../errors";
+import { Link, orbitPath } from "../router";
 import { useI18n } from "../i18n";
 import { FirstRun } from "./FirstRun";
 
@@ -92,7 +93,7 @@ export function Assistants(props: {
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
               >
-                <button className="assistant-row" onClick={() => onOpen(a.id)}>
+                <Link className="assistant-row" to={orbitPath(orbit.id, "assistants", a.id)}>
                   <span
                     className="assistant-bead"
                     aria-hidden="true"
@@ -107,7 +108,7 @@ export function Assistants(props: {
                   <span className="muted assistant-row-date">
                     {when.format(new Date(a.updated_at))}
                   </span>
-                </button>
+                </Link>
               </m.li>
             ))}
           </AnimatePresence>

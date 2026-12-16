@@ -9,6 +9,7 @@ import {
   type Orbit,
   type Provider,
 } from "../api";
+import { useTitle } from "../router";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { Access } from "./Access";
@@ -38,16 +39,19 @@ export function AssistantStudio(props: {
   orbit: Orbit;
   assistantId: string;
   providers: Provider[];
+  /** The open pane lives in the URL, so a reload or a shared link keeps it. */
+  pane: "setup" | "access" | "site";
+  onPane: (p: "setup" | "access" | "site") => void;
   onClose: () => void;
 }) {
-  const { orbit, assistantId, providers, onClose } = props;
+  const { orbit, assistantId, providers, pane, onPane: setPane, onClose } = props;
   const { t } = useI18n();
   const [assistant, setAssistant] = useState<Assistant | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [save, setSave] = useState<SaveState>({ kind: "idle" });
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [pane, setPane] = useState<"setup" | "access" | "site">("setup");
   const lt = useLaunchText();
+  useTitle(draft?.name);
   const [publishing, setPublishing] = useState(false);
   const [mode, setMode] = useState<"preview" | "compare">("preview");
   const canEdit = orbit.role !== "viewer";
