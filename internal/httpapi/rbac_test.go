@@ -433,4 +433,12 @@ func TestRoleAllowListHoldsForReferences(t *testing.T) {
 	if code, body := withNode(e.owner, "agent_app", map[string]any{"agent_id": a2, "input": "q"}); code != 409 && code != 200 {
 		t.Fatalf("owner flow save: %d %v", code, body)
 	}
+	// A role that limits only flows does not limit which agent a step runs.
+	flowsOnly := e.makeRole(t, map[string]any{"name": "Только процессы", "base_role": "editor",
+		"access": map[string]string{"assistants": "edit", "libraries": "edit", "flows": "edit"},
+		"only":   map[string][]string{"flows": {f1}}})
+	e.assign(t, e.accountID(t, tok), flowsOnly)
+	if code, body := withNode(tok, "agent_app", map[string]any{"agent_id": a2, "input": "q"}); code != 200 {
+		t.Fatalf("flows-only role, step running any agent: %d %v", code, body)
+	}
 }

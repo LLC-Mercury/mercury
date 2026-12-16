@@ -558,17 +558,8 @@ func (s *Server) roleRefsAllowed(r *http.Request, libs, apps, beforeLibs, before
 		}
 		return true
 	}
-	// A step that runs an app may name an assistant or a flow; either list
-	// must allow it.
-	for _, id := range apps {
-		if len(role.Only[aAssistants]) == 0 && len(role.Only[aFlows]) == 0 {
-			break
-		}
-		if !toSet(role.Only[aAssistants])[id] && !toSet(role.Only[aFlows])[id] && !toSet(beforeApps)[id] {
-			return false
-		}
-	}
-	return ok(aLibraries, libs, beforeLibs)
+	// A step that runs an app names a saved agent, which is an assistant.
+	return ok(aAssistants, apps, beforeApps) && ok(aLibraries, libs, beforeLibs)
 }
 
 // graphRefs lists the libraries and apps the steps of a flow graph point at.
