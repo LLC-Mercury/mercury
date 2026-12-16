@@ -1,5 +1,6 @@
 import { ApiError } from "./api";
 import type { Strings } from "./i18n";
+import { pluginErrorText } from "./plugins/errors";
 import { securityErrorText } from "./security/errors";
 
 const withDetail = new Set([
@@ -21,6 +22,8 @@ export function errorText(t: Strings, err: unknown): string {
   if (!(err instanceof ApiError)) return t.errors.network;
   const security = securityErrorText(err);
   if (security) return security;
+  const plugin = pluginErrorText(err);
+  if (plugin) return plugin;
   if (err.code === "validation" && err.field) {
     const field = (t.fields as Record<string, string>)[err.field] ?? err.field;
     const reason = (t.reasons as Record<string, string>)[err.reason ?? ""] ?? err.message;

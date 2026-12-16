@@ -101,6 +101,10 @@ func (s *Service) Bind(ctx context.Context, orbitID string, refs []Ref) ([]Bound
 			if c.Kind == KindFlow {
 				s.syncFlow(ctx, c)
 			}
+			// A debug plugin runs for the console only, and only while its key lives.
+			if c.Config.DebugKey != "" && (!isConsole(ctx) || !s.debugKeyLiveAt(ctx, c.Config.DebugKey, s.now().UnixMilli())) {
+				continue
+			}
 		}
 		for _, t := range c.Tools {
 			if t.Off || (len(ref.Tools) > 0 && !contains(ref.Tools, t.Name)) {
@@ -132,9 +136,13 @@ func (s *Service) bound(c *Connector, t Tool) Bound {
 				ctx, cancel = context.WithTimeout(ctx, toolTimeout)
 				defer cancel()
 			}
+			started := time.Now()
 			out, err := s.run(ctx, c, t, args)
 			out.Text = clip(hideSecret(out.Text, c.secrets()), maxOutput)
 			out.Logs = hideSecret(out.Logs, c.secrets())
+			if c.Config.DebugKey != "" {
+				s.recordDebugCall(c, t.Name, args, out, err, time.Since(started))
+			}
 			return out, scrubErr(err, c.secrets())
 		},
 	}
@@ -163,6 +171,7 @@ func (s *Service) Try(ctx context.Context, orbitID, actor, id, tool string, args
 	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return nil, err
 	}
+	ctx = WithConsole(ctx) // a person trying a tool in the console
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
 	}

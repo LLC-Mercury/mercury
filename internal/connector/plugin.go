@@ -17,8 +17,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"mercury/internal/identity"
 )
 
 // KindPlugin is a connector whose tools are a WebAssembly plugin.
@@ -49,10 +47,13 @@ type PluginOptions struct {
 // PluginManifest describes a plugin: what it offers and what it asks for.
 // Admins see it before enabling the plugin.
 type PluginManifest struct {
-	Name        string            `json:"name"`
-	Version     string            `json:"version,omitempty"`
-	Description string            `json:"description,omitempty"`
-	Tools       []PluginTool      `json:"tools"`
+	Name        string       `json:"name"`
+	Version     string       `json:"version,omitempty"`
+	Description string       `json:"description,omitempty"`
+	Tools       []PluginTool `json:"tools"`
+	// Endpoints are HTTP endpoints outside services may call once an admin
+	// enables them (see endpoints.go and docs/plugin-endpoints.md).
+	Endpoints   []PluginEndpoint  `json:"endpoints,omitempty"`
 	Permissions PluginPermissions `json:"permissions"`
 }
 
@@ -136,6 +137,9 @@ func ParsePluginManifest(raw []byte) (*PluginManifest, error) {
 			return nil, pluginInvalid("input_schema of " + t.Name + " must be a JSON Schema object")
 		}
 	}
+	if err := checkPluginEndpoints(m.Endpoints); err != nil {
+		return nil, err
+	}
 	p := &m.Permissions
 	if len(p.Hosts) > 32 {
 		return nil, pluginInvalid("at most 32 allowed hosts")
@@ -196,9 +200,14 @@ func (s *Service) pluginWasm(sha string) ([]byte, error) {
 // UploadPlugin stores a module and reads its manifest: the one given, or the
 // one the module's describe export writes.
 func (s *Service) UploadPlugin(ctx context.Context, orbitID, actor string, wasm io.Reader, manifest []byte) (*PluginUpload, error) {
-	if err := s.require(ctx, orbitID, actor, identity.RoleAdmin); err != nil {
+	if err := s.requirePluginManage(ctx, orbitID, actor); err != nil {
 		return nil, err
 	}
+	return s.ingestPlugin(ctx, orbitID, actor, wasm, manifest)
+}
+
+// ingestPlugin validates and stores a module (the caller checked who may).
+func (s *Service) ingestPlugin(ctx context.Context, orbitID, actor string, wasm io.Reader, manifest []byte) (*PluginUpload, error) {
 	if !s.pluginsOn() {
 		return nil, &Failure{Code: "plugins_off", Detail: "plugins are not available on this server"}
 	}
@@ -282,6 +291,7 @@ func (s *Service) SweepPlugins(ctx context.Context) (int, error) {
 	if !s.pluginsOn() {
 		return 0, nil
 	}
+	s.PurgeDebugAll(ctx)
 	cutoff := s.now().Add(-24 * time.Hour).UnixMilli()
 	// An upload record is stale when it is old and its orbit has no connector with the module.
 	if _, err := s.db.W.ExecContext(ctx, `DELETE FROM plugin_uploads WHERE created_at < ? AND NOT EXISTS (
@@ -335,7 +345,15 @@ func (rt *pluginRT) check(ctx context.Context, wasm []byte) (pluginResult, error
 // names an exported function; other plugins need nothing.
 func extismToolsExist(info pluginResult, m *PluginManifest) error {
 	if !info.extism {
+		if len(m.Endpoints) > 0 {
+			return validation("manifest", "endpoints_need_extism", "endpoints are only for plugins built with the Extism PDK")
+		}
 		return nil
+	}
+	for _, e := range m.Endpoints {
+		if !contains(info.exports, EndpointFunc(e.Name)) {
+			return validation("manifest", "unknown_function", "the endpoint "+short(e.Name, 40)+" needs an exported function "+EndpointFunc(e.Name))
+		}
 	}
 	for _, t := range m.Tools {
 		if !contains(info.exports, t.Name) {

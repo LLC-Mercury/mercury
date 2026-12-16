@@ -48,7 +48,13 @@ func (s *Server) fileScanError(w http.ResponseWriter, err error) bool {
 
 // scanPlugin checks an uploaded plugin module (already in memory, 20 MB at most).
 func (s *Server) scanPlugin(r *http.Request, orbitID, name string, wasm []byte) error {
-	return s.d.FileScan.Check(r.Context(), filescan.Input{OrbitID: orbitID, ActorID: accountID(r), Name: name, Source: "plugin",
+	return s.scanPluginAs(r.Context(), orbitID, accountID(r), name, wasm)
+}
+
+// scanPluginAs is scanPlugin for a caller that is not a signed-in person (a
+// debug upload has no actor).
+func (s *Server) scanPluginAs(ctx context.Context, orbitID, actor, name string, wasm []byte) error {
+	return s.d.FileScan.Check(ctx, filescan.Input{OrbitID: orbitID, ActorID: actor, Name: name, Source: "plugin",
 		Size: int64(len(wasm)), R: bytes.NewReader(wasm), Profile: filescan.ProfilePlugin})
 }
 

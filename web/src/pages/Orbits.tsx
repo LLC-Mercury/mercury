@@ -26,6 +26,9 @@ import { LibraryPage } from "./LibraryPage";
 import { Marketplace } from "./Marketplace";
 import { FileScan } from "../security/FileScan";
 import { DataSources } from "./DataSources";
+import { PluginPermissions } from "../plugins/PluginPermissions";
+import { PluginDebugging } from "../plugins/PluginDebugging";
+import { PluginEndpoints } from "../plugins/PluginEndpoints";
 import { SnippetsPage } from "./SnippetsPage";
 import { Providers } from "./Providers";
 import { SettingsDialog } from "./SettingsDialog";
@@ -41,7 +44,7 @@ import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { Droplet } from "../components/Droplet";
 import { useAccountText } from "./accountStrings";
-import { appPath, navigate, orbitPath, integrationsPath, useRoute, useSearch, useTitle, type OrbitRoute, type Tab } from "../router";
+import { appPath, navigate, orbitPath, integrationsPath, setQuery, useRoute, useSearch, useTitle, type OrbitRoute, type Tab } from "../router";
 import { NotFound } from "../router/NotFound";
 import "./console.css";
 
@@ -402,6 +405,27 @@ function OrbitWorkspace(props: {
       icon: "code",
       visible: perms.can("assistants"),
       render: () => <AgentStrategies />,
+    },
+    {
+      id: "plugin-permissions",
+      label: st.subPluginPerms,
+      icon: "key",
+      visible: perms.can("settings"),
+      render: () => <PluginPermissions orbit={panel("settings")} />,
+    },
+    {
+      id: "plugin-debug",
+      label: st.subPluginDebug,
+      icon: "code",
+      visible: perms.can("settings"),
+      render: () => <PluginDebugging orbit={panel("settings")} />,
+    },
+    {
+      id: "plugin-endpoints",
+      label: st.subPluginEndpoints,
+      icon: "link",
+      visible: perms.can("settings"),
+      render: () => <PluginEndpoints orbit={panel("settings")} onOpenPolicies={() => setQuery({ settings: "ip" })} />,
     },
     {
       id: "filescan",

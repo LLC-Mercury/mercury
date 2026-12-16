@@ -30,7 +30,7 @@ export type Tab = (typeof TABS)[number];
  * The sections of Integrations. Adding one here (and a section in pages/Integrations.tsx)
  * is all a new section needs for its URL.
  */
-export const INTEGRATION_SUBS = ["providers", "tools", "triggers", "sources", "skills", "strategies", "filescan"] as const;
+export const INTEGRATION_SUBS = ["providers", "tools", "triggers", "sources", "skills", "strategies", "plugin-permissions", "plugin-debug", "plugin-endpoints", "filescan"] as const;
 
 /** The sections of an app after its id; the first section (orchestration) has no segment. */
 export const APP_VIEWS = ["access", "logs", "annotations", "monitoring"] as const;

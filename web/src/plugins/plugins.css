@@ -1,0 +1,208 @@
+.plg-section {
+  margin: 0 0 36px;
+}
+
+.plg-form {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.plg-group {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.plg-group legend {
+  padding: 0 6px;
+  font-weight: 600;
+}
+
+.plg-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.plg-check input {
+  margin-top: 4px;
+}
+
+.plg-check .field-hint {
+  display: block;
+}
+
+.plg-ok {
+  margin: 0;
+  color: var(--muted);
+}
+
+.plg-warn {
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: 10px;
+  margin: 0;
+}
+
+.plg-list {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+}
+
+.plg-list > li {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.plg-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.plg-main {
+  min-width: 0;
+}
+
+.plg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+.plg-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+
+.plg-badge-debug {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.plg-badge-on {
+  border-color: var(--ink);
+}
+
+.plg-meta {
+  margin: 4px 0 0;
+  font-size: 0.8125rem;
+}
+
+.plg-secret {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--ink);
+  border-radius: 10px;
+}
+
+.plg-code {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.plg-code code,
+.plg-code pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 0.875rem;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.plg-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.plg-table-wrap {
+  overflow-x: auto;
+}
+
+.plg-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.plg-table th,
+.plg-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.plg-status-ok {
+  color: var(--muted);
+}
+
+.plg-status-warn {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.plg-status-bad {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.plg-call {
+  border-bottom: 1px solid var(--line);
+  padding: 6px 0;
+}
+
+.plg-call summary {
+  cursor: pointer;
+}
+
+.plg-call pre {
+  margin: 4px 0 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.plg-sub {
+  margin-top: 10px;
+}
+
+@media (max-width: 640px) {
+  .plg-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .plg-head {
+    flex-direction: column;
+  }
+}

@@ -220,6 +220,10 @@ func accessPoint(r *http.Request) (point string, t netpolicy.Target, ok bool) {
 		if code != "" {
 			return netpolicy.PointMCP, netpolicy.Target{By: netpolicy.ByCode, Ref: code}, true
 		}
+	case strings.HasPrefix(p, "/x/"):
+		if tok, _, _ := strings.Cut(strings.TrimPrefix(p, "/x/"), "/"); tok != "" {
+			return netpolicy.PointEndpoint, netpolicy.Target{By: netpolicy.ByEndpoint, Ref: tok}, true
+		}
 	case strings.HasPrefix(p, "/api/v1/hooks/"):
 		if tok, _, _ := strings.Cut(strings.TrimPrefix(p, "/api/v1/hooks/"), "/"); tok != "" {
 			return netpolicy.PointWebhook, netpolicy.Target{By: netpolicy.ByHook, Ref: tok}, true

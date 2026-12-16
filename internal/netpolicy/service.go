@@ -28,7 +28,12 @@ const (
 	PointWebhook = "webhook" // webhook triggers of a flow
 )
 
-// Points lists every access point.
+// PointEndpoint guards a plugin endpoint (/x/{token}). Its "app" is the
+// endpoint itself (the ID of a plugin_endpoints row), so it is not in Points,
+// which lists the points of assistants and flows.
+const PointEndpoint = "endpoint"
+
+// Points lists every access point of an assistant or a flow.
 var Points = []string{PointWeb, PointAPI, PointMCP, PointWebhook}
 
 // Limits keep the table and the per-request work small.
@@ -56,7 +61,7 @@ type Entry struct {
 type Use struct {
 	AppID       string `json:"app_id"`
 	AppName     string `json:"app_name"`
-	AppKind     string `json:"app_kind"` // assistant | flow
+	AppKind     string `json:"app_kind"` // assistant | flow | endpoint (a plugin endpoint; AppID is the endpoint's ID)
 	AccessPoint string `json:"access_point"`
 }
 
@@ -218,11 +223,14 @@ func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Policy, er
 		return nil, err
 	}
 	use, err := s.db.R.QueryContext(ctx, `SELECT pa.policy_id, pa.app_id, pa.access_point,
-			COALESCE(a.name, f.name, ''), CASE WHEN a.id IS NOT NULL THEN 'assistant' ELSE 'flow' END
+			COALESCE(a.name, f.name, pc.name || ' / ' || pe.name, ''),
+			CASE WHEN a.id IS NOT NULL THEN 'assistant' WHEN f.id IS NOT NULL THEN 'flow' ELSE 'endpoint' END
 		FROM ip_policy_apps pa
 		LEFT JOIN assistants a ON a.id = pa.app_id
 		LEFT JOIN flows f ON f.id = pa.app_id
-		WHERE pa.orbit_id = ? AND (a.id IS NOT NULL OR f.id IS NOT NULL)
+		LEFT JOIN plugin_endpoints pe ON pe.id = pa.app_id
+		LEFT JOIN connectors pc ON pc.id = pe.connector_id
+		WHERE pa.orbit_id = ? AND (a.id IS NOT NULL OR f.id IS NOT NULL OR pe.id IS NOT NULL)
 		ORDER BY 3, 2`, orbitID)
 	if err != nil {
 		return nil, err
@@ -379,6 +387,12 @@ func (s *Service) appKind(ctx context.Context, orbitID, appID string) (string, e
 	if n > 0 {
 		return "flow", nil
 	}
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM plugin_endpoints WHERE id = ? AND orbit_id = ?`, appID, orbitID).Scan(&n); err != nil {
+		return "", err
+	}
+	if n > 0 {
+		return "endpoint", nil
+	}
 	return "", identity.ErrNotFound
 }
 
@@ -386,6 +400,9 @@ func (s *Service) appKind(ctx context.Context, orbitID, appID string) (string, e
 func PointsFor(kind string) []string {
 	if kind == "flow" {
 		return Points
+	}
+	if kind == "endpoint" {
+		return []string{PointEndpoint}
 	}
 	return []string{PointWeb, PointAPI, PointMCP}
 }
@@ -517,9 +534,10 @@ func (s *Service) WouldAllow(ctx context.Context, orbitID, actor string, policyI
 
 // How a request names its app.
 const (
-	ByCode = "code" // the public link's code
-	ByKey  = "key"  // a Service API key (mk-... or mf-...)
-	ByHook = "hook" // a webhook token
+	ByCode     = "code"     // the public link's code
+	ByKey      = "key"      // a Service API key (mk-... or mf-...)
+	ByHook     = "hook"     // a webhook token
+	ByEndpoint = "endpoint" // a plugin endpoint token
 )
 
 // Target says which app a request is for.
@@ -585,6 +603,11 @@ func (s *Service) appFor(ctx context.Context, t Target) (string, error) {
 		h := sha256.Sum256([]byte(t.Ref))
 		key = "hook:" + hashHex(t.Ref)
 		q = `SELECT flow_id FROM flow_triggers WHERE token_hash = ? AND kind = 'webhook'`
+		args = []any{h[:]}
+	case ByEndpoint:
+		h := sha256.Sum256([]byte(t.Ref))
+		key = "endpoint:" + hashHex(t.Ref)
+		q = `SELECT id FROM plugin_endpoints WHERE token_hash = ?`
 		args = []any{h[:]}
 	default:
 		return "", nil

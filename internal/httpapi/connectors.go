@@ -31,6 +31,7 @@ func (s *Server) registerConnectors(api routeMux) {
 	api.HandleFunc("POST "+base+"/{connectorID}/oauth/start", s.authed(s.oauthStart))
 	api.HandleFunc("GET "+base+"/stdio-commands", s.authed(s.stdioCommands))
 	api.HandleFunc("POST "+base+"/plugin-upload", s.authed(s.uploadPlugin))
+	s.registerPlugins(api)
 	api.HandleFunc("GET "+oauthCallbackPath, s.limited(s.oauthCallback))
 }
 
@@ -234,22 +235,29 @@ func isPluginUpload(r *http.Request) bool {
 	return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/orbits/") && strings.HasSuffix(r.URL.Path, "/connectors/plugin-upload")
 }
 
-// uploadPlugin stores a plugin module and answers with its hash and manifest.
-// The form has the module in "file" and, optionally, a manifest in "manifest"
-// (a field or a file); without one the module's own describe function is used.
-func (s *Server) uploadPlugin(w http.ResponseWriter, r *http.Request) {
+// pluginForm is a plugin upload read from its multipart body.
+type pluginForm struct {
+	name     string
+	wasm     []byte
+	manifest []byte
+	config   []byte // debug uploads: the plugin's settings as a JSON object
+}
+
+// readPluginForm reads the module ("file"), the optional manifest ("manifest",
+// a field or a file) and the optional "config" field. It answers the error
+// itself and returns false when the body is unusable.
+func readPluginForm(w http.ResponseWriter, r *http.Request) (*pluginForm, bool) {
 	mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mt != "multipart/form-data" {
 		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "send the plugin as multipart/form-data")
-		return
+		return nil, false
 	}
 	mr, err := r.MultipartReader()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid multipart body")
-		return
+		return nil, false
 	}
-	var wasm, manifest []byte
-	var pluginName string
+	var f pluginForm
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -258,45 +266,64 @@ func (s *Server) uploadPlugin(w http.ResponseWriter, r *http.Request) {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
 			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "the plugin is larger than 20 MB")
-			return
+			return nil, false
 		}
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "bad_request", "invalid multipart body")
-			return
+			return nil, false
 		}
 		switch part.FormName() {
 		case "file":
-			pluginName = part.FileName()
-			wasm, err = io.ReadAll(io.LimitReader(part, connector.MaxPluginSize+1))
+			f.name = part.FileName()
+			f.wasm, err = io.ReadAll(io.LimitReader(part, connector.MaxPluginSize+1))
 		case "manifest":
-			manifest, err = io.ReadAll(io.LimitReader(part, 256<<10))
+			f.manifest, err = io.ReadAll(io.LimitReader(part, 256<<10))
+		case "config":
+			f.config, err = io.ReadAll(io.LimitReader(part, 64<<10))
 		}
 		part.Close()
 		if errors.As(err, &mbe) {
 			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "the plugin is larger than 20 MB")
-			return
+			return nil, false
 		}
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "bad_request", "invalid multipart body")
-			return
+			return nil, false
 		}
 	}
-	if len(wasm) == 0 {
+	if len(f.wasm) == 0 {
 		writeError(w, http.StatusBadRequest, "bad_request", "no file in the request")
+		return nil, false
+	}
+	return &f, true
+}
+
+// uploadPlugin stores a plugin module and answers with its hash and manifest.
+// The form has the module in "file" and, optionally, a manifest in "manifest"
+// (a field or a file); without one the module's own describe function is used.
+func (s *Server) uploadPlugin(w http.ResponseWriter, r *http.Request) {
+	f, ok := readPluginForm(w, r)
+	if !ok {
 		return
 	}
-	if err := s.scanPlugin(r, r.PathValue("orbitID"), pluginName, wasm); err != nil {
+	orbitID := r.PathValue("orbitID")
+	// Refuse before scanning: who may install is the orbit's setting.
+	if err := s.d.Connectors.CheckPluginInstall(r.Context(), orbitID, accountID(r)); err != nil {
+		s.pluginError(w, r, err)
+		return
+	}
+	if err := s.scanPlugin(r, orbitID, f.name, f.wasm); err != nil {
 		if !s.fileScanError(w, err) {
 			s.d.Log.Error("file scan failed", "err", err)
 			writeError(w, http.StatusInternalServerError, "internal", "internal error")
 		}
 		return
 	}
-	up, err := s.d.Connectors.UploadPlugin(r.Context(), r.PathValue("orbitID"), accountID(r), bytes.NewReader(wasm), manifest)
+	up, err := s.d.Connectors.UploadPlugin(r.Context(), orbitID, accountID(r), bytes.NewReader(f.wasm), f.manifest)
 	if err != nil {
-		s.connectorError(w, r, err, nil)
+		s.pluginError(w, r, err)
 		return
 	}
-	s.audit(r, r.PathValue("orbitID"), "connector.plugin_upload", up.SHA256, map[string]any{"name": up.Manifest.Name, "size": up.Size})
+	s.audit(r, orbitID, "connector.plugin_upload", up.SHA256, map[string]any{"name": up.Manifest.Name, "size": up.Size})
 	writeJSON(w, http.StatusCreated, up)
 }

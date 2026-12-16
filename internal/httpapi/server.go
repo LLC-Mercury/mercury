@@ -243,6 +243,7 @@ func build(d Deps) (*Server, http.Handler) {
 	root.HandleFunc("GET /metrics", s.metrics)
 	root.HandleFunc("GET /embed.js", s.embedScript)
 	s.registerMCP(root)
+	s.registerPluginPublic(root)
 	if d.Flows != nil {
 		s.publicWaitRoutes(root)
 	}
@@ -391,6 +392,7 @@ func (s *Server) authed(h http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		ctx := context.WithValue(r.Context(), accountKey, id)
+		ctx = connector.WithConsole(ctx) // a signed-in person: the only caller debug plugins run for
 		h(w, r.WithContext(context.WithValue(ctx, sessionKey, session)))
 	}
 }
@@ -522,7 +524,7 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 
 // redactPath hides secrets carried in URLs (invite, webhook and wait tokens) from the access log.
 func redactPath(p string) string {
-	for _, prefix := range []string{"/api/v1/invites/", "/invite/", "/api/v1/hooks/", "/api/v1/public/waits/", "/api/v1/public/", "/c/", "/w/"} {
+	for _, prefix := range []string{"/api/v1/invites/", "/invite/", "/api/v1/hooks/", "/api/v1/public/waits/", "/api/v1/public/", "/c/", "/w/", "/x/"} {
 		if rest, ok := strings.CutPrefix(p, prefix); ok && rest != "" {
 			suffix := ""
 			if i := strings.IndexByte(rest, '/'); i >= 0 {

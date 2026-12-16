@@ -253,17 +253,31 @@ var orbitRules = map[string]rule{
 	"DELETE /data-sources/{connectionID}":         byVerb(aSettings),
 
 	// Tools: connectors and plugins.
-	"GET /connectors":                                 anyView(aTools, aAssistants, aFlows),
-	"POST /connectors":                                byVerb(aTools),
-	"POST /connectors/preview":                        asEdit(aTools),
-	"POST /connectors/plugin-upload":                  asEdit(aTools),
-	"GET /connectors/stdio-commands":                  byVerb(aTools),
-	"GET /connectors/{connectorID}":                   anyView(aTools, aAssistants, aFlows),
-	"PATCH /connectors/{connectorID}":                 byVerb(aTools),
-	"DELETE /connectors/{connectorID}":                byVerb(aTools),
-	"POST /connectors/{connectorID}/refresh":          asEdit(aTools),
-	"POST /connectors/{connectorID}/oauth/start":      asEdit(aTools),
-	"POST /connectors/{connectorID}/tools/{tool}/try": asEdit(aTools),
+	"GET /connectors":                anyView(aTools, aAssistants, aFlows),
+	"POST /connectors":               byVerb(aTools),
+	"POST /connectors/preview":       asEdit(aTools),
+	"POST /connectors/plugin-upload": asEdit(aTools),
+	"GET /connectors/stdio-commands": byVerb(aTools),
+	// Plugin permissions, debugging and endpoints. The services decide by base
+	// role (permissions: owners change, members read; debugging and endpoints:
+	// admins); the overlay can only take away.
+	"GET /plugin-settings":                                 byVerb(aTools),
+	"PUT /plugin-settings":                                 byVerb(aSettings),
+	"GET /plugins/debug":                                   byVerb(aTools),
+	"POST /plugins/debug/keys":                             byVerb(aTools),
+	"DELETE /plugins/debug/keys/{keyID}":                   byVerb(aTools),
+	"GET /plugins/debug/plugins/{connectorID}/calls":       byVerb(aTools),
+	"GET /plugins/endpoints":                               byVerb(aTools),
+	"GET /plugins/endpoints/calls":                         byVerb(aTools),
+	"POST /plugins/endpoints/{connectorID}/{name}/enable":  byVerb(aTools),
+	"POST /plugins/endpoints/{connectorID}/{name}/disable": byVerb(aTools),
+	"POST /plugins/endpoints/{connectorID}/{name}/rotate":  byVerb(aTools),
+	"GET /connectors/{connectorID}":                        anyView(aTools, aAssistants, aFlows),
+	"PATCH /connectors/{connectorID}":                      byVerb(aTools),
+	"DELETE /connectors/{connectorID}":                     byVerb(aTools),
+	"POST /connectors/{connectorID}/refresh":               asEdit(aTools),
+	"POST /connectors/{connectorID}/oauth/start":           asEdit(aTools),
+	"POST /connectors/{connectorID}/tools/{tool}/try":      asEdit(aTools),
 
 	// Launch: public pages, insights, annotations, logs. {appID} is an
 	// assistant or a flow.
