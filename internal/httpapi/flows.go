@@ -24,6 +24,8 @@ func (s *Server) flowRoutes(api *http.ServeMux) {
 	api.HandleFunc("DELETE "+one, s.authed(s.deleteFlow))
 	api.HandleFunc("POST "+one+"/publish", s.authed(s.publishFlow))
 	api.HandleFunc("GET "+one+"/versions", s.authed(s.flowVersions))
+	api.HandleFunc("GET "+one+"/versions/{versionID}", s.authed(s.flowVersion))
+	api.HandleFunc("POST "+one+"/nodes/{nodeID}/run", s.authed(s.runFlowStep))
 	api.HandleFunc("POST "+one+"/versions/{versionID}/restore", s.authed(s.restoreFlow))
 	api.HandleFunc("POST "+one+"/run", s.authed(s.runFlow))
 	api.HandleFunc("GET "+one+"/runs", s.authed(s.flowRuns))
