@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"mercury/internal/collab"
 	"mercury/internal/connector"
 	"mercury/internal/events"
 	"mercury/internal/flow"
@@ -74,6 +75,8 @@ type Server struct {
 	visitorKey  []byte
 
 	notifyLimit *rateLimiter // test sends and Telegram lookups per orbit
+	collab      *collab.Hub
+	collabLimit *rateLimiter // canvas collab messages per session
 	ssoLimit    *rateLimiter // single sign-on steps per IP; looser than passwords, since a company shares one address
 }
 
@@ -87,7 +90,8 @@ func New(d Deps) http.Handler {
 	}
 	s := &Server{d: d, authLimit: newRateLimiter(10, time.Minute, 5),
 		appLimit: newRateLimiter(20, time.Minute, 10), keyLimit: newRateLimiter(600, time.Minute, 120),
-		newKeyLimit: newRateLimiter(120, time.Minute, 60)}
+		newKeyLimit: newRateLimiter(120, time.Minute, 60),
+		collab:      collab.NewHub(d.Bus, collab.Options{}), collabLimit: newRateLimiter(6000, time.Minute, 200)}
 	s.visitorKey = d.VisitorKey
 	if len(s.visitorKey) == 0 {
 		s.visitorKey = make([]byte, 32)
@@ -126,6 +130,7 @@ func New(d Deps) http.Handler {
 	s.registerNotify(api)
 	if d.Flows != nil {
 		s.flowRoutes(api)
+		s.collabRoutes(api)
 		s.waitRoutes(api)
 	}
 	if d.Triggers != nil {

@@ -140,3 +140,28 @@ func (b *Bus) orderedLocked() []Event {
 	out = append(out, b.ring[b.next:]...)
 	return append(out, b.ring[:b.next]...)
 }
+
+// PublishLive sends an event to the topic's current subscribers only. It gets
+// no ID and is not kept in the ring, so a busy topic (live cursors) cannot push
+// other topics' events out of the resume window. A subscriber that falls behind
+// is dropped, as with Publish; its owner resyncs on reconnect.
+func (b *Bus) PublishLive(topic, typ string, data any) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		raw = []byte("null")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ev := Event{Topic: topic, Type: typ, Data: raw, At: time.Now()}
+	for s := range b.subs {
+		if s.topic != topic {
+			continue
+		}
+		select {
+		case s.ch <- ev:
+		default:
+			close(s.ch)
+			delete(b.subs, s)
+		}
+	}
+}
