@@ -2,6 +2,8 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { api, refresh, setSignedOutHandler, type Account } from "./api";
 import { Droplet } from "./components/Droplet";
 import { useBillingText } from "./billing/strings";
+import { Shell, type ShellUser } from "./shell/Shell";
+import { ThemeIcon } from "./shell/icons";
 import { useAccountText } from "./pages/accountStrings";
 import { useI18n } from "./i18n";
 import { Account as AccountPage } from "./pages/Account";
@@ -9,7 +11,7 @@ import { Auth } from "./pages/Auth";
 import { InvitePage } from "./pages/InvitePage";
 import { PublicApp } from "./launch/PublicApp";
 import { NotFound, NotFoundPage } from "./router/NotFound";
-import { Link, navigate, orbitPath, safeNext, useRoute, useTitle } from "./router";
+import { navigate, orbitPath, safeNext, useRoute, useTitle } from "./router";
 import { loadMeta, takeSignInReturn } from "./signin";
 import { useTheme } from "./theme";
 
@@ -148,78 +150,68 @@ function Console() {
       </>
     );
   }
+  const account = state.account;
+  const shell: ShellUser = {
+    account,
+    operatorTo: account.operator ? (route.kind === "operator" ? "/" : "/operator") : undefined,
+    accountTo: route.kind === "account" ? "/" : "/account",
+    onSignOut: async () => {
+      await api.logout();
+      setState({ phase: "out", allowSignup: true });
+    },
+  };
+  const notice = oauthResult && (
+    <div className="oauth-notice" role="status" data-bad={oauthResult !== "ok" || undefined}>
+      <span>{oauthResult === "ok" ? t.tools.oauth.ok : ((t.tools.oauth as Record<string, string>)[oauthResult] ?? t.tools.oauth.failed)}</span>
+      <button className="btn btn-quiet btn-small" onClick={() => setOAuthResult(null)}>
+        {t.tools.oauth.dismiss}
+      </button>
+    </div>
+  );
+  const splash = (
+    <div className="splash" aria-busy="true">
+      <Droplet size={96} />
+    </div>
+  );
+  // The orbit console builds its own sidebar (it knows the sections); other pages get a plain one.
+  if (route.kind === "account" || route.kind === "operator" || route.kind === "missing") {
+    return (
+      <Shell user={shell} groups={[]} plain>
+        {notice}
+        <Suspense fallback={splash}>
+          {route.kind === "account" ? (
+            <AccountPage account={account} onClose={() => navigate("/")} />
+          ) : route.kind === "operator" ? (
+            account.operator ? (
+              <Operator onClose={() => navigate("/")} />
+            ) : (
+              <main className="shell-page">
+                <NotFound what="page" />
+              </main>
+            )
+          ) : (
+            <NotFoundPage />
+          )}
+        </Suspense>
+      </Shell>
+    );
+  }
   return (
     <>
-      <TopBar
-        account={state.account}
-        operatorTo={state.account.operator ? (route.kind === "operator" ? "/" : "/operator") : undefined}
-        accountTo={route.kind === "account" ? "/" : "/account"}
-        onSignOut={async () => {
-          await api.logout();
-          setState({ phase: "out", allowSignup: true });
-        }}
-      />
-      {oauthResult && (
-        <div className="oauth-notice" role="status" data-bad={oauthResult !== "ok" || undefined}>
-          <span>{oauthResult === "ok" ? t.tools.oauth.ok : ((t.tools.oauth as Record<string, string>)[oauthResult] ?? t.tools.oauth.failed)}</span>
-          <button className="btn btn-quiet btn-small" onClick={() => setOAuthResult(null)}>
-            {t.tools.oauth.dismiss}
-          </button>
-        </div>
-      )}
-      <Suspense
-        fallback={
-          <div className="splash" aria-busy="true">
-            <Droplet size={96} />
-          </div>
-        }
-      >
-        {route.kind === "account" ? (
-          <AccountPage account={state.account} onClose={() => navigate("/")} />
-        ) : route.kind === "operator" ? (
-          state.account.operator ? (
-            <Operator onClose={() => navigate("/")} />
-          ) : (
-            <main className="orbits">
-              <NotFound what="page" />
-            </main>
-          )
-        ) : route.kind === "missing" ? (
-          <NotFoundPage />
-        ) : (
-          <Orbits account={state.account} />
-        )}
+      <Suspense fallback={splash}>
+        <Orbits account={account} shell={shell} notice={notice || undefined} />
       </Suspense>
     </>
   );
 }
 
-function TopBar({
-  account,
-  onSignOut,
-  operatorTo,
-  accountTo,
-}: {
-  account?: Account;
-  onSignOut?: () => void;
-  operatorTo?: string;
-  accountTo?: string;
-}) {
+function TopBar({ account, onSignOut }: { account?: Account; onSignOut?: () => void }) {
   const { t, lang, setLang } = useI18n();
   const { choice, cycle } = useTheme();
-  const bt = useBillingText();
   const themeLabel = { system: t.themeSystem, light: t.themeLight, dark: t.themeDark }[choice];
   return (
     <header className="topbar">
-      {account && accountTo ? (
-        <Link className="topbar-brand" to="/">
-          Mercury
-        </Link>
-      ) : account ? (
-        <span className="topbar-brand">Mercury</span>
-      ) : (
-        <span />
-      )}
+      {account ? <span className="topbar-brand">Mercury</span> : <span />}
       <nav className="topbar-actions">
         <button className="btn-icon" onClick={cycle} title={themeLabel} aria-label={themeLabel}>
           <ThemeIcon choice={choice} />
@@ -229,18 +221,7 @@ function TopBar({
         </button>
         {account && (
           <>
-            {operatorTo && (
-              <Link className="btn-text" to={operatorTo}>
-                {bt.opTab}
-              </Link>
-            )}
-            {accountTo ? (
-              <Link className="btn-text topbar-account" to={accountTo}>
-                {account.name}
-              </Link>
-            ) : (
-              <span className="topbar-user">{account.name}</span>
-            )}
+            <span className="topbar-user">{account.name}</span>
             <button className="btn-text" onClick={onSignOut}>
               {t.signOut}
             </button>
@@ -248,16 +229,5 @@ function TopBar({
         )}
       </nav>
     </header>
-  );
-}
-
-function ThemeIcon({ choice }: { choice: string }) {
-  return (
-    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-      <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      {choice === "dark" && <path d="M10 3a7 7 0 0 0 0 14z" fill="currentColor" />}
-      {choice === "light" && <circle cx="10" cy="10" r="3" fill="currentColor" />}
-      {choice === "system" && <path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor" opacity="0.5" />}
-    </svg>
   );
 }

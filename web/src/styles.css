@@ -367,81 +367,6 @@ input {
 
 /* ---------- Orbits ---------- */
 
-.orbits {
-  min-height: 100dvh;
-  display: grid;
-  grid-template-columns: minmax(280px, 420px) minmax(0, 1fr);
-  padding-top: 68px;
-}
-
-.orbits-list {
-  padding: 32px clamp(16px, 3vw, 40px);
-  border-right: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.orbits-list h1 {
-  font-family: var(--font-display);
-  font-weight: 400;
-  font-size: 1.75rem;
-  letter-spacing: -0.02em;
-}
-
-.lead {
-  color: var(--muted);
-  max-width: 40ch;
-}
-
-.orbit-rows {
-  list-style: none;
-  margin: 8px 0 0;
-  padding: 0;
-  border-top: 1px solid var(--line);
-}
-
-.orbit-rows li {
-  border-bottom: 1px solid var(--line);
-  overflow: hidden;
-}
-
-.orbit-row {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 40px 1fr auto;
-  align-items: center;
-  gap: 14px;
-  padding: 12px 8px;
-  background: none;
-  border: 0;
-  text-align: left;
-  cursor: pointer;
-  position: relative;
-}
-
-.orbit-row:hover {
-  background: var(--surface);
-}
-
-.orbit-row[aria-current="true"]::before {
-  content: "";
-  position: absolute;
-  left: -1px;
-  top: 10px;
-  bottom: 10px;
-  width: 3px;
-  border-radius: 3px;
-  background: linear-gradient(var(--qs-1), var(--qs-3));
-}
-
-.orbit-row-name {
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .orbit-row-role {
   color: var(--muted);
   font-size: 0.875rem;
@@ -472,27 +397,6 @@ input {
   gap: 8px;
 }
 
-.orbit-detail {
-  padding: 32px clamp(16px, 4vw, 56px);
-  max-width: 760px;
-}
-
-.detail-head {
-  display: grid;
-  grid-template-columns: 64px 1fr auto;
-  gap: 18px;
-  align-items: center;
-  margin-bottom: 36px;
-}
-
-.detail-head h2 {
-  font-family: var(--font-display);
-  font-weight: 400;
-  font-size: 1.75rem;
-  letter-spacing: -0.02em;
-  overflow-wrap: anywhere;
-}
-
 .live {
   display: grid;
   place-items: center;
@@ -511,12 +415,6 @@ input {
 .live.is-live .live-dot {
   background: #3aa676;
   box-shadow: 0 0 0 4px color-mix(in oklab, #3aa676 25%, transparent);
-}
-
-.orbit-detail h3 {
-  font-size: 1rem;
-  font-weight: 600;
-  margin-bottom: 10px;
 }
 
 .members {
@@ -565,13 +463,6 @@ input {
     border-left: 0;
     border-top: 1px solid var(--line);
     padding: 32px 24px 48px;
-  }
-  .orbits {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .orbits-list {
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
   }
   .topbar-user {
     display: none;
@@ -4795,7 +4686,6 @@ button.insight-tile:hover {
 }
 
 /* ---------- Links that look like the buttons they replaced ---------- */
-a.orbit-row,
 a.assistant-row,
 .tabs a,
 a.topbar-brand,
@@ -4803,7 +4693,6 @@ a.btn-text {
   text-decoration: none;
 }
 
-a.orbit-row,
 a.assistant-row,
 a.topbar-brand {
   color: inherit;
