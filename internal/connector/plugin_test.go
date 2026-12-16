@@ -118,12 +118,23 @@ func TestPluginDescribeAndCall(t *testing.T) {
 		t.Fatalf("viewer upload: %v", err)
 	}
 
-	// Deleting the connector removes the unused module.
+	// Deleting the connector keeps the module while the orbit's upload
+	// record lasts; once the record is gone, a delete removes it.
+	if err := s.Delete(context.Background(), "o1", "admin", c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.pluginPath(up.SHA256)); err != nil {
+		t.Fatalf("module removed while its upload record lasts: %v", err)
+	}
+	c = createPlugin(t, s, up, map[string]string{"token": "t0k3n"})
+	if _, err := s.db.W.Exec(`DELETE FROM plugin_uploads`); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Delete(context.Background(), "o1", "admin", c.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(s.pluginPath(up.SHA256)); !os.IsNotExist(err) {
-		t.Fatalf("module kept after delete: %v", err)
+		t.Fatalf("unused module kept after delete: %v", err)
 	}
 }
 
@@ -410,5 +421,24 @@ func TestSweepPlugins(t *testing.T) {
 	s.db.R.QueryRow(`SELECT COUNT(*) FROM plugin_uploads`).Scan(&n)
 	if n != 1 {
 		t.Fatalf("upload records left: %d", n)
+	}
+}
+
+// Deleting the only connector of a module keeps the file while the orbit's
+// upload record lasts, so connecting it again works without a new upload.
+func TestPluginReconnectAfterDelete(t *testing.T) {
+	s := setupPlugins(t, false)
+	ctx := context.Background()
+	up := upload(t, s, sample(t, "texttools"), nil)
+	c := createPlugin(t, s, up, map[string]string{"token": "t0k3n"})
+	if err := s.Delete(ctx, "o1", "admin", c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.pluginPath(up.SHA256)); err != nil {
+		t.Fatalf("file removed while the upload record lasts: %v", err)
+	}
+	again := createPlugin(t, s, up, map[string]string{"token": "t0k3n"})
+	if out := tryTool(t, s, again.ID, "word_count", `{"text":"one two three"}`); out.IsError {
+		t.Fatalf("reconnected plugin failed: %+v", out)
 	}
 }

@@ -329,7 +329,10 @@ func (s *Service) gcPlugin(ctx context.Context, sha string) {
 		return
 	}
 	var n int
-	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM connectors WHERE kind = 'plugin' AND config_json LIKE ?`, `%"`+sha+`"%`).Scan(&n); err == nil && n == 0 {
+	// An upload record keeps the file too: the orbit may connect it again
+	// (the maintenance sweep clears day-old records, then the file).
+	if err := s.db.R.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM connectors WHERE kind = 'plugin' AND config_json LIKE ?)
+		+ (SELECT COUNT(*) FROM plugin_uploads WHERE sha256 = ?)`, `%"`+sha+`"%`, sha).Scan(&n); err == nil && n == 0 {
 		_ = os.Remove(s.pluginPath(sha))
 	}
 }
