@@ -9,27 +9,29 @@ import (
 )
 
 // PythonRunner runs the code of a "Python" step. Services may implement it
-// (Mercury does when a Python sidecar is configured); without it the step
-// fails with the code python_unavailable.
+// (Mercury does with its built-in managed Python, or a sidecar when one is
+// configured); without it the step fails with the code python_unavailable.
 type PythonRunner interface {
 	Python(ctx context.Context, code string, input map[string]any, timeout time.Duration) (map[string]any, string, error)
 }
 
-// pythonOn tells the flow checker whether a Python sidecar is configured.
+// pythonOn tells the flow checker whether Python can run: the managed
+// runtime is installed and ready, or a sidecar is configured.
 var pythonOn atomic.Bool
 
 // SetPythonAvailable tells the checker whether the Python step can run. The
-// server sets it once at start from MERCURY_PYTHON_SIDECAR_URL.
+// server sets it at start and again whenever the managed Python becomes ready
+// or stops being ready (an operator installs it in the console).
 func SetPythonAvailable(on bool) { pythonOn.Store(on) }
 
 // PythonAvailable reports what SetPythonAvailable set.
 func PythonAvailable() bool { return pythonOn.Load() }
 
-// pythonUnavailable is the error of a Python step with no sidecar.
+// pythonUnavailable is the error of a Python step when no Python is ready.
 type pythonUnavailable struct{}
 
 func (pythonUnavailable) Error() string {
-	return "this server has no Python sidecar: the administrator sets MERCURY_PYTHON_SIDECAR_URL"
+	return "Python is not installed on this server: an operator installs it in the console (Operator, Python)"
 }
 func (pythonUnavailable) ErrorCode() string { return "python_unavailable" }
 
@@ -44,7 +46,7 @@ type pythonNode struct {
 
 func (k *pythonNode) check(c *checker, n *cnode, cg *compiled) {
 	if !pythonOn.Load() {
-		c.err("python_unavailable", n.ID, "", "the Python step needs a Python sidecar: the server administrator sets MERCURY_PYTHON_SIDECAR_URL")
+		c.err("python_unavailable", n.ID, "", "the Python step needs Python, which is not installed on this server: an operator installs it in the console (Operator, Python)")
 	}
 	c.required(n.ID, "code", k.Code)
 	if !strings.Contains(k.Code, "def main") {

@@ -12,7 +12,6 @@ import (
 	"mercury/internal/flow"
 	"mercury/internal/identity"
 	"mercury/internal/notify"
-	"mercury/internal/pysidecar"
 	"mercury/internal/sandbox"
 	"mercury/internal/studio"
 	"sync"
@@ -46,8 +45,9 @@ type flowServices struct {
 	studio     *studio.Service
 	connectors *connector.Service
 	box        *sandbox.Sandbox
-	// py is the Python sidecar's client; nil when none is configured.
-	py *pysidecar.Client
+	// py runs the "Python" step: the sidecar when one is configured, else the
+	// managed runtime; nil when neither exists.
+	py pythonBackend
 	// private may reach private networks when the server allows it; public never does.
 	private, public flow.HTTPDoer
 }
@@ -149,10 +149,16 @@ func (f *flowServices) Code(ctx context.Context, code string, input map[string]a
 	return res.Output, res.Logs, nil
 }
 
-// Python runs a Python step on the sidecar.
+// pythonBackend is what runs a Python step: *pysidecar.Client (an optional
+// container-isolated service) or *pyruntime.Manager (the built-in Python).
+type pythonBackend interface {
+	Run(ctx context.Context, code string, inputs map[string]any, timeout time.Duration) (map[string]any, string, error)
+}
+
+// Python runs a Python step on the configured backend.
 func (f *flowServices) Python(ctx context.Context, code string, input map[string]any, timeout time.Duration) (map[string]any, string, error) {
 	if f.py == nil {
-		return nil, "", errors.New("no Python sidecar is configured")
+		return nil, "", errors.New("no Python is configured")
 	}
 	return f.py.Run(ctx, code, input, timeout)
 }

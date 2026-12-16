@@ -1,0 +1,121 @@
+.py-section {
+  gap: 16px;
+}
+
+.py-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.py-card h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.py-state {
+  margin-left: 0;
+}
+
+.py-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.py-progress progress {
+  flex: 1 1 240px;
+  height: 8px;
+  accent-color: var(--accent, currentColor);
+}
+
+.py-add {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+
+.py-add .field {
+  flex: 1 1 260px;
+}
+
+.py-list li {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.py-list strong {
+  overflow-wrap: anywhere;
+}
+
+.py-rebuild {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.py-jobs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.py-jobs li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.py-jobs [aria-current="true"] {
+  font-weight: 600;
+}
+
+.py-jobs .badge[data-state="failed"] {
+  color: #c24d3a;
+  border-color: #c24d3a;
+}
+
+.py-log {
+  margin: 0;
+  padding: 12px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.py-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px 16px;
+  margin: 0;
+}
+
+.py-stats dt {
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.py-stats dd {
+  margin: 2px 0 0;
+  font-size: 1.125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.py-safety {
+  font-size: 0.875rem;
+}

@@ -96,6 +96,9 @@ type Config struct {
 	// is sent to it as a bearer token. Never logged.
 	PythonSidecarURL   string
 	PythonSidecarToken string
+	// Python is the built-in managed Python (internal/pyruntime), used by the
+	// "Python" step unless a sidecar is configured.
+	Python Python
 
 	// MCPStdio turns on local MCP servers (processes run by Mercury);
 	// MCPStdioCommands is the allow-list orbits choose from, and
@@ -271,6 +274,10 @@ func Load(args []string) (*Config, error) {
 		c.PythonSidecarToken = strings.TrimSpace(os.Getenv("MERCURY_PYTHON_SIDECAR_TOKEN"))
 	}
 
+	if err := c.loadPython(); err != nil {
+		return nil, err
+	}
+
 	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
@@ -279,6 +286,45 @@ func Load(args []string) (*Config, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// Python is the managed Python's settings (MERCURY_PYTHON_*).
+type Python struct {
+	// Archive is a local copy of the pinned build for installs without internet.
+	Archive string
+	// IndexURL is the package index pip uses; empty means PyPI.
+	IndexURL string
+	Warm     int  // spare processes kept started
+	MaxRuns  int  // runs at once
+	MemoryMB int  // per run; 0 means no limit
+	Network  bool // the code may use the network
+}
+
+func (c *Config) loadPython() error {
+	p := Python{
+		Archive:  strings.TrimSpace(os.Getenv("MERCURY_PYTHON_ARCHIVE")),
+		IndexURL: strings.TrimSpace(os.Getenv("MERCURY_PYTHON_INDEX_URL")),
+		Warm:     envInt("MERCURY_PYTHON_WARM", 2),
+		MaxRuns:  envInt("MERCURY_PYTHON_MAX_RUNS", max(runtime.NumCPU(), 2)),
+		MemoryMB: envInt("MERCURY_PYTHON_MEMORY_MB", 512),
+		Network:  envBool("MERCURY_PYTHON_NETWORK", false),
+	}
+	if p.IndexURL != "" {
+		if u, err := url.Parse(p.IndexURL); err != nil || (u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "file") || (u.Host == "" && u.Scheme != "file") {
+			return errors.New("invalid MERCURY_PYTHON_INDEX_URL")
+		}
+	}
+	if p.Warm < 0 || p.Warm > 16 {
+		return fmt.Errorf("MERCURY_PYTHON_WARM must be 0 to 16, got %d", p.Warm)
+	}
+	if p.MaxRuns < 1 || p.MaxRuns > 256 {
+		return fmt.Errorf("MERCURY_PYTHON_MAX_RUNS must be 1 to 256, got %d", p.MaxRuns)
+	}
+	if p.MemoryMB < 0 {
+		return fmt.Errorf("MERCURY_PYTHON_MEMORY_MB must not be negative, got %d", p.MemoryMB)
+	}
+	c.Python = p
+	return nil
 }
 
 // loadSMTP reads and checks MERCURY_SMTP_*. Without a host email is off and

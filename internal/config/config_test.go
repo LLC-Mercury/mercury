@@ -87,6 +87,24 @@ func TestPythonSidecar(t *testing.T) {
 	}
 }
 
+func TestPythonRuntimeSettings(t *testing.T) {
+	c, err := loadWith(t, nil)
+	if err != nil || c.Python.Warm != 2 || c.Python.MaxRuns < 2 || c.Python.MemoryMB != 512 || c.Python.Network || c.Python.Archive != "" || c.Python.IndexURL != "" {
+		t.Fatalf("defaults: %+v %v", c.Python, err)
+	}
+	c, err = loadWith(t, map[string]string{"MERCURY_PYTHON_WARM": "0", "MERCURY_PYTHON_MAX_RUNS": "3", "MERCURY_PYTHON_MEMORY_MB": "0",
+		"MERCURY_PYTHON_NETWORK": "true", "MERCURY_PYTHON_ARCHIVE": " /x/py.tar.gz ", "MERCURY_PYTHON_INDEX_URL": "https://pypi.example/simple"})
+	if err != nil || c.Python.Warm != 0 || c.Python.MaxRuns != 3 || c.Python.MemoryMB != 0 || !c.Python.Network ||
+		c.Python.Archive != "/x/py.tar.gz" || c.Python.IndexURL != "https://pypi.example/simple" {
+		t.Fatalf("%+v %v", c.Python, err)
+	}
+	for k, v := range map[string]string{"MERCURY_PYTHON_WARM": "99", "MERCURY_PYTHON_MAX_RUNS": "0", "MERCURY_PYTHON_MEMORY_MB": "-5", "MERCURY_PYTHON_INDEX_URL": "--evil"} {
+		if _, err := loadWith(t, map[string]string{k: v}); err == nil {
+			t.Errorf("%s=%s accepted", k, v)
+		}
+	}
+}
+
 func TestMarketplaceIndexes(t *testing.T) {
 	c, err := loadWith(t, map[string]string{"MERCURY_MARKETPLACE_INDEXES": " https://a.example.com/i.json, http://b.example.org/x.json ,"})
 	if err != nil || len(c.MarketplaceIndexes) != 2 || c.MarketplaceIndexes[1] != "http://b.example.org/x.json" {

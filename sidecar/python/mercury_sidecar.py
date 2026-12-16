@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mercury Python sidecar: the reference server for the flow step "Python".
 
-One file, Python standard library only. Protocol (see docs/python-sidecar.md):
+One file, Python standard library only. Protocol (see docs/python.md):
 
     GET  /health  ->  {"ok": true, "python": "3.12.3", "packages": [...], "limits": {...}}
     POST /run     <-  {"code": "...", "inputs": {...}, "timeout_ms": 5000}

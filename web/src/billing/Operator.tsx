@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { billingApi, type OperatorOrbit, type Plan, type PlanInput } from "./client";
+import { PythonSection } from "../python/PythonSection";
 import { useBillingText } from "./strings";
 import "./billing.css";
 
@@ -94,6 +95,8 @@ export function Operator({ onClose }: { onClose: () => void }) {
       </section>
 
       <OrbitTable plans={plans ?? []} onChanged={loadPlans} onError={setError} />
+
+      <PythonSection />
     </main>
   );
 }

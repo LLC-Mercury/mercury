@@ -26,12 +26,20 @@ const (
 )
 
 type sessionResponse struct {
-	AccessToken     string           `json:"access_token"`
-	AccessExpiresAt time.Time        `json:"access_expires_at"`
-	Account         identity.Account `json:"account"`
+	AccessToken     string         `json:"access_token"`
+	AccessExpiresAt time.Time      `json:"access_expires_at"`
+	Account         sessionAccount `json:"account"`
 }
 
-func (s *Server) writeSession(w http.ResponseWriter, status int, sess *identity.Session) {
+// sessionAccount is the signed-in account plus what the console needs at
+// once: whether the person is an operator (the console shows the operator
+// area, with plans and Python, only then).
+type sessionAccount struct {
+	identity.Account
+	Operator bool `json:"operator,omitempty"`
+}
+
+func (s *Server) writeSession(w http.ResponseWriter, r *http.Request, status int, sess *identity.Session) {
 	csrf := make([]byte, 24)
 	rand.Read(csrf)
 	http.SetCookie(w, &http.Cookie{
@@ -42,7 +50,8 @@ func (s *Server) writeSession(w http.ResponseWriter, status int, sess *identity.
 		Name: csrfCookie, Value: base64.RawURLEncoding.EncodeToString(csrf), Path: "/",
 		Expires: sess.RefreshExpiresAt, Secure: s.d.Secure, SameSite: http.SameSiteStrictMode,
 	})
-	writeJSON(w, status, sessionResponse{AccessToken: sess.AccessToken, AccessExpiresAt: sess.AccessExpiresAt, Account: sess.Account})
+	op := s.d.Billing != nil && s.d.Billing.IsOperator(r.Context(), sess.Account.ID)
+	writeJSON(w, status, sessionResponse{AccessToken: sess.AccessToken, AccessExpiresAt: sess.AccessExpiresAt, Account: sessionAccount{sess.Account, op}})
 }
 
 func (s *Server) clearSession(w http.ResponseWriter) {
@@ -87,7 +96,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.identityError(w, r, err)
 		return
 	}
-	s.writeSession(w, http.StatusCreated, sess)
+	s.writeSession(w, r, http.StatusCreated, sess)
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +113,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.identityError(w, r, err)
 		return
 	}
-	s.writeSession(w, http.StatusOK, sess)
+	s.writeSession(w, r, http.StatusOK, sess)
 }
 
 func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
@@ -126,7 +135,7 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 		s.identityError(w, r, err)
 		return
 	}
-	s.writeSession(w, http.StatusOK, sess)
+	s.writeSession(w, r, http.StatusOK, sess)
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
