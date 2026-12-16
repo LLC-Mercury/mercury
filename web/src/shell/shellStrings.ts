@@ -104,6 +104,8 @@ const ru = {
   setAudit: "Журнал аудита",
   setGeneral: "Общие",
   setIp: "IP-политики",
+  setBranding: "Оформление",
+  setArchive: "Архив логов",
   subFileScan: "Проверка файлов",
   apIp: "Доступ по IP",
   // The panel of one app: assistant, flow or knowledge base.
@@ -257,6 +259,8 @@ const en: typeof ru = {
   setAudit: "Audit log",
   setGeneral: "General",
   setIp: "IP policies",
+  setBranding: "Branding",
+  setArchive: "Log archive",
   subFileScan: "File scan",
   apIp: "IP access",
   backStudio: "Studio",

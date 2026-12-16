@@ -1032,3 +1032,7 @@
     min-height: calc(100dvh - var(--shell-top) - var(--app-strip, 0px));
   }
 }
+
+.side-aside {
+  padding: 0 10px 8px;
+}

@@ -27,6 +27,8 @@ type Info = {
   name: string;
   greeting?: string;
   site: { title: string; icon: string; accent: string; starters: string[]; access: string; interface: string; follow_ups: boolean; widget_position: string; branding: boolean };
+  /** The orbit's brand, already merged with the app's own settings by the server. */
+  brand?: { name?: string; logo_url?: string; accent_hex?: string; hide_label: boolean };
 };
 type Msg = { id: string; role: "me" | "bot" | "err"; text: string; done?: boolean };
 type Config = { code: string; origin: string; color?: string; icon?: string; label?: string; side?: string; mode: string; lang: string };
@@ -185,7 +187,8 @@ function Widget({ cfg }: { cfg: Config }) {
   };
 
   const site = info?.site;
-  const color = cfg.color || accentColor[site?.accent ?? ""] || accentColor.mercury;
+  const brand = info?.brand;
+  const color = cfg.color || brand?.accent_hex || accentColor[site?.accent ?? ""] || accentColor.mercury;
   const side = (cfg.side || site?.widget_position) === "left" ? "left" : "right";
   const label = cfg.label || tx.chat;
   const title = site?.title || info?.name || label;
@@ -245,6 +248,7 @@ function Widget({ cfg }: { cfg: Config }) {
         ) : (
           <>
             <div class="head">
+              {brand?.logo_url && <img class="logo" src={cfg.origin + brand.logo_url} alt={brand.name ?? ""} />}
               <h2>{title}</h2>
               {started && (
                 <button class="x" type="button" aria-label={tx.again} title={tx.again} onClick={reset}>
@@ -312,7 +316,7 @@ function Widget({ cfg }: { cfg: Config }) {
                 {busy ? tx.stop : tx.send}
               </button>
             </form>
-            {site?.branding && <div class="brand">{tx.powered}</div>}
+            {(brand ? !brand.hide_label : site?.branding) && <div class="brand">{tx.powered}</div>}
           </>
         )}
       </div>

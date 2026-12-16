@@ -33,6 +33,7 @@ import (
 	"mercury/internal/jobs"
 	"mercury/internal/launch"
 	"mercury/internal/library"
+	"mercury/internal/logarchive"
 	"mercury/internal/memlimit"
 	"mercury/internal/metrics"
 	"mercury/internal/notify"
@@ -198,6 +199,16 @@ func run(args []string) error {
 		Blobs: blob.Prefix(files, "flow-outputs/")})
 	flowTools.flows = flowSvc
 	registerMaintenance(queue, ids, launchSvc, flowSvc, connectorSvc, log)
+	// Orbits that set a log retention have their older logs moved into archive
+	// files once a day (the scheduler hands each tick to one process only; the
+	// job also takes a lease per orbit).
+	archiveSvc := logarchive.New(db, ids, files, log)
+	archiveSvc.TmpDir = filepath.Join(cfg.DataDir, "tmp")
+	queue.Register("logarchive.run", func(ctx context.Context, _ jobs.Job) error {
+		res, err := archiveSvc.RunAll(ctx)
+		log.Info("log archive run", "orbits", res.Orbits, "skipped", res.Skipped, "archives", res.Archives, "records", res.Records, "expired", res.Expired)
+		return err
+	})
 	triggerSvc := trigger.New(db, keys, ids, flowSvc, queue, trigger.Options{Log: log})
 	queue.Register(trigger.JobKind, triggerSvc.HandleJob)
 	// A triggered run that waited for a person finishes later: the trigger
@@ -232,6 +243,9 @@ func run(args []string) error {
 		if err := sched.Add("maintenance.cleanup", "@every 1h", "maintenance.cleanup", nil); err != nil {
 			return err
 		}
+		if err := sched.Add("logarchive.run", "@daily", "logarchive.run", nil); err != nil {
+			return err
+		}
 		wg.Add(6)
 		go func() { defer wg.Done(); queue.Run(ctx, cfg.Workers) }()
 		go func() { defer wg.Done(); librarySvc.RunSources(ctx) }()
@@ -249,7 +263,7 @@ func run(args []string) error {
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup, PythonEnabled: pySidecar != nil,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken, VisitorKey: keys.DeriveKey("visitor-pseudonym-v1"),
 			Notify: notifySvc, SSO: sso, MarketIndexes: cfg.MarketplaceIndexes,
-			FileScan: fileScan,
+			FileScan: fileScan, LogArchive: archiveSvc,
 		})
 		srv = &http.Server{
 			Handler:           handler,

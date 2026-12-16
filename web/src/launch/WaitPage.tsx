@@ -1,7 +1,9 @@
 // The page a «Ждать человека» step's link opens: one form, answered once, no sign-in.
 import { AnimatePresence, m } from "motion/react";
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { ApiError } from "../api";
+import { brandVars } from "../branding/brandModel";
+import { BrandMark, PoweredBy } from "../branding/PublicBrandMark";
 import { Droplet } from "../components/Droplet";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
@@ -74,9 +76,9 @@ export function WaitPage({ token }: { token: string }) {
               : [lt.waitAnswered, lt.waitAnsweredHint];
   const info = state.kind === "thanks" || state.kind === "closed" ? state.info : undefined;
   return (
-    <main className="public-gone wait-done" data-state={state.kind === "closed" ? state.status : state.kind}>
+    <main className="public-gone wait-done" data-state={state.kind === "closed" ? state.status : state.kind} style={brandVars(info?.brand) as CSSProperties}>
       <m.div className="wait-done-mark" initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ type: "spring", stiffness: 260, damping: 22 }}>
-        {state.kind === "thanks" ? <Check /> : <Droplet size={72} />}
+        {state.kind === "thanks" ? <Check /> : info?.brand?.logo_url ? <BrandMark brand={info.brand} className="wait-logo wait-logo-big" /> : <Droplet size={72} />}
       </m.div>
       {info?.title && <p className="wait-flow">{info.flow_name ? `${info.flow_name} · ${info.title}` : info.title}</p>}
       <h1 role={state.kind === "thanks" ? "status" : undefined}>{title}</h1>
@@ -95,9 +97,15 @@ function Shell({ info, children }: { info: Info; children: ReactNode }) {
   const now = useNow();
   const left = new Date(info.expires_at).getTime() - now;
   return (
-    <main className="public-page wait-page">
+    <main className="public-page wait-page" style={brandVars(info.brand) as CSSProperties}>
       <div className="wait-shell">
         <header className="wait-public-head">
+          {(info.brand?.logo_url || info.brand?.name) && (
+            <div className="wait-brand">
+              <BrandMark brand={info.brand} className="wait-logo" />
+              {info.brand.name && <span>{info.brand.name}</span>}
+            </div>
+          )}
           {info.flow_name && <p className="wait-flow">{info.flow_name}</p>}
           <h1>{info.title}</h1>
           {Number.isFinite(left) && (
@@ -110,6 +118,7 @@ function Shell({ info, children }: { info: Info; children: ReactNode }) {
         {/* Plain text: React escapes it, CSS keeps the line breaks. */}
         {info.message && <div className="wait-message">{info.message}</div>}
         {children}
+        <PoweredBy show={!info.brand?.hide_label} className="public-foot wait-foot" />
       </div>
     </main>
   );

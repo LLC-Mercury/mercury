@@ -32,6 +32,7 @@ import { SettingsDialog } from "./SettingsDialog";
 import { Studio } from "./Studio";
 import { TriggersOverview } from "./TriggersOverview";
 import { PlanChip } from "../billing/PlanChip";
+import { GettingStarted } from "../onboarding/GettingStarted";
 import { useOrbitPermissions, type OrbitPermissions } from "./permissions";
 import { Shell, type NavItem, type ShellUser, type WebApp } from "../shell/Shell";
 import { CreateOrbit, OrbitSwitcher } from "../shell/OrbitSwitcher";
@@ -439,6 +440,7 @@ function OrbitWorkspace(props: {
       crumb={orbit.name}
       live={live}
       itemMode={isItem}
+      aside={orbit.role !== "viewer" ? <GettingStarted orbit={orbit} refreshKey={`${assistants.length}.${flows.length}.${libraries.length}`} /> : undefined}
     >
       {notice}
       {/* Editors set their own page titles; the sections set theirs here. */}

@@ -81,6 +81,9 @@ type PublicWait struct {
 	SubmitLabel string       `json:"submit_label"`
 	Status      string       `json:"status"`
 	ExpiresAt   time.Time    `json:"expires_at"`
+	// OrbitID is for the server, which adds the orbit's brand to the page; it
+	// is not sent to the visitor.
+	OrbitID string `json:"-"`
 }
 
 // snapshot is a paused run's state, kept in flow_run_state.state_json.
@@ -588,7 +591,7 @@ func (s *Service) PublicWait(ctx context.Context, token string) (*PublicWait, er
 		return nil, err
 	}
 	return &PublicWait{FlowName: w.flowName, Title: w.title, Message: w.message, Fields: w.fields, SubmitLabel: w.submitLabel,
-		Status: s.waitStatus(w), ExpiresAt: w.expiresAt}, nil
+		Status: s.waitStatus(w), ExpiresAt: w.expiresAt, OrbitID: w.orbitID}, nil
 }
 
 // AnswerByToken answers a wait through its link; responded_by is "link".

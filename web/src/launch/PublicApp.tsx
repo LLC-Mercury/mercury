@@ -1,6 +1,8 @@
 import { AnimatePresence, m } from "motion/react";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { ApiError, refresh, type FlowRunResult } from "../api";
+import { brandVars, showLabel } from "../branding/brandModel";
+import { BrandMark, PoweredBy } from "../branding/PublicBrandMark";
 import { Droplet } from "../components/Droplet";
 import { checkVars, initialValues, plainSpecs, VarForm, varError, type VarSpec } from "../components/VarForm";
 import { useVarText } from "../components/varStrings";
@@ -67,6 +69,7 @@ export function PublicApp({ code, embed }: { code: string; embed: boolean }) {
   const { page } = state;
   const site = page.site;
   const title = site.title || page.name;
+  const brand = page.brand;
   const writer = page.kind === "assistant" && site.interface === "writer";
   const completion = page.kind === "assistant" && page.mode === "completion";
   const extras: Extras = {
@@ -80,14 +83,16 @@ export function PublicApp({ code, embed }: { code: string; embed: boolean }) {
   const tts = !!page.voice?.tts;
 
   return (
-    <main className={`public-page ${embed ? "is-embed" : ""} ${page.kind === "flow" || writer || completion ? "is-form" : ""}`} data-accent={site.accent}>
+    <main className={`public-page ${embed ? "is-embed" : ""} ${page.kind === "flow" || writer || completion ? "is-form" : ""}`} data-accent={site.accent} style={brandVars(brand) as CSSProperties}>
       <header className="public-head">
         {site.icon && (
           <span className="public-icon" aria-hidden="true">
             {site.icon}
           </span>
         )}
+        {!site.icon && <BrandMark brand={brand} />}
         <div className="public-title">
+          {brand?.name && <p className="public-brand">{brand.name}</p>}
           <h1>{title}</h1>
           {site.description && <p className="muted">{site.description}</p>}
         </div>
@@ -115,7 +120,7 @@ export function PublicApp({ code, embed }: { code: string; embed: boolean }) {
           extras={extras}
         />
       )}
-      {site.branding && <p className="public-foot">{t.poweredBy}</p>}
+      <PoweredBy show={showLabel(brand, site.branding)} />
     </main>
   );
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"mercury/internal/branding"
 	"mercury/internal/flow"
 	"mercury/internal/launch"
 	"mercury/internal/studio"
@@ -378,7 +379,8 @@ func (s *Server) page(h pageHandler) http.HandlerFunc {
 func (s *Server) pageInfo(w http.ResponseWriter, r *http.Request, v visitor) {
 	voice := v.page.Site.Voice
 	out := map[string]any{"kind": v.page.Kind, "name": v.page.Name, "site": v.page.Site.Public(),
-		"voice": map[string]bool{"tts": voice.TTS != nil, "stt": voice.STT != nil}}
+		"voice": map[string]bool{"tts": voice.TTS != nil, "stt": voice.STT != nil},
+		"brand": s.brandFor(r, v.page.OrbitID, branding.App{Accent: v.page.Site.Accent, Icon: v.page.Site.Icon, ShowLabel: v.page.Site.Branding})}
 	if v.page.Kind == launch.KindAssistant {
 		app, err := s.d.Studio.AppInfo(r.Context(), v.studio())
 		if err != nil {

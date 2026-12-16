@@ -13,6 +13,8 @@ export type Plan = {
   max_runs: number;
   max_api_keys: number;
   public_pages: boolean;
+  /** May the orbit hide the "Made with Mercury" label on what it publishes. */
+  hide_branding: boolean;
   stripe_price_id: string;
   is_default: boolean;
   orbits?: number;

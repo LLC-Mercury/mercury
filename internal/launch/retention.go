@@ -44,10 +44,13 @@ func (s *Service) SetRetention(ctx context.Context, orbitID, actor string, days 
 	return err
 }
 
-// ApplyRetention deletes logs older than each orbit keeps them. It works in
+// ApplyRetention deletes logs older than each orbit keeps them. Orbits that
+// archive their logs (package logarchive) are skipped: the archive job moves
+// those logs to files instead of deleting them. It works in
 // small batches so chats are never held up by the write lock for long.
 func (s *Service) ApplyRetention(ctx context.Context) (int64, error) {
-	rows, err := s.db.R.QueryContext(ctx, `SELECT orbit_id, log_days FROM orbit_retention WHERE log_days > 0`)
+	rows, err := s.db.R.QueryContext(ctx, `SELECT orbit_id, log_days FROM orbit_retention WHERE log_days > 0
+		AND orbit_id NOT IN (SELECT orbit_id FROM orbit_log_archive WHERE live_days > 0)`)
 	if err != nil {
 		return 0, err
 	}

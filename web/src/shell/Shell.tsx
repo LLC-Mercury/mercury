@@ -73,9 +73,11 @@ export function Shell(props: {
   live?: boolean;
   /** An editor page: the sidebar starts collapsed and the top bar gives way. */
   itemMode?: boolean;
+  /** A small card above the account menu, such as the getting-started checklist; hidden in the icon rail. */
+  aside?: ReactNode;
   children: ReactNode;
 }) {
-  const { user, items, activeId, webApps = [], version, switcher, plain, title, crumb, live, itemMode = false, children } = props;
+  const { user, items, activeId, webApps = [], version, switcher, plain, title, crumb, live, itemMode = false, aside, children } = props;
   const { t, lang, setLang } = useI18n();
   const st = useShellText();
   const bt = useBillingText();
@@ -230,6 +232,8 @@ export function Shell(props: {
             </nav>
           )}
         </div>
+
+        {aside && !rail && <div className="side-aside">{aside}</div>}
 
         <div className="side-foot">
           <Menu items={accountItems} place="up" align="start" className="side-btn side-account" label={st.accountMenu} title={rail ? user.account.name : undefined}>

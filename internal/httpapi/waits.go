@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"mercury/internal/branding"
 	"mercury/internal/flow"
 	"mercury/internal/identity"
 )
@@ -57,7 +58,7 @@ func (s *Server) publicWait(w http.ResponseWriter, r *http.Request) {
 		s.waitError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, pw)
+	writeJSON(w, http.StatusOK, publicWaitPage{PublicWait: pw, Brand: s.brandFor(r, pw.OrbitID, branding.App{ShowLabel: true})})
 }
 
 func (s *Server) answerWait(w http.ResponseWriter, r *http.Request) {

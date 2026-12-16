@@ -12,6 +12,8 @@ import { OrbitSettings } from "./OrbitSettings";
 import type { OrbitPermissions } from "./permissions";
 import { Spend } from "./Spend";
 import { IpPolicies } from "../security/IpPolicies";
+import { Branding } from "../branding/Branding";
+import { ArchivedLogs } from "../archive/ArchivedLogs";
 import "./console.css";
 
 const Insights = lazy(() => import("../launch/Insights").then((x) => ({ default: x.Insights })));
@@ -51,6 +53,8 @@ export function SettingsDialog(props: {
     { id: "analytics", label: st.setAnalytics, icon: "insights", area: "launch" },
     { id: "notify", label: st.setNotify, icon: "notify", area: "settings", adminOnly: true },
     { id: "ip", label: st.setIp, icon: "key", area: "settings", adminOnly: true },
+    { id: "branding", label: st.setBranding, icon: "site", area: "settings", adminOnly: true },
+    { id: "archive", label: st.setArchive, icon: "history", area: "settings", adminOnly: true },
     { id: "audit", label: st.setAudit, icon: "audit", area: "settings", adminOnly: true },
     { id: "general", label: st.setGeneral, icon: "settings", area: "settings", adminOnly: true },
   ];
@@ -166,6 +170,8 @@ export function SettingsDialog(props: {
             )}
             {current?.id === "notify" && <Notifications orbit={panel("settings")} />}
             {current?.id === "ip" && <IpPolicies orbit={panel("settings")} />}
+            {current?.id === "branding" && <Branding orbit={panel("settings")} />}
+            {current?.id === "archive" && <ArchivedLogs orbit={panel("settings")} />}
             {current?.id === "audit" && <Audit orbit={panel("settings")} />}
             {current?.id === "general" && <OrbitSettings orbit={panel("settings")} onRenamed={onRenamed} onDeleted={onLeft} />}
             {!current && <p className="muted">—</p>}

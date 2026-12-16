@@ -74,6 +74,12 @@ func (s *Service) Check(ctx context.Context, orbitID, limit string, add int64) e
 		}
 		return &LimitError{Limit: limit, Plan: p.Name}
 	}
+	if limit == LimitHideBranding {
+		if p.HideBranding {
+			return nil
+		}
+		return &LimitError{Limit: limit, Plan: p.Name}
+	}
 	u, err := usageOf(ctx, s.db.R, orbitID, s.now())
 	if err != nil {
 		return err

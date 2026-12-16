@@ -127,6 +127,21 @@ var orbitRules = map[string]rule{
 	"PUT /file-scan":                               byVerb(aSettings),
 	"GET /file-scan/blocked":                       byVerb(aSettings),
 
+	// Workspace branding (any member reads; the service lets only owners and
+	// admins change), archived logs (owners and admins in the service) and the
+	// "Get started" card (every member, their own choice only).
+	"GET /branding":                               open,
+	"PUT /branding":                               byVerb(aSettings),
+	"POST /branding/logo":                         byVerb(aSettings),
+	"DELETE /branding/logo":                       byVerb(aSettings),
+	"GET /log-archive":                            byVerb(aSettings),
+	"PUT /log-archive":                            byVerb(aSettings),
+	"GET /log-archive/files":                      byVerb(aSettings),
+	"GET /log-archive/files/{archiveID}/download": byVerb(aSettings),
+	"DELETE /log-archive/files/{archiveID}":       byVerb(aSettings),
+	"GET /onboarding":                             open,
+	"PUT /onboarding":                             open,
+
 	// Spend.
 	"GET /usage":  byVerb(aSpend),
 	"PUT /budget": byVerb(aSpend),
@@ -291,6 +306,9 @@ var orbitRules = map[string]rule{
 // member routes of an orbit (the operator console has its own guard).
 var orbitExempt = map[string]bool{
 	"PUT /api/v1/operator/orbits/{orbitID}/plan": true,
+	// The orbit's brand for visitors: public, no sign-in, nothing private in it.
+	"GET /api/v1/brand/{orbitID}":      true,
+	"GET /api/v1/brand/{orbitID}/logo": true,
 }
 
 // ruleKey turns a mux pattern into its key in orbitRules; ok is false for
