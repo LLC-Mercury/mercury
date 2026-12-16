@@ -642,7 +642,7 @@ func (s *Service) check(ctx context.Context, c *Connector) error {
 		}
 	}
 	if err != nil {
-		return err
+		return scrubErr(err, c.secret)
 	}
 	for i := range tools {
 		tools[i].Off = contains(off, tools[i].Name)

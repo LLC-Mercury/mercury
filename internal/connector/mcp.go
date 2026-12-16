@@ -574,7 +574,7 @@ func readEvents(r io.Reader, fn func(event, data string) bool) error {
 
 // mcpTools connects to the server and lists its tools.
 func (s *Service) mcpTools(ctx context.Context, c *Connector) ([]Tool, error) {
-	cl := s.mcp.client(c, s.client)
+	cl := s.mcp.client(c, s.clientFor(c))
 	var tools []Tool
 	cursor := ""
 	for len(tools) < mcpMaxTools {
@@ -631,7 +631,7 @@ func (s *Service) mcpTools(ctx context.Context, c *Connector) ([]Tool, error) {
 
 // callMCP runs a tool on the server and flattens its content to text.
 func (s *Service) callMCP(ctx context.Context, c *Connector, name string, args json.RawMessage) (Output, error) {
-	cl := s.mcp.client(c, s.client)
+	cl := s.mcp.client(c, s.clientFor(c))
 	res, err := cl.request(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
 	if err != nil {
 		var re *rpcError

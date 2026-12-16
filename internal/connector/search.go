@@ -90,7 +90,7 @@ func (s *Service) query(ctx context.Context, c *Connector, q string, n int) ([]h
 	if err != nil {
 		return nil, err
 	}
-	status, _, body, err := s.do(req)
+	status, _, body, err := s.doFor(c, req)
 	if err != nil {
 		return nil, reachFailure(err)
 	}

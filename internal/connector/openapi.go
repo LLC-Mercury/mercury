@@ -527,7 +527,7 @@ func (s *Service) callOperation(ctx context.Context, c *Connector, t Tool, raw j
 		req.Header.Set(k, v)
 	}
 	c.authorize(req)
-	status, _, respBody, err := s.do(req)
+	status, _, respBody, err := s.doFor(c, req)
 	if err != nil {
 		return Output{}, err
 	}

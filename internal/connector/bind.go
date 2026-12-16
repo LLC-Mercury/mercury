@@ -131,8 +131,8 @@ func (s *Service) bound(c *Connector, t Tool) Bound {
 				defer cancel()
 			}
 			out, err := s.run(ctx, c, t, args)
-			out.Text = clip(out.Text, maxOutput)
-			return out, err
+			out.Text = clip(hideSecret(out.Text, c.secret), maxOutput)
+			return out, scrubErr(err, c.secret)
 		},
 	}
 }
@@ -189,7 +189,7 @@ func Describe(err error) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "the tool did not answer in time"
 	}
-	return err.Error()
+	return scrubText(err.Error(), "")
 }
 
 func clip(s string, n int) string {
@@ -221,6 +221,11 @@ func (s *Service) do(req *http.Request) (int, http.Header, []byte, error) {
 	return send(s.client, req)
 }
 
+// doFor is do for a call that carries the connector's credentials.
+func (s *Service) doFor(c *Connector, req *http.Request) (int, http.Header, []byte, error) {
+	return send(s.clientFor(c), req)
+}
+
 // doPublic sends a request to an address the model chose.
 func (s *Service) doPublic(req *http.Request) (int, http.Header, []byte, error) {
 	return send(s.public, req)
@@ -230,7 +235,7 @@ func send(c *http.Client, req *http.Request) (int, http.Header, []byte, error) {
 	req.Header.Set("User-Agent", "Mercury")
 	resp, err := c.Do(req)
 	if err != nil {
-		return 0, nil, nil, err
+		return 0, nil, nil, scrubErr(err, "")
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
@@ -257,5 +262,5 @@ func reachFailure(err error) *Failure {
 	if egress.IsBlocked(err) {
 		return &Failure{Code: "egress_blocked"}
 	}
-	return &Failure{Code: "unreachable", Detail: err.Error()}
+	return &Failure{Code: "unreachable", Detail: scrubText(err.Error(), "")}
 }
