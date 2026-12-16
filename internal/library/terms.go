@@ -86,6 +86,37 @@ func matchQuery(query string, libraryIDs []string) string {
 	return "(" + strings.Join(libs, " OR ") + ") AND (" + strings.Join(words, " OR ") + ")"
 }
 
+// ftsInsertSQL inserts a passage's terms into the word index: FTS5 takes the
+// text as is, PostgreSQL turns it into a tsvector.
+func (s *Service) ftsInsertSQL() string {
+	if s.db.PG() {
+		return `INSERT INTO passages_fts(rowid, terms) VALUES (?, to_tsvector('simple', ?))`
+	}
+	return `INSERT INTO passages_fts(rowid, terms) VALUES (?, ?)`
+}
+
+// matchTSQuery is matchQuery for PostgreSQL: a tsquery of the library markers
+// and the query's stems, and a tsquery of the stems alone (for ranking).
+func matchTSQuery(query string, libraryIDs []string) (match, words string) {
+	seen := map[string]bool{}
+	var ws []string
+	for _, t := range terms(query) {
+		if !seen[t] && !stopWords[t] {
+			seen[t] = true
+			ws = append(ws, "'"+strings.ReplaceAll(t, "'", "''")+"'")
+		}
+	}
+	if len(ws) == 0 {
+		return "", ""
+	}
+	libs := make([]string, len(libraryIDs))
+	for i, id := range libraryIDs {
+		libs[i] = "'" + libraryTerm(id) + "'"
+	}
+	words = strings.Join(ws, " | ")
+	return "(" + strings.Join(libs, " | ") + ") & (" + words + ")", words
+}
+
 // stopWords are stems too common to help a search.
 var stopWords = func() map[string]bool {
 	m := map[string]bool{}

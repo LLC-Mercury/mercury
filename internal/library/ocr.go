@@ -245,7 +245,8 @@ func (s *Service) recognizePage(ctx context.Context, d *Document, lib *Library, 
 				s.opt.Log.Error("charge recognition", "library", lib.ID, "err", cerr)
 			}
 			text := cleanOCR(b.String())
-			if _, err := s.db.W.ExecContext(context.WithoutCancel(ctx), `INSERT OR REPLACE INTO ocr_cache(orbit_id, model_key, hash, text, created_at) VALUES (?, ?, ?, ?, ?)`,
+			if _, err := s.db.W.ExecContext(context.WithoutCancel(ctx), `INSERT INTO ocr_cache(orbit_id, model_key, hash, text, created_at) VALUES (?, ?, ?, ?, ?)
+				ON CONFLICT(orbit_id, model_key, hash) DO UPDATE SET text = excluded.text, created_at = excluded.created_at`,
 				d.orbitID, key, hash, text, s.opt.Now().UnixMilli()); err != nil {
 				s.opt.Log.Warn("recognition cache", "err", err)
 			}

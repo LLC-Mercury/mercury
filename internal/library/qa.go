@@ -371,7 +371,8 @@ func (s *Service) rememberPairs(ctx context.Context, orbitID, key, hash string, 
 		pairs = []qaPair{}
 	}
 	js, _ := json.Marshal(pairs)
-	_, err := s.db.W.ExecContext(context.WithoutCancel(ctx), `INSERT OR REPLACE INTO qa_cache(orbit_id, model_key, hash, pairs_json, created_at) VALUES (?, ?, ?, ?, ?)`,
+	_, err := s.db.W.ExecContext(context.WithoutCancel(ctx), `INSERT INTO qa_cache(orbit_id, model_key, hash, pairs_json, created_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(orbit_id, model_key, hash) DO UPDATE SET pairs_json = excluded.pairs_json, created_at = excluded.created_at`,
 		orbitID, key, hash, string(js), s.opt.Now().UnixMilli())
 	return err
 }

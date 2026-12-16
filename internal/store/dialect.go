@@ -1,6 +1,10 @@
 package store
 
-import "strings"
+import (
+	"context"
+	"database/sql"
+	"strings"
+)
 
 // Dialect names the SQL database behind a DB.
 type Dialect string
@@ -44,4 +48,47 @@ func (db *DB) SkipLocked() string {
 		return " FOR UPDATE SKIP LOCKED"
 	}
 	return ""
+}
+
+// Execer is what *sql.DB, *sql.Tx and *sql.Conn have in common.
+type Execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// WithReturningID appends RETURNING id to an INSERT on PostgreSQL, which has
+// no LastInsertId. Use it with InsertID or StmtInsertID.
+func (db *DB) WithReturningID(q string) string {
+	if db.PG() {
+		return q + " RETURNING id"
+	}
+	return q
+}
+
+// InsertID runs an INSERT (as given to WithReturningID) and returns the new row's id.
+func (db *DB) InsertID(ctx context.Context, x Execer, q string, args ...any) (int64, error) {
+	if db.PG() {
+		var id int64
+		err := x.QueryRowContext(ctx, db.WithReturningID(q), args...).Scan(&id)
+		return id, err
+	}
+	res, err := x.ExecContext(ctx, q, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// StmtInsertID is InsertID for a statement prepared from WithReturningID(q).
+func (db *DB) StmtInsertID(ctx context.Context, st *sql.Stmt, args ...any) (int64, error) {
+	if db.PG() {
+		var id int64
+		err := st.QueryRowContext(ctx, args...).Scan(&id)
+		return id, err
+	}
+	res, err := st.ExecContext(ctx, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
 }

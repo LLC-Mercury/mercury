@@ -362,13 +362,27 @@ func (s *Service) rememberQuery(key string, v []float32) {
 // wordCandidates adds passages matching the query's words, scored by BM25
 // relative to the best match.
 func (s *Service) wordCandidates(ctx context.Context, libraryIDs []string, text string, limit int, cands map[int64]*Hit, sc *scope) error {
-	match := matchQuery(text, libraryIDs)
-	if match == "" {
-		return nil
-	}
 	within, args := sc.wordClause()
-	rows, err := s.db.R.QueryContext(ctx, `SELECT rowid, bm25(passages_fts) AS r FROM passages_fts WHERE passages_fts MATCH ?`+within+` ORDER BY r LIMIT ?`,
-		append(append([]any{match}, args...), limit)...)
+	var rows *sql.Rows
+	var err error
+	if s.db.PG() {
+		// ts_rank (negated, so the best match is the lowest as with bm25) of the
+		// words alone: the library marker is in every row of the library.
+		match, words := matchTSQuery(text, libraryIDs)
+		if match == "" {
+			return nil
+		}
+		rows, err = s.db.R.QueryContext(ctx, `SELECT rowid, -ts_rank(terms, to_tsquery('simple', ?), 1) AS r FROM passages_fts
+			WHERE terms @@ to_tsquery('simple', ?)`+within+` ORDER BY r LIMIT ?`,
+			append(append([]any{words, match}, args...), limit)...)
+	} else {
+		match := matchQuery(text, libraryIDs)
+		if match == "" {
+			return nil
+		}
+		rows, err = s.db.R.QueryContext(ctx, `SELECT rowid, bm25(passages_fts) AS r FROM passages_fts WHERE passages_fts MATCH ?`+within+` ORDER BY r LIMIT ?`,
+			append(append([]any{match}, args...), limit)...)
+	}
 	if err != nil {
 		return err
 	}
@@ -567,7 +581,7 @@ func (s *Service) UpdatePassage(ctx context.Context, orbitID, libraryID, documen
 			if _, err := tx.ExecContext(ctx, `DELETE FROM passages_fts WHERE rowid = ?`, id); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO passages_fts(rowid, terms) VALUES (?, ?)`, id,
+			if _, err := tx.ExecContext(ctx, s.ftsInsertSQL(), id,
 				libraryTerm(libraryID)+" "+strings.Join(terms(row.Content), " ")); err != nil {
 				return err
 			}

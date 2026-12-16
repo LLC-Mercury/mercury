@@ -13,6 +13,7 @@ import (
 	"mercury/internal/identity"
 	"mercury/internal/jobs"
 	"mercury/internal/llm"
+	"mercury/internal/store"
 	"mercury/internal/studio"
 )
 
@@ -347,7 +348,8 @@ func (s *Service) remember(ctx context.Context, orbitID, key string, batch []pas
 	now := s.opt.Now().UnixMilli()
 	return s.db.Tx(ctx, func(tx *sql.Tx) error {
 		for _, i := range idx {
-			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO embedding_cache(orbit_id, model_key, hash, vec, scale, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO embedding_cache(orbit_id, model_key, hash, vec, scale, created_at) VALUES (?, ?, ?, ?, ?, ?)
+				ON CONFLICT(orbit_id, model_key, hash) DO UPDATE SET vec = excluded.vec, scale = excluded.scale, created_at = excluded.created_at`,
 				orbitID, key, batch[i].hash, batch[i].vec, batch[i].scale, now); err != nil {
 				return err
 			}
@@ -383,17 +385,17 @@ func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM passages WHERE document_id = ?`, d.ID); err != nil {
 			return err
 		}
-		parentIDs, err := writeParents(ctx, tx, d.ID, lib.ID, parents)
+		parentIDs, err := writeParents(ctx, s.db, tx, d.ID, lib.ID, parents)
 		if err != nil {
 			return err
 		}
-		ins, err := tx.PrepareContext(ctx, `INSERT INTO passages(document_id, library_id, position, page, content, tokens, hash, vec, bits, scale, parent_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		ins, err := tx.PrepareContext(ctx, s.db.WithReturningID(`INSERT INTO passages(document_id, library_id, position, page, content, tokens, hash, vec, bits, scale, parent_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`))
 		if err != nil {
 			return err
 		}
 		defer ins.Close()
-		fts, err := tx.PrepareContext(ctx, `INSERT INTO passages_fts(rowid, terms) VALUES (?, ?)`)
+		fts, err := tx.PrepareContext(ctx, s.ftsInsertSQL())
 		if err != nil {
 			return err
 		}
@@ -403,11 +405,10 @@ func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, 
 			if r.parent > 0 {
 				parentID = parentIDs[r.parent-1]
 			}
-			res, err := ins.ExecContext(ctx, d.ID, lib.ID, i, r.Page, r.Content, r.Tokens, r.hash, nullBytes(r.vec), nullBytes(r.signs), r.scale, parentID)
+			pid, err := s.db.StmtInsertID(ctx, ins, d.ID, lib.ID, i, r.Page, r.Content, r.Tokens, r.hash, nullBytes(r.vec), nullBytes(r.signs), r.scale, parentID)
 			if err != nil {
 				return err
 			}
-			pid, _ := res.LastInsertId()
 			if _, err := fts.ExecContext(ctx, pid, libTerm+" "+strings.Join(terms(r.Content), " ")); err != nil {
 				return err
 			}
@@ -431,25 +432,25 @@ func nullBytes(b []byte) any {
 }
 
 // writeParents replaces a document's parents inside tx and returns their IDs in order.
-func writeParents(ctx context.Context, tx *sql.Tx, documentID, libraryID string, parents []Chunk) ([]int64, error) {
+func writeParents(ctx context.Context, db *store.DB, tx *sql.Tx, documentID, libraryID string, parents []Chunk) ([]int64, error) {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM passage_parents WHERE document_id = ?`, documentID); err != nil {
 		return nil, err
 	}
 	if len(parents) == 0 {
 		return nil, nil
 	}
-	ins, err := tx.PrepareContext(ctx, `INSERT INTO passage_parents(document_id, library_id, position, page, content, tokens) VALUES (?, ?, ?, ?, ?, ?)`)
+	ins, err := tx.PrepareContext(ctx, db.WithReturningID(`INSERT INTO passage_parents(document_id, library_id, position, page, content, tokens) VALUES (?, ?, ?, ?, ?, ?)`))
 	if err != nil {
 		return nil, err
 	}
 	defer ins.Close()
 	ids := make([]int64, len(parents))
 	for i, p := range parents {
-		res, err := ins.ExecContext(ctx, documentID, libraryID, i, p.Page, p.Content, p.Tokens)
+		id, err := db.StmtInsertID(ctx, ins, documentID, libraryID, i, p.Page, p.Content, p.Tokens)
 		if err != nil {
 			return nil, err
 		}
-		ids[i], _ = res.LastInsertId()
+		ids[i] = id
 	}
 	return ids, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	"modernc.org/sqlite"
@@ -44,7 +45,7 @@ func (s *Service) scope(ctx context.Context, libs []*Library, f *meta.Filter) (*
 	if err := f.Validate(); err != nil {
 		return nil, err
 	}
-	where, args := filterSQL(f)
+	where, args := filterSQL(f, s.db.PG())
 	libsJSON, _ := json.Marshal(libraryIDsOf(libs))
 	rows, err := s.db.R.QueryContext(ctx, `SELECT d.id FROM documents d
 		WHERE d.library_id IN (SELECT value FROM json_each(?)) AND d.enabled = 1 AND (`+where+`)`,
@@ -150,43 +151,62 @@ func (ix *memIndex) nearestAmong(q []uint64, n int, allow map[int64]bool) []int6
 }
 
 // operand is what a condition's key reads: a built-in column or a metadata value.
+// The SQL differs between the databases: SQLite compares json_extract values
+// and 0/1 flags, PostgreSQL works on jsonb and real booleans.
 type operand struct {
-	val   string // SQL expression of the value
+	pg    bool
+	val   string // SQL expression of the value (text for metadata on PostgreSQL)
+	num   string // SQL expression of the value as a number; "" when it is not one
 	typ   string // SQL expression of its JSON type; "" for built-ins
+	raw   string // PostgreSQL: the jsonb value
 	fixed string // the built-in's type: text or integer
 }
 
-func operandOf(key string) operand {
+func operandOf(key string, pg bool) operand {
 	switch key {
 	case meta.KeyDocumentName:
-		return operand{val: "d.name", fixed: "text"}
+		return operand{pg: pg, val: "d.name", fixed: "text"}
 	case meta.KeyDocumentID:
-		return operand{val: "d.id", fixed: "text"}
+		return operand{pg: pg, val: "d.id", fixed: "text"}
 	case meta.KeyUploadedAt:
-		return operand{val: "(d.created_at / 1000)", fixed: "integer"}
+		return operand{pg: pg, val: "(d.created_at / 1000)", num: "(d.created_at / 1000)", fixed: "integer"}
 	}
 	// The key was validated: lowercase letters, digits and _ only.
+	if pg {
+		raw := "(mercury_json(d.metadata_json) -> '" + key + "')"
+		return operand{pg: true, raw: raw, val: "(" + raw + " #>> '{}')", typ: "jsonb_typeof(" + raw + ")",
+			num: "CASE WHEN jsonb_typeof(" + raw + ") = 'number' THEN (" + raw + " #>> '{}')::double precision END"}
+	}
 	path := "'$." + key + "'"
-	return operand{val: "json_extract(d.metadata_json, " + path + ")", typ: "json_type(d.metadata_json, " + path + ")"}
+	return operand{val: "json_extract(d.metadata_json, " + path + ")", num: "json_extract(d.metadata_json, " + path + ")", typ: "json_type(d.metadata_json, " + path + ")"}
 }
 
 func (o operand) isText() string {
 	if o.typ == "" {
-		return boolSQL(o.fixed == "text")
+		return o.boolSQL(o.fixed == "text")
+	}
+	if o.pg {
+		return o.typ + " = 'string'"
 	}
 	return o.typ + " = 'text'"
 }
 
 func (o operand) isNum() string {
 	if o.typ == "" {
-		return boolSQL(o.fixed == "integer")
+		return o.boolSQL(o.fixed == "integer")
+	}
+	if o.pg {
+		return o.typ + " = 'number'"
 	}
 	return o.typ + " IN ('integer', 'real')"
 }
 
 func (o operand) isBool(b bool) string {
 	if o.typ == "" {
-		return "0"
+		return o.boolSQL(false)
+	}
+	if o.pg {
+		return "(" + o.raw + " = '" + strconv.FormatBool(b) + "'::jsonb)"
 	}
 	if b {
 		return o.typ + " = 'true'"
@@ -196,20 +216,28 @@ func (o operand) isBool(b bool) string {
 
 func (o operand) exists() string {
 	if o.typ == "" {
-		return "1"
+		return o.boolSQL(true)
 	}
 	return "(" + o.typ + " IS NOT NULL AND " + o.typ + " != 'null')"
 }
 
-func boolSQL(b bool) string {
+func (o operand) boolSQL(b bool) string {
+	if o.pg {
+		return strconv.FormatBool(b)
+	}
 	if b {
 		return "1"
 	}
 	return "0"
 }
 
-// truth makes a condition 0 or 1, never NULL, so NOT works on missing keys.
-func truth(expr string) string { return "COALESCE((" + expr + "), 0)" }
+// truth makes a condition true or false, never NULL, so NOT works on missing keys.
+func (o operand) truth(expr string) string {
+	if o.pg {
+		return "COALESCE((" + expr + "), false)"
+	}
+	return "COALESCE((" + expr + "), 0)"
+}
 
 // eq matches a value as text (ignoring case), as a number and as a boolean,
 // whichever forms it has: "2024" from a form matches a stored 2024.
@@ -217,24 +245,24 @@ func (o operand) eq(v meta.Value) (string, []any) {
 	parts := []string{"(" + o.isText() + " AND mercury_fold(" + o.val + ") = mercury_fold(?))"}
 	args := []any{v.Text}
 	if v.HasNum {
-		parts = append(parts, "("+o.isNum()+" AND "+o.val+" = ?)")
+		parts = append(parts, "("+o.isNum()+" AND "+o.num+" = ?)")
 		args = append(args, v.Num)
 	}
 	if v.HasBool {
 		parts = append(parts, o.isBool(v.Bool))
 	}
-	return truth(strings.Join(parts, " OR ")), args
+	return o.truth(strings.Join(parts, " OR ")), args
 }
 
 var cmpOps = map[string]string{"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 
 // filterSQL turns a validated filter into a WHERE expression over documents d.
-func filterSQL(f *meta.Filter) (string, []any) {
+func filterSQL(f *meta.Filter, pg bool) (string, []any) {
 	conds, all := f.Conds()
 	parts := make([]string, 0, len(conds))
 	var args []any
 	for _, c := range conds {
-		o := operandOf(c.Key)
+		o := operandOf(c.Key, pg)
 		var expr string
 		var a []any
 		switch c.Op {
@@ -256,31 +284,31 @@ func filterSQL(f *meta.Filter) (string, []any) {
 				expr = "NOT " + expr
 			}
 		case "contains":
-			expr = truth(o.isText() + " AND instr(mercury_fold(" + o.val + "), mercury_fold(?)) > 0")
+			expr = o.truth(o.isText() + " AND instr(mercury_fold(" + o.val + "), mercury_fold(?)) > 0")
 			a = []any{meta.Coerce(c.Value).Text}
 		case "gt", "gte", "lt", "lte":
 			// Numbers compare as numbers; other text compares as text, which
 			// orders ISO dates like 2024-05-01 correctly.
 			v := meta.Coerce(c.Value)
 			if v.HasNum {
-				expr = truth(o.isNum() + " AND " + o.val + " " + cmpOps[c.Op] + " ?")
+				expr = o.truth(o.isNum() + " AND " + o.num + " " + cmpOps[c.Op] + " ?")
 				a = []any{v.Num}
 			} else {
-				expr = truth(o.isText() + " AND " + o.val + " " + cmpOps[c.Op] + " ?")
+				expr = o.truth(o.isText() + " AND " + o.val + " " + cmpOps[c.Op] + " ?")
 				a = []any{v.Text}
 			}
 		case "exists":
-			expr = truth(o.exists())
+			expr = o.truth(o.exists())
 		case "not_exists":
-			expr = "NOT " + truth(o.exists())
+			expr = "NOT " + o.truth(o.exists())
 		default:
-			expr = "0"
+			expr = o.boolSQL(false)
 		}
 		parts = append(parts, expr)
 		args = append(args, a...)
 	}
 	if len(parts) == 0 {
-		return "1", nil
+		return operand{pg: pg}.boolSQL(true), nil
 	}
 	join := " AND "
 	if !all {
