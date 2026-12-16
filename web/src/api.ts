@@ -80,7 +80,7 @@ export type MetadataKey = {
 };
 export type ToolRef = { connector: string; tools?: string[] };
 export type AgentConfig = { tools: ToolRef[]; max_steps?: number };
-export type ConnectorKind = "builtin" | "openapi" | "mcp" | "mcp-stdio" | "web_search" | "flow";
+export type ConnectorKind = "builtin" | "openapi" | "mcp" | "mcp-stdio" | "web_search" | "flow" | "plugin";
 export type AuthKind = "none" | "bearer" | "header" | "query" | "basic" | "oauth";
 export type ConnectorTool = {
   name: string;
@@ -108,7 +108,24 @@ export type ConnectorConfig = {
   command?: string;
   args?: string[];
   env_names?: string[];
+  /** plugin: sha256 and size of the .wasm file, and the settings that have a value. */
+  plugin_sha?: string;
+  plugin_size?: number;
+  config_keys?: string[];
 };
+export type PluginManifest = {
+  name: string;
+  version?: string;
+  description?: string;
+  tools: { name: string; description: string; input_schema?: Record<string, unknown>; read_only?: boolean }[];
+  permissions: {
+    hosts?: string[];
+    config?: { key: string; label?: string; secret?: boolean; required?: boolean }[];
+    max_memory_pages?: number;
+    timeout_ms?: number;
+  };
+};
+export type PluginUpload = { sha256: string; size: number; manifest: PluginManifest };
 export type OAuthStatus = { connected: boolean; needs_sign_in: boolean; issuer?: string };
 export type StdioInfo = { enabled: boolean; commands: string[] };
 export type Connector = {
@@ -120,6 +137,8 @@ export type Connector = {
   has_secret: boolean;
   secret_hint?: string;
   tools: ConnectorTool[];
+  /** plugin: what the plugin offers and asks for. */
+  plugin?: PluginManifest;
   oauth?: OAuthStatus;
   error?: string;
   checked_at: string;
@@ -134,11 +153,11 @@ export type ConnectorInput = {
   spec?: string;
   /** Leave out to keep the stored secret; "" removes it. */
   secret?: string;
-  /** mcp-stdio: environment variables (secrets); leave out to keep the stored ones. */
+  /** mcp-stdio and plugin: environment variables or settings (secrets); leave out to keep the stored ones. */
   env?: Record<string, string>;
   off?: string[];
 };
-export type ToolOutput = { text: string; is_error?: boolean };
+export type ToolOutput = { text: string; is_error?: boolean; logs?: string };
 /** One thing an agent did before its answer. */
 export type Step = {
   id: string;
@@ -637,6 +656,8 @@ export const api = {
   deleteConnector: (orbitId: string, id: string) => call<void>("DELETE", conn(orbitId, id)),
   /** Starts the sign-in of an MCP server; send the browser to the returned address. */
   oauthStart: (orbitId: string, id: string) => call<{ url: string }>("POST", `${conn(orbitId, id)}/oauth/start`, {}),
+  /** Stores a plugin's .wasm file; the answer has its hash and manifest. */
+  uploadPlugin: (orbitId: string, file: File) => upload<PluginUpload>(`${conn(orbitId)}/plugin-upload`, file, () => {}),
   stdioInfo: (orbitId: string) => call<StdioInfo>("GET", `${conn(orbitId)}/stdio-commands`),
   tryTool: (orbitId: string, id: string, tool: string, args: unknown) =>
     call<ToolOutput>("POST", `${conn(orbitId, id)}/tools/${encodeURIComponent(tool)}/try`, { arguments: args }),

@@ -28,6 +28,8 @@ type Ref struct {
 type Output struct {
 	Text    string `json:"text"`
 	IsError bool   `json:"is_error,omitempty"`
+	// Logs is what a plugin printed during the call (capped), for the trace.
+	Logs string `json:"logs,omitempty"`
 }
 
 // Bound is a tool ready to run in one orbit.
@@ -132,6 +134,7 @@ func (s *Service) bound(c *Connector, t Tool) Bound {
 			}
 			out, err := s.run(ctx, c, t, args)
 			out.Text = clip(hideSecret(out.Text, c.secrets()), maxOutput)
+			out.Logs = hideSecret(out.Logs, c.secrets())
 			return out, scrubErr(err, c.secrets())
 		},
 	}
@@ -149,6 +152,8 @@ func (s *Service) run(ctx context.Context, c *Connector, t Tool, args json.RawMe
 		return s.search(ctx, c, args)
 	case KindFlow:
 		return s.runFlow(ctx, c, args)
+	case KindPlugin:
+		return s.callPlugin(ctx, c, t.Name, args)
 	}
 	return Output{}, errors.New("unknown connector kind")
 }

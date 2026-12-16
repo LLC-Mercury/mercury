@@ -682,6 +682,9 @@ func (s *Service) tokenFunc(c *Connector) func(ctx context.Context, rejected str
 // secrets returns every value that must stay out of text shown to people,
 // separated by NUL.
 func (c *Connector) secrets() string {
+	if c.Kind == KindPlugin {
+		return pluginSecrets(c)
+	}
 	if c.Kind == KindMCPStdio {
 		return stdioSecrets(c.secret)
 	}

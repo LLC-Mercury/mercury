@@ -241,7 +241,7 @@ func (s *Server) apiGuard(next http.Handler) http.Handler {
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			ct := r.Header.Get("Content-Type")
-			upload := isUpload(r) && strings.HasPrefix(ct, "multipart/form-data")
+			upload := (isUpload(r) || isPluginUpload(r)) && strings.HasPrefix(ct, "multipart/form-data")
 			recording := isRecording(r) && strings.HasPrefix(ct, "audio/")
 			if r.ContentLength != 0 && !upload && !recording && !strings.HasPrefix(ct, "application/json") {
 				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "use application/json")
@@ -260,6 +260,9 @@ func (s *Server) apiGuard(next http.Handler) http.Handler {
 			}
 			if upload {
 				limit += s.d.MaxUpload
+			}
+			if isPluginUpload(r) {
+				limit = pluginUploadLimit
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}

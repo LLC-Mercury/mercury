@@ -8,6 +8,7 @@ import {
   type ConnectorKind,
   type ConnectorTool,
   type Flow,
+  type PluginUpload,
   type StdioInfo,
   type Orbit,
   type ToolOutput,
@@ -76,7 +77,7 @@ export function Connectors(props: {
 
 /** A small badge that says what kind of connection this is. */
 export function KindBadge({ kind }: { kind: ConnectorKind }) {
-  const label = { builtin: "M", openapi: "API", mcp: "MCP", "mcp-stdio": "STDIO", web_search: "WEB", flow: "FLOW" }[kind];
+  const label = { builtin: "M", openapi: "API", mcp: "MCP", "mcp-stdio": "STDIO", web_search: "WEB", flow: "FLOW", plugin: "WASM" }[kind];
   return (
     <span className="kind-badge" data-kind={kind} aria-hidden="true">
       {label}
@@ -359,6 +360,12 @@ function TryTool({ orbitId, connectorId, tool }: { orbitId: string; connectorId:
         <div className="try-out" data-error={out.is_error || undefined}>
           <span className="step-label">{out.is_error ? t.tools.resultError : t.tools.result}</span>
           <pre>{out.text}</pre>
+          {out.logs && (
+            <>
+              <span className="step-label">{t.tools.plugin.log}</span>
+              <pre>{out.logs}</pre>
+            </>
+          )}
         </div>
       )}
     </form>
@@ -384,6 +391,9 @@ type Draft = {
   args: string;
   env: string;
 };
+
+/** What the console needs of a plugin while a connection is made or edited. */
+type PluginDraft = { sha: string; size: number; manifest: PluginUpload["manifest"] };
 
 function ConnectorForm(props: {
   orbit: Orbit;
@@ -412,6 +422,13 @@ function ConnectorForm(props: {
     args: (existing?.config.args ?? []).join("\n"),
     env: "",
   }));
+  const [plugin, setPlugin] = useState<PluginDraft | null>(
+    existing?.kind === "plugin" && existing.plugin
+      ? { sha: existing.config.plugin_sha ?? "", size: existing.config.plugin_size ?? 0, manifest: existing.plugin }
+      : null,
+  );
+  const [pluginVals, setPluginVals] = useState<Record<string, string>>({});
+  const [uploading, setUploading] = useState(false);
   const [stdio, setStdio] = useState<StdioInfo | null>(null);
   useEffect(() => {
     api
@@ -422,11 +439,12 @@ function ConnectorForm(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = (p: Partial<Draft>) => setD((x) => ({ ...x, ...p }));
-  const kinds: Draft["kind"][] = ["mcp", ...(stdio?.enabled || existing?.kind === "mcp-stdio" ? (["mcp-stdio"] as const) : []), "openapi", "web_search", "flow"];
+  const kinds: Draft["kind"][] = ["mcp", ...(stdio?.enabled || existing?.kind === "mcp-stdio" ? (["mcp-stdio"] as const) : []), "openapi", "web_search", "flow", "plugin"];
   const isFlow = d.kind === "flow";
   const isStdio = d.kind === "mcp-stdio";
+  const isPlugin = d.kind === "plugin";
   const isOAuth = d.auth === "oauth" && d.kind === "mcp";
-  const needsSecret = d.kind === "web_search" || (!isFlow && !isStdio && d.auth !== "none" && d.auth !== "oauth");
+  const needsSecret = d.kind === "web_search" || (!isFlow && !isStdio && !isPlugin && d.auth !== "none" && d.auth !== "oauth");
   const [flowName, setFlowName] = useState("");
 
   // Choosing a flow names the connection after it, unless people named it.
@@ -434,6 +452,22 @@ function ConnectorForm(props: {
     set({ flow_id: f.id, name: d.name === "" || d.name === flowName ? f.name : d.name });
     setFlowName(f.name);
   };
+
+  async function pickPlugin(file: File | undefined) {
+    if (!file) return;
+    setUploading(true);
+    setError(null);
+    try {
+      const up = await api.uploadPlugin(orbit.id, file);
+      setPlugin({ sha: up.sha256, size: up.size, manifest: up.manifest });
+      setPluginVals({});
+      if (d.name === "") set({ name: up.manifest.name });
+    } catch (err) {
+      setError(errorText(t, err));
+    } finally {
+      setUploading(false);
+    }
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -483,6 +517,19 @@ function ConnectorForm(props: {
       // Empty keeps the stored variables when editing.
       if (envLines.length > 0 || !existing) body.env = env;
     }
+    if (isPlugin) {
+      if (!plugin) {
+        setError(t.tools.plugin.pickFirst);
+        setBusy(false);
+        return;
+      }
+      body.config = { auth: "none", plugin_sha: plugin.sha };
+      body.spec = JSON.stringify(plugin.manifest);
+      body.secret = undefined;
+      // Only the settings that were typed: the others keep their stored values.
+      const env = Object.fromEntries(Object.entries(pluginVals).filter(([, v]) => v !== ""));
+      if (Object.keys(env).length > 0 || !existing) body.env = env;
+    }
     if (isOAuth) body.secret = undefined; // tokens come from the sign-in, never from this form
     try {
       const saved = existing ? await api.updateConnector(orbit.id, existing.id, body) : await api.createConnector(orbit.id, body);
@@ -530,6 +577,17 @@ function ConnectorForm(props: {
         />
         {isFlow && <span className="field-hint">{t.tools.flowNameHint}</span>}
       </label>
+
+      {isPlugin && (
+        <>
+          <label className="field">
+            <span className="field-label">{t.tools.plugin.file}</span>
+            <input type="file" accept=".wasm,application/wasm" disabled={uploading} onChange={(e) => pickPlugin(e.target.files?.[0])} />
+            <span className="field-hint">{uploading ? t.tools.running : existing ? t.tools.plugin.replaceHint : t.tools.plugin.fileHint}</span>
+          </label>
+          {plugin && <PluginCard plugin={plugin} values={pluginVals} onChange={setPluginVals} stored={existing?.config.plugin_sha === plugin.sha ? existing.config.config_keys ?? [] : []} />}
+        </>
+      )}
 
       {isFlow && (
         <>
@@ -642,7 +700,7 @@ function ConnectorForm(props: {
         </>
       )}
 
-      {isFlow || isStdio ? null : d.kind === "web_search" ? (
+      {isFlow || isStdio || isPlugin ? null : d.kind === "web_search" ? (
         <label className="field">
           <span className="field-label">{t.tools.searchService}</span>
           <select value={d.search} onChange={(e) => set({ search: e.target.value as Draft["search"] })}>
@@ -741,6 +799,70 @@ function ConnectorForm(props: {
         </button>
       </div>
     </form>
+  );
+}
+
+/** What a plugin offers and asks for, with fields for its settings. */
+function PluginCard(props: {
+  plugin: PluginDraft;
+  values: Record<string, string>;
+  onChange: (v: Record<string, string>) => void;
+  stored: string[];
+}) {
+  const { plugin, values, onChange, stored } = props;
+  const { t } = useI18n();
+  const m = plugin.manifest;
+  const p = m.permissions;
+  return (
+    <div className="flow-tool-card plugin-card">
+      <span className="step-label">{t.tools.plugin.about}</span>
+      <strong>
+        {m.name}
+        {m.version ? ` ${m.version}` : ""}
+      </strong>
+      {m.description && <p className="muted">{m.description}</p>}
+      <span className="field-hint">
+        sha256 <code>{plugin.sha.slice(0, 12)}</code> · {(plugin.size / 1048576).toFixed(1)} MB
+      </span>
+      <span className="step-label">{t.tools.plugin.tools}</span>
+      <ul>
+        {m.tools.map((x) => (
+          <li key={x.name}>
+            <code>{x.name}</code>
+            {x.description && <span className="muted"> — {x.description}</span>}
+          </li>
+        ))}
+      </ul>
+      <span className="step-label">{t.tools.plugin.hosts}</span>
+      {p.hosts && p.hosts.length > 0 ? (
+        <p>
+          {p.hosts.map((h) => (
+            <code key={h} className="plugin-host">
+              {h}
+            </code>
+          ))}
+        </p>
+      ) : (
+        <p className="muted">{t.tools.plugin.noHosts}</p>
+      )}
+      <span className="field-hint">{t.tools.plugin.limits((p.max_memory_pages ?? 256) / 16, (p.timeout_ms ?? 10000) / 1000)}</span>
+      {(p.config ?? []).map((k) => (
+        <label className="field" key={k.key}>
+          <span className="field-label">
+            {k.label || k.key}
+            {k.required ? " *" : ""}
+          </span>
+          <input
+            type={k.secret ? "password" : "text"}
+            autoComplete="off"
+            required={k.required && !stored.includes(k.key)}
+            value={values[k.key] ?? ""}
+            onChange={(e) => onChange({ ...values, [k.key]: e.target.value })}
+          />
+          {stored.includes(k.key) && <span className="field-hint">{t.tools.plugin.keep}</span>}
+        </label>
+      ))}
+    </div>
   );
 }
 
