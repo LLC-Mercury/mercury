@@ -287,11 +287,21 @@ func cleanOCR(s string) string {
 func (s *Service) markOCR(ctx context.Context, documentID string, o *OCRSettings, on bool) {
 	var err error
 	if on {
-		_, err = s.db.W.ExecContext(ctx, `UPDATE documents SET metadata_json = json_set(CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END,
-			'$.ocr', json('true'), '$.ocr_model', ?) WHERE id = ?`, o.Model, documentID)
+		q := `UPDATE documents SET metadata_json = json_set(CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END,
+			'$.ocr', json('true'), '$.ocr_model', ?) WHERE id = ?`
+		if s.db.PG() {
+			q = `UPDATE documents SET metadata_json = jsonb_set(jsonb_set(COALESCE(mercury_json(metadata_json), '{}'::jsonb),
+				'{ocr}', 'true'::jsonb), '{ocr_model}', to_jsonb(CAST(? AS text)))::text WHERE id = ?`
+		}
+		_, err = s.db.W.ExecContext(ctx, q, o.Model, documentID)
 	} else {
-		_, err = s.db.W.ExecContext(ctx, `UPDATE documents SET metadata_json = json_remove(metadata_json, '$.ocr', '$.ocr_model')
-			WHERE json_valid(metadata_json) AND json_extract(metadata_json, '$.ocr') IS NOT NULL AND id = ?`, documentID)
+		q := `UPDATE documents SET metadata_json = json_remove(metadata_json, '$.ocr', '$.ocr_model')
+			WHERE json_valid(metadata_json) AND json_extract(metadata_json, '$.ocr') IS NOT NULL AND id = ?`
+		if s.db.PG() {
+			q = `UPDATE documents SET metadata_json = (mercury_json(metadata_json) - 'ocr' - 'ocr_model')::text
+				WHERE json_extract(metadata_json, '$.ocr') IS NOT NULL AND id = ?`
+		}
+		_, err = s.db.W.ExecContext(ctx, q, documentID)
 	}
 	if err != nil {
 		s.opt.Log.Warn("mark recognized document", "document", documentID, "err", err)

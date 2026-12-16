@@ -61,6 +61,14 @@ func (c *rebindConn) IsValid() bool {
 }
 
 func (c *rebindConn) CheckNamedValue(nv *driver.NamedValue) error {
+	// Flags are 0/1 integers in both databases (SQLite stores a Go bool that way).
+	if b, ok := nv.Value.(bool); ok {
+		nv.Value = int64(0)
+		if b {
+			nv.Value = int64(1)
+		}
+		return nil
+	}
 	if v, ok := c.Conn.(driver.NamedValueChecker); ok {
 		return v.CheckNamedValue(nv)
 	}

@@ -928,7 +928,7 @@ func (s *Service) finishSync(ctx context.Context, run *syncRun, syncErr error) {
 	result, _ := json.Marshal(run.res)
 	now := s.opt.Now()
 	_, err := s.db.W.ExecContext(ctx, `UPDATE library_sources SET status = ?, error = ?, pages = ?, result_json = ?, last_sync_at = ?,
-		next_sync_at = CASE WHEN schedule = 'off' THEN NULL ELSE ? + (CASE schedule WHEN 'daily' THEN 86400000 ELSE 604800000 END) END,
+		next_sync_at = CASE WHEN schedule = 'off' THEN NULL ELSE CAST(? AS BIGINT) + (CASE schedule WHEN 'daily' THEN 86400000 ELSE 604800000 END) END,
 		updated_at = ? WHERE id = ?`,
 		status, msg, count, string(result), now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), run.src.ID)
 	if err != nil {

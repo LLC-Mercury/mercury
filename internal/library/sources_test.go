@@ -381,7 +381,11 @@ func TestWebSourceKeepsUserMetadata(t *testing.T) {
 	if len(docs) != 1 {
 		t.Fatalf("%d documents", len(docs))
 	}
-	e.db.W.Exec(`UPDATE documents SET metadata_json = json_set(metadata_json, '$.team', 'support') WHERE id = ?`, docs[0].ID)
+	setTeam := `UPDATE documents SET metadata_json = json_set(metadata_json, '$.team', 'support') WHERE id = ?`
+	if e.db.PG() {
+		setTeam = `UPDATE documents SET metadata_json = (mercury_json(metadata_json) || '{"team":"support"}'::jsonb)::text WHERE id = ?`
+	}
+	e.db.W.Exec(setTeam, docs[0].ID)
 	s.set("/docs/b", page("Page B v2", `<p>new text</p>`))
 	src = e.sync(t, lib, src.ID)
 	var mj string

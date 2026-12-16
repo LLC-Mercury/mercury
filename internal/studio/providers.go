@@ -206,7 +206,11 @@ func (s *Service) DeleteCredential(ctx context.Context, orbitID, actor, credID s
 		// A library keeps its provider in its own settings too: a rerank model
 		// and an embedding fallback. They go with the provider, so that saving
 		// the library again does not fail on an id that no longer exists.
-		if _, err := tx.ExecContext(ctx, `UPDATE libraries SET search_json = json_remove(search_json, '$.rerank')
+		dropRerank := `json_remove(search_json, '$.rerank')`
+		if s.db.PG() {
+			dropRerank = `(mercury_json(search_json) - 'rerank')::text`
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE libraries SET search_json = `+dropRerank+`
 			WHERE orbit_id = ? AND json_valid(search_json) AND json_extract(search_json, '$.rerank.credential_id') = ?`, orbitID, credID); err != nil {
 			return err
 		}
