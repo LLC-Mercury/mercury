@@ -150,6 +150,7 @@ func (s *Service) RevokeInvite(ctx context.Context, orbitID, actorID, inviteID s
 
 type inviteRow struct {
 	id, orbitID, email, role string
+	invitedBy                string
 	expires                  int64
 }
 
@@ -158,8 +159,8 @@ func (s *Service) pendingInvite(ctx context.Context, q interface {
 }, token string) (*inviteRow, error) {
 	var r inviteRow
 	var accepted, revoked sql.NullInt64
-	err := q.QueryRowContext(ctx, `SELECT id, orbit_id, email, role, expires_at, accepted_at, revoked_at FROM orbit_invites WHERE token_hash = ?`,
-		hashToken(token)).Scan(&r.id, &r.orbitID, &r.email, &r.role, &r.expires, &accepted, &revoked)
+	err := q.QueryRowContext(ctx, `SELECT id, orbit_id, email, role, invited_by, expires_at, accepted_at, revoked_at FROM orbit_invites WHERE token_hash = ?`,
+		hashToken(token)).Scan(&r.id, &r.orbitID, &r.email, &r.role, &r.invitedBy, &r.expires, &accepted, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrInviteInvalid
 	}
@@ -168,6 +169,16 @@ func (s *Service) pendingInvite(ctx context.Context, q interface {
 	}
 	if accepted.Valid || revoked.Valid || r.expires < s.now().UnixMilli() {
 		return nil, ErrInviteInvalid
+	}
+	// An invite is only as good as the power of whoever sent it: if they have
+	// left, or no longer outrank the role they offered, it is dead.
+	var inviterRole string
+	err = q.QueryRowContext(ctx, `SELECT role FROM orbit_members WHERE orbit_id = ? AND account_id = ?`, r.orbitID, r.invitedBy).Scan(&inviterRole)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !canAssign(inviterRole, r.role)) {
+		return nil, ErrInviteInvalid
+	}
+	if err != nil {
+		return nil, err
 	}
 	return &r, nil
 }
@@ -246,6 +257,11 @@ func (s *Service) ChangeRole(ctx context.Context, orbitID, actorID, targetID, ro
 		if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET role = ? WHERE orbit_id = ? AND account_id = ?`, role, orbitID, targetID); err != nil {
 			return err
 		}
+		if rank[role] < rank[RoleAdmin] {
+			if err := revokeInvitesBy(ctx, tx, orbitID, targetID, ms); err != nil {
+				return err
+			}
+		}
 		return audit(ctx, tx, orbitID, actorID, "member.role", targetID+":"+role, ms)
 	})
 }
@@ -274,8 +290,19 @@ func (s *Service) RemoveMember(ctx context.Context, orbitID, actorID, targetID s
 		if _, err := tx.ExecContext(ctx, `DELETE FROM orbit_members WHERE orbit_id = ? AND account_id = ?`, orbitID, targetID); err != nil {
 			return err
 		}
+		if err := revokeInvitesBy(ctx, tx, orbitID, targetID, ms); err != nil {
+			return err
+		}
 		return audit(ctx, tx, orbitID, actorID, "member.remove", targetID, ms)
 	})
+}
+
+// revokeInvitesBy cancels the pending invites a member sent, when they leave or
+// lose the right to invite.
+func revokeInvitesBy(ctx context.Context, tx *sql.Tx, orbitID, accountID string, ms int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE orbit_invites SET revoked_at = ?
+		WHERE orbit_id = ? AND invited_by = ? AND accepted_at IS NULL AND revoked_at IS NULL`, ms, orbitID, accountID)
+	return err
 }
 
 func rolesTx(ctx context.Context, tx *sql.Tx, orbitID, actorID, targetID string) (actor, target string, err error) {
