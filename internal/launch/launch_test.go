@@ -1,7 +1,10 @@
 package launch
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
+	"strings"
 	"path/filepath"
 	"testing"
 	"time"
@@ -256,5 +259,51 @@ func TestLogsPagingSameTimestamp(t *testing.T) {
 	}
 	if len(seen) != 3 {
 		t.Fatalf("saw %v, want all three turns", seen)
+	}
+}
+
+// Text typed by visitors must not run as a formula when the export is opened
+// in a spreadsheet.
+func TestExportNeutralizesFormulas(t *testing.T) {
+	s, db := setup(t)
+	ctx := context.Background()
+	at := time.Now().UnixMilli()
+	for _, q := range []string{
+		`INSERT INTO conversations(id, assistant_id, end_user, source, created_at, updated_at) VALUES ('c1', 'a1', '@visitor', 'web', ?1, ?1)`,
+		`INSERT INTO messages(id, conversation_id, query, answer, status, created_at) VALUES ('m1', 'c1', '=HYPERLINK("http://evil.test","x")', '+1 maybe', 'done', ?1)`,
+		`INSERT INTO messages(id, conversation_id, query, answer, status, created_at) VALUES ('m2', 'c1', 'plain question', 'plain answer', 'done', ?1)`,
+		`INSERT INTO feedback(target_id, app_id, orbit_id, rating, comment, author, created_at) VALUES ('m1', 'a1', 'o1', -1, '-2+3', 'v:x', ?1)`,
+	} {
+		if _, err := db.W.Exec(q, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var buf bytes.Buffer
+	if err := s.Export(ctx, "o1", "ed", LogFilter{}, 30, "csv", &buf); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(buf.String(), "\xef\xbb\xbf"))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	col := map[string]int{}
+	for i, h := range recs[0] {
+		col[h] = i
+	}
+	seen := map[string]bool{}
+	for _, r := range recs[1:] {
+		for _, c := range []string{"user", "query", "answer", "comment"} {
+			v := r[col[c]]
+			if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+				t.Fatalf("%s cell starts like a formula: %q", c, v)
+			}
+		}
+		seen[r[col["query"]]] = true
+		if r[col["query"]] == "plain question" && r[col["answer"]] != "plain answer" {
+			t.Fatalf("plain text changed: %q", r[col["answer"]])
+		}
+	}
+	if !seen[`'=HYPERLINK("http://evil.test","x")`] || !seen["plain question"] {
+		t.Fatalf("queries: %v", seen)
 	}
 }

@@ -453,6 +453,15 @@ func (s *Service) Conversation(ctx context.Context, orbitID, actor, convID strin
 	return out, nil
 }
 
+// csvText keeps a spreadsheet from running text as a formula: a cell that
+// starts with = + - @ tab or CR gets a leading apostrophe.
+func csvText(v string) string {
+	if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+		return "'" + v
+	}
+	return v
+}
+
 // Export writes the turns of the last days as CSV or JSON Lines.
 func (s *Service) Export(ctx context.Context, orbitID, actor string, f LogFilter, days int, format string, w io.Writer) error {
 	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
@@ -493,9 +502,9 @@ func (s *Service) Export(ctx context.Context, orbitID, actor string, f LogFilter
 		if t.Cost != nil {
 			cost = strconv.FormatFloat(*t.Cost, 'f', 6, 64)
 		}
-		if err := cw.Write([]string{t.CreatedAt.UTC().Format(time.RFC3339), t.AppName, t.Kind, t.Source, t.User, t.ConversationID, t.Inputs,
-			t.Query, t.Answer, t.Status, t.Error, strconv.FormatInt(t.TokensIn, 10), strconv.FormatInt(t.TokensOut, 10), cost,
-			strconv.FormatInt(t.LatencyMS, 10), strconv.Itoa(t.Rating), t.Comment, strconv.FormatBool(t.Annotated)}); err != nil {
+		if err := cw.Write([]string{t.CreatedAt.UTC().Format(time.RFC3339), csvText(t.AppName), t.Kind, t.Source, csvText(t.User), t.ConversationID, csvText(t.Inputs),
+			csvText(t.Query), csvText(t.Answer), t.Status, csvText(t.Error), strconv.FormatInt(t.TokensIn, 10), strconv.FormatInt(t.TokensOut, 10), cost,
+			strconv.FormatInt(t.LatencyMS, 10), strconv.Itoa(t.Rating), csvText(t.Comment), strconv.FormatBool(t.Annotated)}); err != nil {
 			return err
 		}
 	}
