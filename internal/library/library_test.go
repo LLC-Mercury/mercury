@@ -129,7 +129,9 @@ type env struct {
 	cred   string
 }
 
-func setup(t *testing.T) *env {
+func setup(t *testing.T) *env { return setupWith(t, nil) }
+
+func setupWith(t *testing.T, tune func(*Options)) *env {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -145,7 +147,11 @@ func setup(t *testing.T) *env {
 	db.W.Exec(`INSERT INTO provider_credentials(id, orbit_id, kind, name, created_by, created_at) VALUES ('c1', 'o1', 'openai', 'OpenAI', 'u', 0)`)
 	q := jobs.NewQueue(db, slog.New(slog.DiscardHandler))
 	models := &fakeModels{emb: &fakeEmbedder{dims: 96}}
-	s := New(db, roles{"owner": identity.RoleOwner, "viewer": identity.RoleViewer}, models, q, Options{FilesDir: filepath.Join(dir, "files")})
+	opt := Options{FilesDir: filepath.Join(dir, "files")}
+	if tune != nil {
+		tune(&opt)
+	}
+	s := New(db, roles{"owner": identity.RoleOwner, "viewer": identity.RoleViewer}, models, q, opt)
 	runCtx, cancel := context.WithCancel(ctx)
 	t.Cleanup(cancel)
 	go q.Run(runCtx, 2)

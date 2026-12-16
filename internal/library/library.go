@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"mercury/internal/blob"
 	"mercury/internal/identity"
 	"mercury/internal/jobs"
 	"mercury/internal/library/extract"
@@ -53,8 +54,15 @@ const JobIndex = "library.index"
 
 // Options configure the service.
 type Options struct {
-	// FilesDir keeps uploaded files.
+	// Blobs keeps uploaded files by content hash. Nil falls back to the
+	// directory FilesDir (the local disk).
+	Blobs blob.Store
+	// FilesDir is the directory used when Blobs is nil.
 	FilesDir string
+	// TmpDir holds an upload while it is hashed (default: the system's
+	// temporary directory). With the disk backend, put it on the same disk
+	// as the data so the file is moved, not copied.
+	TmpDir string
 	// MaxUpload is the largest accepted file in bytes.
 	MaxUpload int64
 	// Notify, if set, tells open consoles that a library or document changed.
@@ -70,6 +78,7 @@ type Service struct {
 	models Models
 	queue  *jobs.Queue
 	opt    Options
+	blobs  blob.Store
 
 	mu      sync.Mutex
 	indexes map[string]*memIndex
@@ -99,7 +108,11 @@ func New(db *store.DB, roles Roles, models Models, queue *jobs.Queue, opt Option
 	if opt.Notify == nil {
 		opt.Notify = func(string, string, any) {}
 	}
-	s := &Service{db: db, roles: roles, models: models, queue: queue, opt: opt, indexes: map[string]*memIndex{}}
+	blobs := opt.Blobs
+	if blobs == nil {
+		blobs = blob.NewFS(opt.FilesDir)
+	}
+	s := &Service{db: db, roles: roles, models: models, queue: queue, opt: opt, blobs: blobs, indexes: map[string]*memIndex{}}
 	queue.Register(JobIndex, s.handleIndex)
 	return s
 }
@@ -509,18 +522,26 @@ func (s *Service) DeleteLibrary(ctx context.Context, orbitID, id, actor string) 
 
 // --- files ---
 
-func (s *Service) filePath(sha string) string {
-	return filepath.Join(s.opt.FilesDir, sha[:2], sha)
+// fileKey is where a file with this hash lives: <first two hex digits>/<hash>.
+func fileKey(sha string) string { return sha[:2] + "/" + sha }
+
+// readFile reads a stored file whole.
+func (s *Service) readFile(sha string) ([]byte, error) {
+	return blob.ReadAll(context.Background(), s.blobs, fileKey(sha))
 }
 
 // storeFile writes r to the content-addressed store and returns its hash and
 // size. On success it holds s.files: the caller calls release once the
 // document row that uses the file is written (or failed to be).
 func (s *Service) storeFile(r io.Reader) (sha string, size int64, release func(), err error) {
-	if err := os.MkdirAll(s.opt.FilesDir, 0o700); err != nil {
-		return "", 0, nil, err
+	// The upload is spooled to a temporary file first: its hash is its name
+	// and its size must be known before it goes to object storage.
+	if s.opt.TmpDir != "" {
+		if err := os.MkdirAll(s.opt.TmpDir, 0o700); err != nil {
+			return "", 0, nil, err
+		}
 	}
-	tmp, err := os.CreateTemp(s.opt.FilesDir, "upload-*")
+	tmp, err := os.CreateTemp(s.opt.TmpDir, "upload-*")
 	if err != nil {
 		return "", 0, nil, err
 	}
@@ -540,14 +561,14 @@ func (s *Service) storeFile(r io.Reader) (sha string, size int64, release func()
 		return "", 0, nil, validation("file", "empty", "file is empty")
 	}
 	sha = hex.EncodeToString(h.Sum(nil))
-	dst := s.filePath(sha)
+	ctx := context.Background()
 	s.files.Lock()
-	if _, err := os.Stat(dst); err != nil {
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+	if _, err := s.blobs.Stat(ctx, fileKey(sha)); err != nil {
+		if !errors.Is(err, blob.ErrNotFound) {
 			s.files.Unlock()
 			return "", 0, nil, err
 		}
-		if err := os.Rename(tmp.Name(), dst); err != nil {
+		if err := blob.PutFile(ctx, s.blobs, fileKey(sha), tmp.Name()); err != nil {
 			s.files.Unlock()
 			return "", 0, nil, err
 		}
@@ -563,7 +584,9 @@ func (s *Service) removeFileIfUnused(ctx context.Context, sha string) {
 	defer s.files.Unlock()
 	var n int
 	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM documents WHERE sha256 = ?`, sha).Scan(&n); err == nil && n == 0 {
-		_ = os.Remove(s.filePath(sha))
+		if err := s.blobs.Delete(ctx, fileKey(sha)); err != nil {
+			s.opt.Log.Warn("library: removing a file", "err", err)
+		}
 	}
 }
 
@@ -814,7 +837,7 @@ func (e *DocumentError) Error() string {
 }
 
 func (s *Service) extract(d *Document) (*extract.Doc, error) {
-	data, err := os.ReadFile(s.filePath(d.sha))
+	data, err := s.readFile(d.sha)
 	if err != nil {
 		return nil, &DocumentError{Code: "file_missing"}
 	}

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -506,7 +505,7 @@ func (s *Service) ImportQA(ctx context.Context, orbitID, libraryID, actor, name 
 
 // importedPairs reads an imported Q&A document's pairs from its file.
 func (s *Service) importedPairs(d *Document) ([]qaPair, error) {
-	data, err := os.ReadFile(s.filePath(d.sha))
+	data, err := s.readFile(d.sha)
 	if err != nil {
 		return nil, &DocumentError{Code: "file_missing"}
 	}

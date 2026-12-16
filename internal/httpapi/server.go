@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mercury/internal/billing"
+	"mercury/internal/blob"
 	"mercury/internal/collab"
 	"mercury/internal/connector"
 	"mercury/internal/events"
@@ -51,8 +52,12 @@ type Deps struct {
 	// SSO turns on sign-in through an OpenID Connect issuer; nil keeps passwords only.
 	SSO *SSOSettings
 	// MaxUpload is the largest document upload in bytes.
-	MaxUpload    int64
-	Bus          *events.Bus
+	MaxUpload int64
+	Bus       *events.Bus
+	// Storage is the file backend, reported by /readyz; nil leaves it out.
+	Storage blob.Store
+	// Mode is this process's mode (all, api or worker), reported by /readyz.
+	Mode         string
 	Metrics      *metrics.Registry
 	SPA          http.Handler
 	Version      string
@@ -163,14 +168,46 @@ func New(d Deps) http.Handler {
 	return s.recoverer(s.accessLog(securityHeaders(root)))
 }
 
+// ready answers load balancers and orchestrators: 200 when this process can
+// do its work, 503 when the database, the file storage or the shared event
+// transport is down. The body says which, without addresses or messages.
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	if err := s.d.DB.R.PingContext(ctx); err != nil {
-		http.Error(w, "database unavailable", http.StatusServiceUnavailable)
-		return
+	type part struct {
+		Backend string `json:"backend,omitempty"`
+		Status  string `json:"status"`
 	}
-	w.Write([]byte("ready"))
+	res := struct {
+		Status   string `json:"status"`
+		Mode     string `json:"mode,omitempty"`
+		Database part   `json:"database"`
+		Storage  *part  `json:"storage,omitempty"`
+		Events   part   `json:"events"`
+	}{Status: "ready", Mode: s.d.Mode, Database: part{Backend: "sqlite", Status: "ok"}}
+	down := func(p *part, what string, err error) {
+		p.Status = "unavailable"
+		res.Status = "unavailable"
+		s.d.Log.Warn("readyz: "+what+" unavailable", "err", err)
+	}
+	if err := s.d.DB.R.PingContext(ctx); err != nil {
+		down(&res.Database, "database", err)
+	}
+	if s.d.Storage != nil {
+		res.Storage = &part{Backend: s.d.Storage.Kind(), Status: "ok"}
+		if err := s.d.Storage.Ping(ctx); err != nil {
+			down(res.Storage, "storage", err)
+		}
+	}
+	res.Events = part{Backend: s.d.Bus.Transport(), Status: "ok"}
+	if err := s.d.Bus.Health(); err != nil {
+		down(&res.Events, "events", err)
+	}
+	code := http.StatusOK
+	if res.Status != "ready" {
+		code = http.StatusServiceUnavailable
+	}
+	writeJSON(w, code, res)
 }
 
 func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
