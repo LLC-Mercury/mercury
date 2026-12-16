@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -160,7 +161,7 @@ func run(args []string) error {
 	}
 	launchSvc := launch.New(db, ids, log)
 	studioSvc.SetAnnotator(launchSvc)
-	billingSvc := billing.New(db, egress.NewClient(egress.Options{RootCAs: roots}), billing.Options{
+	billingSvc := billing.New(db, billingClient(cfg.AllowPrivateEgress, roots), billing.Options{
 		OperatorEmails: cfg.OperatorEmails,
 		Stripe: billing.StripeOptions{SecretKey: cfg.Stripe.SecretKey, WebhookSecret: cfg.Stripe.WebhookSecret,
 			APIURL: cfg.Stripe.APIURL, PublicURL: cfg.PublicURL},
@@ -398,4 +399,11 @@ func openStorage(cfg *config.Config) (blob.Store, error) {
 	}
 	return blob.NewS3(blob.S3Config{Endpoint: st.S3Endpoint, Bucket: st.S3Bucket, Region: st.S3Region,
 		AccessKey: st.S3AccessKey, SecretKey: st.S3SecretKey, Prefix: st.S3Prefix, PathStyle: st.S3PathStyle})
+}
+
+// billingClient is the client for Stripe. The real API is public; a private
+// address (a proxy, a test double set in MERCURY_STRIPE_API_URL) works only
+// when private egress is allowed, and link-local and metadata stay blocked.
+func billingClient(allowPrivate bool, roots *x509.CertPool) *http.Client {
+	return egress.NewClient(egress.Options{AllowPrivate: allowPrivate, RootCAs: roots})
 }

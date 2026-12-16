@@ -51,7 +51,7 @@
 - `MERCURY_STRIPE_SECRET_KEY` — секретный ключ Stripe;
 - `MERCURY_STRIPE_WEBHOOK_SECRET` — секрет подписи вебхука (`whsec_…`).
 
-Без них кнопки оплаты скрыты, а вебхук отвечает `404`. Запросы к Stripe идут через публичный egress-клиент (частные адреса закрыты). Адрес API можно заменить через `MERCURY_STRIPE_API_URL` (прокси, тесты).
+Без них кнопки оплаты скрыты, а вебхук отвечает `404`. Запросы к Stripe идут через публичный egress-клиент (частные адреса закрыты, пока не включён `MERCURY_ALLOW_PRIVATE_EGRESS`; link-local и адреса метаданных закрыты всегда). Адрес API можно заменить через `MERCURY_STRIPE_API_URL` (прокси, тесты).
 
 1. В Stripe создайте подписки (Products, Prices) и впишите `price_…` в поле «Stripe price id» нужного тарифа.
 2. В Stripe добавьте вебхук на `https://<ваш адрес>/api/v1/billing/stripe/webhook` с событиями `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`.
