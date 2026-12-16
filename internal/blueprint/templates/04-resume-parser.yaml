@@ -1,0 +1,61 @@
+mercury: blueprint/1
+kind: flow
+name: {ru: "Разбор резюме", en: "Resume parser"}
+description: {ru: "Достаёт из резюме ключевые поля.", en: "Pulls key fields out of a resume."}
+gallery:
+  id: resume-parser
+  category: hr
+  title: {ru: "Разбор резюме", en: "Resume parser"}
+  description:
+    ru: "По ссылке на файл резюме (PDF, DOCX, страница) читает документ и достаёт имя, должность, опыт, навыки и контакты в аккуратные поля. Подходит для первичного отбора."
+    en: "Takes a link to a resume file (PDF, DOCX, web page), reads it and extracts name, role, experience, skills and contacts into clean fields. A good first pass for screening."
+  tags: [резюме, извлечение полей, документ]
+  needs: [chat_model]
+graph:
+  nodes:
+    - id: start
+      type: start
+      title: {ru: "Начало", en: "Start"}
+      data:
+        inputs:
+          - {name: file_url, label: {ru: "Ссылка на резюме", en: "Resume link"}, type: text, required: true}
+    - id: read
+      type: doc_extract
+      title: {ru: "Прочитать документ", en: "Read the document"}
+      data: {source: "{{start.file_url}}", max_chars: 30000}
+    - id: fields
+      type: extractor
+      title: {ru: "Достать поля", en: "Extract fields"}
+      data:
+        credential_id: ""
+        model: ""
+        input: "{{read.text}}"
+        instructions: "Это резюме кандидата. Заполняй поля только тем, что явно написано. Если данных нет, оставь поле пустым, ничего не домысливай. Опыт считай в годах по датам мест работы."
+        fields:
+          - {name: full_name, type: string, description: "Фамилия и имя", required: true}
+          - {name: position, type: string, description: "Желаемая должность или последняя должность", required: false}
+          - {name: experience_years, type: number, description: "Общий опыт работы в годах", required: false}
+          - {name: skills, type: array, description: "Ключевые навыки и технологии, списком коротких строк", required: false}
+          - {name: languages, type: array, description: "Языки и уровень владения", required: false}
+          - {name: city, type: string, description: "Город проживания", required: false}
+          - {name: email, type: string, description: "Электронная почта", required: false}
+          - {name: phone, type: string, description: "Телефон", required: false}
+          - {name: summary, type: string, description: "Две-три фразы о кандидате без оценок", required: false}
+    - id: end
+      type: end
+      title: {ru: "Результат", en: "Result"}
+      data:
+        outputs:
+          - {name: full_name, value: "{{fields.full_name}}"}
+          - {name: position, value: "{{fields.position}}"}
+          - {name: experience_years, value: "{{fields.experience_years}}"}
+          - {name: skills, value: "{{fields.skills}}"}
+          - {name: languages, value: "{{fields.languages}}"}
+          - {name: city, value: "{{fields.city}}"}
+          - {name: email, value: "{{fields.email}}"}
+          - {name: phone, value: "{{fields.phone}}"}
+          - {name: summary, value: "{{fields.summary}}"}
+  edges:
+    - {source: start, target: read}
+    - {source: read, target: fields}
+    - {source: fields, target: end}

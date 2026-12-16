@@ -1,0 +1,80 @@
+mercury: blueprint/1
+kind: flow
+name: {ru: "Протокол встречи", en: "Meeting notes"}
+description: {ru: "Из расшифровки делает протокол: решения и задачи.", en: "Turns a transcript into minutes: decisions and action items."}
+gallery:
+  id: meeting-notes
+  category: documents
+  title: {ru: "Протокол встречи", en: "Meeting notes"}
+  description:
+    ru: "Вставляете расшифровку созвона или заметки. Получаете краткое резюме, принятые решения, задачи с ответственными и открытые вопросы — готовым текстом."
+    en: "Paste a call transcript or notes. Get a short summary, decisions, action items with owners and open questions as ready text."
+  tags: [встречи, резюме, протокол]
+  needs: [chat_model]
+graph:
+  nodes:
+    - id: start
+      type: start
+      title: {ru: "Расшифровка", en: "Transcript"}
+      data:
+        inputs:
+          - {name: transcript, label: {ru: "Расшифровка или заметки", en: "Transcript or notes"}, type: paragraph, required: true, max_length: 60000}
+          - {name: title, label: {ru: "Название встречи", en: "Meeting title"}, type: text, required: false}
+          - {name: date, label: {ru: "Дата", en: "Date"}, type: text, required: false}
+    - id: analyze
+      type: llm
+      title: {ru: "Разобрать встречу", en: "Analyse the meeting"}
+      data:
+        credential_id: ""
+        model: ""
+        output: json
+        params: {temperature: 0.2}
+        system: |
+          Ты секретарь, который ведёт протокол. Используй только то, что сказано в тексте: не добавляй решений и задач, которых не было.
+          Если ответственный или срок не назван, оставь пустую строку. Пиши на языке расшифровки, коротко и конкретно.
+        prompt: |
+          Составь протокол встречи.
+
+          {{start.transcript}}
+        fields:
+          - {name: summary, type: string, description: "Резюме в 3–5 предложениях", required: true}
+          - {name: decisions, type: array, description: "Принятые решения, по одному предложению", required: true}
+          - {name: actions, type: array, description: "Задачи: объекты с полями task, owner, due", required: true}
+          - {name: questions, type: array, description: "Вопросы, которые остались открытыми", required: true}
+    - id: format
+      type: template
+      title: {ru: "Оформить протокол", en: "Format the minutes"}
+      data:
+        inputs:
+          - {name: title, value: "{{start.title}}"}
+          - {name: date, value: "{{start.date}}"}
+          - {name: summary, value: "{{analyze.data.summary}}"}
+          - {name: decisions, value: "{{analyze.data.decisions}}"}
+          - {name: actions, value: "{{analyze.data.actions}}"}
+          - {name: questions, value: "{{analyze.data.questions}}"}
+        template: |
+          # {% if title %}{{ title }}{% else %}Протокол встречи{% endif %}{% if date %} ({{ date }}){% endif %}
+
+          ## Кратко
+          {{ summary }}
+          {% if decisions %}
+          ## Решения
+          {% for d in decisions %}- {{ d }}
+          {% endfor %}{% endif %}{% if actions %}
+          ## Задачи
+          {% for a in actions %}- {{ a.task }}{% if a.owner %} — {{ a.owner }}{% endif %}{% if a.due %}, до {{ a.due }}{% endif %}
+          {% endfor %}{% endif %}{% if questions %}
+          ## Открытые вопросы
+          {% for q in questions %}- {{ q }}
+          {% endfor %}{% endif %}
+    - id: end
+      type: end
+      title: {ru: "Результат", en: "Result"}
+      data:
+        outputs:
+          - {name: minutes, value: "{{format.text}}"}
+          - {name: actions, value: "{{analyze.data.actions}}"}
+  edges:
+    - {source: start, target: analyze}
+    - {source: analyze, target: format}
+    - {source: format, target: end}

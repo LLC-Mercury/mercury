@@ -1,0 +1,43 @@
+mercury: blueprint/1
+kind: assistant
+name: {ru: "Поддержка по базе знаний", en: "Knowledge base support"}
+description: {ru: "Отвечает клиентам только по вашим документам и ссылается на источник.", en: "Answers customers only from your documents and cites the source."}
+gallery:
+  id: support-kb
+  category: support
+  title: {ru: "Поддержка по базе знаний", en: "Knowledge base support"}
+  description:
+    ru: "Бот первой линии: отвечает только по вашим документам и честно говорит «не знаю», если ответа в них нет. Ничего не выдумывает."
+    en: "A first-line bot that answers only from your documents and says so when the answer is not there. No made-up facts."
+  tags: [поддержка, база знаний, строгий режим]
+  needs: [chat_model, embedding_model, knowledge_base]
+  library:
+    name: {ru: "База знаний поддержки", en: "Support knowledge base"}
+    mode: plain
+  setup:
+    - code: upload_documents
+      text:
+        ru: "Загрузите в базу знаний справку, FAQ и инструкции: без документов бот будет отвечать, что не знает."
+        en: "Upload your help pages, FAQ and guides to the knowledge base: without documents the bot will say it does not know."
+config:
+  prompt: |
+    Ты — вежливый специалист первой линии поддержки. Отвечай клиенту коротко и по делу, простым языком, на языке его вопроса.
+    Опирайся только на найденные фрагменты документов. Если в них нет ответа, так и скажи и предложи написать оператору. Не придумывай цены, сроки и условия.
+    Если вопрос неясен, задай один уточняющий вопрос. Шаги инструкции пиши списком.
+  greeting: {ru: "Здравствуйте! Я помогу найти ответ в нашей справке. О чём хотите узнать?", en: "Hello! I can find answers in our help pages. What would you like to know?"}
+  credential_id: ""
+  model: ""
+  params: {temperature: 0.2}
+  history_tokens: 4000
+  knowledge: {libraries: [], top_k: 5, strict: true}
+  agent: {tools: [], max_steps: 6}
+site:
+  title: {ru: "Помощь", en: "Help"}
+  icon: "💬"
+  accent: ocean
+  starters:
+    - {ru: "Как вернуть товар?", en: "How do I return an item?"}
+    - {ru: "Сколько идёт доставка?", en: "How long does delivery take?"}
+  access: link
+  interface: chat
+  feedback: true

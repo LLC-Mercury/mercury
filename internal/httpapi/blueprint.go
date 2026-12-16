@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 func (s *Server) registerBlueprints(api *http.ServeMux) {
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/apps/{appID}/blueprint", s.authed(s.exportBlueprint))
 	api.HandleFunc("POST /api/v1/orbits/{orbitID}/blueprints", s.authed(s.importBlueprint))
+	s.registerTemplates(api)
 }
 
 // orbitItems lists what an export may refer to and an import may match.
@@ -129,13 +131,44 @@ func (s *Server) importBlueprint(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(in.Name) != "" {
 		p.Name = in.Name
 	}
+	id, err := s.createApp(r.Context(), orbitID, actor, p)
+	if err != nil {
+		s.appFailure(w, r, err)
+		return
+	}
+	warnings := p.Warnings
+	if warnings == nil {
+		warnings = []blueprint.Warning{}
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"kind": p.Kind, "id": id, "name": p.Name, "warnings": warnings})
+}
+
+// createFailure is a reason an app could not be made that the client can act on.
+type createFailure struct {
+	status    int
+	code, msg string
+}
+
+func (e *createFailure) Error() string { return e.msg }
+
+func (s *Server) appFailure(w http.ResponseWriter, r *http.Request, err error) {
+	var f *createFailure
+	if errors.As(err, &f) {
+		writeError(w, f.status, f.code, f.msg)
+		return
+	}
+	s.launchError(w, r, err)
+}
+
+// createApp makes an assistant or a flow from an imported blueprint, with its
+// page settings, and returns its id. Nothing is left behind on failure.
+func (s *Server) createApp(ctx context.Context, orbitID, actor string, p *blueprint.Parsed) (string, error) {
 	var id string
 	switch p.Kind {
 	case launch.KindAssistant:
 		cfg := studio.NewConfig()
 		if err := json.Unmarshal(p.Body, &cfg); err != nil {
-			writeError(w, http.StatusUnprocessableEntity, "blueprint_invalid", "the assistant settings in the file are broken")
-			return
+			return "", &createFailure{http.StatusUnprocessableEntity, "blueprint_invalid", "the assistant settings in the file are broken"}
 		}
 		tools := cfg.Agent.Tools[:0]
 		for _, t := range cfg.Agent.Tools {
@@ -144,47 +177,38 @@ func (s *Server) importBlueprint(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		cfg.Agent.Tools = tools
-		a, err := s.d.Studio.CreateAssistant(r.Context(), orbitID, actor, p.Name)
+		a, err := s.d.Studio.CreateAssistant(ctx, orbitID, actor, p.Name)
 		if err != nil {
-			s.launchError(w, r, err)
-			return
+			return "", err
 		}
-		if _, err := s.d.Studio.UpdateAssistant(r.Context(), orbitID, actor, a.ID, a.Name, cfg); err != nil {
-			_ = s.d.Studio.DeleteAssistant(r.Context(), orbitID, actor, a.ID)
-			s.launchError(w, r, err)
-			return
+		if _, err := s.d.Studio.UpdateAssistant(ctx, orbitID, actor, a.ID, a.Name, cfg); err != nil {
+			_ = s.d.Studio.DeleteAssistant(ctx, orbitID, actor, a.ID)
+			return "", err
 		}
 		id = a.ID
 	default:
 		if s.d.Flows == nil {
-			writeError(w, http.StatusNotFound, "not_found", "flows are off on this server")
-			return
+			return "", &createFailure{http.StatusNotFound, "not_found", "flows are off on this server"}
 		}
 		kind := "flow"
 		if p.Kind == launch.KindChatFlow {
 			kind = "chat"
 		}
-		f, err := s.d.Flows.Create(r.Context(), orbitID, actor, flow.CreateInput{Name: p.Name, Kind: kind, Description: p.Description})
+		f, err := s.d.Flows.Create(ctx, orbitID, actor, flow.CreateInput{Name: p.Name, Kind: kind, Description: p.Description})
 		if err != nil {
-			s.launchError(w, r, err)
-			return
+			return "", err
 		}
-		if _, err := s.d.Flows.Save(r.Context(), orbitID, actor, f.ID, flow.SaveInput{Graph: p.Body, Revision: f.Revision}); err != nil {
-			_ = s.d.Flows.Delete(r.Context(), orbitID, actor, f.ID)
-			s.launchError(w, r, err)
-			return
+		if _, err := s.d.Flows.Save(ctx, orbitID, actor, f.ID, flow.SaveInput{Graph: p.Body, Revision: f.Revision}); err != nil {
+			_ = s.d.Flows.Delete(ctx, orbitID, actor, f.ID)
+			return "", err
 		}
 		id = f.ID
 	}
 	if len(p.Site) > 0 {
 		var site launch.Site
 		if json.Unmarshal(p.Site, &site) == nil {
-			_, _ = s.d.Launch.SaveSite(r.Context(), orbitID, actor, id, site)
+			_, _ = s.d.Launch.SaveSite(ctx, orbitID, actor, id, site)
 		}
 	}
-	warnings := p.Warnings
-	if warnings == nil {
-		warnings = []blueprint.Warning{}
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"kind": p.Kind, "id": id, "name": p.Name, "warnings": warnings})
+	return id, nil
 }

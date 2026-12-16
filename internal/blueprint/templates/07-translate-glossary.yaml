@@ -1,0 +1,81 @@
+mercury: blueprint/1
+kind: flow
+name: {ru: "Перевод с глоссарием", en: "Translation with glossary"}
+description: {ru: "Переводит текст и сверяет термины с вашим глоссарием.", en: "Translates text and checks terms against your glossary."}
+gallery:
+  id: translate-glossary
+  category: content
+  title: {ru: "Перевод с глоссарием", en: "Translation with glossary"}
+  description:
+    ru: "Переводит текст на выбранный язык, соблюдая ваши термины (по одному на строку: «исходный = перевод»), и вторым проходом проверяет, что глоссарий не нарушен."
+    en: "Translates text into the chosen language, keeping your terms (one per line: «source = translation»), then makes a second pass to check the glossary was respected."
+  tags: [перевод, глоссарий, локализация]
+  needs: [chat_model]
+graph:
+  nodes:
+    - id: start
+      type: start
+      title: {ru: "Текст и язык", en: "Text and language"}
+      data:
+        inputs:
+          - {name: text, label: {ru: "Текст", en: "Text"}, type: paragraph, required: true, max_length: 30000}
+          - name: target
+            label: {ru: "Язык перевода", en: "Target language"}
+            type: select
+            required: true
+            options: [{ru: "английский", en: "English"}, {ru: "русский", en: "Russian"}, {ru: "немецкий", en: "German"}, {ru: "французский", en: "French"}, {ru: "испанский", en: "Spanish"}, {ru: "китайский", en: "Chinese"}]
+          - {name: glossary, label: {ru: "Глоссарий: исходный = перевод", en: "Glossary: source = translation"}, type: paragraph, required: false, max_length: 5000}
+    - id: translate
+      type: llm
+      title: {ru: "Перевести", en: "Translate"}
+      data:
+        credential_id: ""
+        model: ""
+        output: text
+        params: {temperature: 0.2}
+        system: |
+          Ты профессиональный переводчик. Переводи смысл, а не слова: естественно для носителя языка перевода.
+          Сохраняй форматирование (абзацы, списки, markdown), числа, имена, ссылки и код без изменений.
+          Термины из глоссария переводи строго так, как в нём указано. Выведи только перевод, без пояснений.
+        prompt: |
+          Переведи текст на язык: {{start.target}}.
+
+          Глоссарий:
+          {{start.glossary}}
+
+          Текст:
+          {{start.text}}
+    - id: review
+      type: llm
+      title: {ru: "Сверить с глоссарием", en: "Check the glossary"}
+      data:
+        credential_id: ""
+        model: ""
+        output: json
+        params: {temperature: 0}
+        system: "Ты редактор перевода. Проверяешь, что термины глоссария переведены ровно так, как в нём указано. Исправляй только нарушения глоссария, остальной перевод не трогай."
+        prompt: |
+          Исходный текст:
+          {{start.text}}
+
+          Глоссарий:
+          {{start.glossary}}
+
+          Перевод:
+          {{translate.text}}
+
+          Верни исправленный перевод и список исправленных терминов. Если глоссарий пуст или нарушений нет, верни перевод как есть и пустой список.
+        fields:
+          - {name: translation, type: string, description: "Итоговый перевод", required: true}
+          - {name: fixed, type: array, description: "Какие термины были исправлены", required: true}
+    - id: end
+      type: end
+      title: {ru: "Результат", en: "Result"}
+      data:
+        outputs:
+          - {name: translation, value: "{{review.data.translation}}"}
+          - {name: fixed_terms, value: "{{review.data.fixed}}"}
+  edges:
+    - {source: start, target: translate}
+    - {source: translate, target: review}
+    - {source: review, target: end}

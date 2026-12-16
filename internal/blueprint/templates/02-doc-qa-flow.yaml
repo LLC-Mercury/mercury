@@ -1,0 +1,68 @@
+mercury: blueprint/1
+kind: chat_flow
+name: {ru: "Вопросы по документам", en: "Document Q&A"}
+description: {ru: "Ищет в базе знаний и отвечает по найденному.", en: "Searches a knowledge base and answers from what it finds."}
+gallery:
+  id: doc-qa-flow
+  category: documents
+  title: {ru: "Вопросы по документам", en: "Document Q&A"}
+  description:
+    ru: "Чат-процесс: ищет по базе знаний, а если ничего не нашёл, прямо говорит об этом, не тратя вызов модели. Удобно разбирать регламенты и договоры."
+    en: "A chat flow that searches a knowledge base and, when nothing is found, says so without spending a model call. Good for policies and contracts."
+  tags: [документы, поиск, чат]
+  needs: [chat_model, embedding_model, knowledge_base]
+  library:
+    name: {ru: "Документы для вопросов", en: "Documents to ask about"}
+    mode: parent_child
+  setup:
+    - code: upload_documents
+      text:
+        ru: "Загрузите документы в базу знаний: PDF, DOCX, таблицы или страницы сайта."
+        en: "Upload documents to the knowledge base: PDF, DOCX, spreadsheets or web pages."
+graph:
+  nodes:
+    - {id: start, type: start, title: {ru: "Начало", en: "Start"}, data: {inputs: []}}
+    - id: kb
+      type: knowledge
+      title: {ru: "Поиск по документам", en: "Search documents"}
+      data: {libraries: [], query: "{{sys.query}}", top_k: 5, min_score: 0.2}
+    - id: found
+      type: if_else
+      title: {ru: "Что-то нашлось?", en: "Anything found?"}
+      data:
+        cases:
+          - id: nothing
+            logic: and
+            conditions: [{left: "{{kb.text}}", op: empty, right: ""}]
+    - id: miss
+      type: answer
+      title: {ru: "Ответ: не нашлось", en: "Reply: not found"}
+      data: {text: {ru: "В документах я не нашёл ответа на этот вопрос. Попробуйте переформулировать его или загрузите нужный документ в базу знаний.", en: "I could not find an answer to that in the documents. Try rephrasing, or add the right document to the knowledge base."}}
+    - id: ask
+      type: llm
+      title: {ru: "Ответ по документам", en: "Answer from documents"}
+      data:
+        credential_id: ""
+        model: ""
+        memory: true
+        output: text
+        params: {temperature: 0.2}
+        system: |
+          Ты помощник, который отвечает на вопросы по документам. Используй только приведённые фрагменты.
+          Отвечай на языке вопроса, кратко и точно. Если фрагменты не отвечают на вопрос полностью, скажи, чего не хватает.
+          Цифры, даты и названия приводи в точности как в документах. В конце назови, из какого документа взят ответ.
+        prompt: |
+          Фрагменты документов:
+          {{kb.text}}
+
+          Вопрос: {{sys.query}}
+    - id: reply
+      type: answer
+      title: {ru: "Ответ", en: "Reply"}
+      data: {text: "{{ask.text}}"}
+  edges:
+    - {source: start, target: kb}
+    - {source: kb, target: found}
+    - {source: found, source_handle: nothing, target: miss}
+    - {source: found, source_handle: else, target: ask}
+    - {source: ask, target: reply}

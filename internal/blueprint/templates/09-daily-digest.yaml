@@ -1,0 +1,103 @@
+mercury: blueprint/1
+kind: flow
+name: {ru: "Ежедневный дайджест страниц", en: "Daily page digest"}
+description: {ru: "Читает список страниц и собирает дайджест.", en: "Reads a list of pages and builds a digest."}
+gallery:
+  id: daily-digest
+  category: automation
+  title: {ru: "Ежедневный дайджест страниц", en: "Daily page digest"}
+  description:
+    ru: "Читает страницы из вашего списка (новости, блоги конкурентов, релизы), кратко пересказывает каждую и собирает общий дайджест. Запускайте по расписанию: триггер настраивается после импорта."
+    en: "Reads the pages on your list (news, competitor blogs, release notes), summarises each and builds one digest. Run it on a schedule: the trigger is configured after import."
+  tags: [расписание, дайджест, мониторинг]
+  needs: [chat_model]
+  setup:
+    - code: trigger
+      text:
+        ru: "Добавьте расписание: откройте процесс, вкладка «Триггеры», тип «Расписание» (например, каждый день в 9:00). Список ссылок задайте в значениях запуска."
+        en: "Add a schedule: open the flow, Triggers tab, type Schedule (for example every day at 9:00). Put the list of links in the run values."
+graph:
+  nodes:
+    - id: start
+      type: start
+      title: {ru: "Список страниц", en: "Page list"}
+      data:
+        inputs:
+          - {name: urls, label: {ru: "Ссылки, по одной в строке", en: "Links, one per line"}, type: paragraph, required: true, max_length: 4000}
+          - {name: focus, label: {ru: "На что обращать внимание", en: "What to look for"}, type: text, required: false}
+    - id: lines
+      type: code
+      title: {ru: "Разобрать список", en: "Parse the list"}
+      data:
+        code: |
+          function main(input) {
+            var urls = String(input.text || "").split(/\r?\n/).map(function (s) { return s.trim(); })
+              .filter(function (s) { return /^https?:\/\//i.test(s); }).slice(0, 20);
+            return { urls: urls, count: urls.length };
+          }
+        inputs: [{name: text, value: "{{start.urls}}"}]
+        outputs: [{name: urls, type: array}, {name: count, type: number}]
+        timeout_ms: 3000
+    - id: each
+      type: loop
+      title: {ru: "Для каждой страницы", en: "For each page"}
+      data: {items: "{{lines.urls}}", output: "**{{read.title}}**\n{{sum.text}}\n{{each.item}}", parallel: true, concurrency: 4, on_item_error: skip}
+    - id: read
+      type: doc_extract
+      parent: each
+      title: {ru: "Прочитать страницу", en: "Read the page"}
+      data: {source: "{{each.item}}", max_chars: 12000}
+    - id: sum
+      type: llm
+      parent: each
+      title: {ru: "Пересказать", en: "Summarise"}
+      data:
+        credential_id: ""
+        model: ""
+        output: text
+        params: {temperature: 0.2}
+        system: "Ты аналитик. Пересказывай страницу в 2–3 предложениях: что нового и почему это важно. Не добавляй ничего от себя. Пиши на русском, если пользователь не попросил иначе."
+        prompt: |
+          На что обратить внимание: {{start.focus}}
+
+          Страница «{{read.title}}»:
+          {{read.text}}
+    - id: overview
+      type: llm
+      title: {ru: "Главное за день", en: "Top of the day"}
+      data:
+        credential_id: ""
+        model: ""
+        output: text
+        params: {temperature: 0.3}
+        system: "Ты редактор дайджеста. По пересказам напиши 3–4 строки «Главное за день»: общие темы и самые важные новости. Только то, что есть в пересказах."
+        prompt: |
+          Пересказы страниц:
+          {{each.output}}
+    - id: digest
+      type: template
+      title: {ru: "Собрать дайджест", en: "Build the digest"}
+      data:
+        inputs:
+          - {name: overview, value: "{{overview.text}}"}
+          - {name: items, value: "{{each.output}}"}
+        template: |
+          # Дайджест
+
+          {{ overview }}
+
+          ---
+          {% for it in items %}{{ it }}
+
+          {% endfor %}
+    - id: end
+      type: end
+      title: {ru: "Результат", en: "Result"}
+      data: {outputs: [{name: digest, value: "{{digest.text}}"}, {name: pages, value: "{{lines.count}}"}]}
+  edges:
+    - {source: start, target: lines}
+    - {source: lines, target: each}
+    - {source: read, target: sum}
+    - {source: each, target: overview}
+    - {source: overview, target: digest}
+    - {source: digest, target: end}
