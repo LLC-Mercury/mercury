@@ -8,7 +8,7 @@ export type Handle = { id: string; label?: string };
 type Named = { name: string; value: string };
 type Field = { name: string; type: string; description?: string; required?: boolean };
 
-export const KINDS: { type: string; group: Group; chatOnly?: boolean; flowOnly?: boolean; data: () => Record<string, unknown> }[] = [
+export const KINDS: { type: string; group: Group; chatOnly?: boolean; flowOnly?: boolean; needsPython?: boolean; data: () => Record<string, unknown> }[] = [
   { type: "start", group: "io", data: () => ({ inputs: [] }) },
   { type: "end", group: "io", flowOnly: true, data: () => ({ outputs: [{ name: "result", value: "" }] }) },
   { type: "answer", group: "io", chatOnly: true, data: () => ({ text: "" }) },
@@ -23,6 +23,12 @@ export const KINDS: { type: string; group: Group; chatOnly?: boolean; flowOnly?:
   { type: "knowledge", group: "data", data: () => ({ libraries: [], query: "", top_k: 4, min_score: 0 }) },
   { type: "template", group: "data", data: () => ({ template: "", inputs: [] }) },
   { type: "code", group: "data", data: () => ({ code: "function main(input) {\n  return { result: input };\n}\n", inputs: [], outputs: [{ name: "result", type: "any" }], timeout_ms: 5000 }) },
+  {
+    type: "python",
+    group: "data",
+    needsPython: true,
+    data: () => ({ code: "def main(inputs: dict) -> dict:\n    return {\"result\": inputs}\n", inputs: [], outputs: [{ name: "result", type: "any" }], timeout_ms: 5000 }),
+  },
   { type: "variables", group: "data", data: () => ({ vars: [{ name: "value", value: "" }] }) },
   { type: "merge", group: "data", data: () => ({ sources: ["", ""] }) },
   { type: "list_op", group: "data", data: () => ({ items: "", ops: [{ kind: "filter", field: "", op: "not_empty", value: "" }] }) },
@@ -95,6 +101,7 @@ export function outputsOf(n: FlowNode): Out[] {
       out = [{ name: "case", type: "string" }];
       break;
     case "code":
+    case "python":
       out = arr<Out>(d.outputs);
       break;
     case "http":
@@ -342,6 +349,7 @@ export function summaryOf(n: FlowNode, words: SummaryWords = plainWords): string
     case "template":
       return clip(str(d.template));
     case "code":
+    case "python":
       return arr<Out>(d.outputs)
         .map((o) => o.name)
         .join(", ");

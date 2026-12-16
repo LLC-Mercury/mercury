@@ -67,6 +67,11 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
   const [selectedEdges, setSelectedEdges] = useState<Set<string>>(new Set());
   const [pane, setPane] = useState<"step" | "run">("run");
   const [save, setSave] = useState<SaveState>("idle");
+  // The Python step is offered only when the server has a Python sidecar.
+  const [python, setPython] = useState(false);
+  useEffect(() => {
+    api.meta().then((m) => setPython(!!m.python), () => {});
+  }, []);
   const [menu, setMenu] = useState<"add" | "check" | "versions" | "api" | "share" | "triggers" | null>(null);
   const [view, setView] = useState<RunView>({ nodes: [], live: false });
   const [publishing, setPublishing] = useState(false);
@@ -605,7 +610,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
 
   const one = selected.size === 1 ? graph.nodes.find((n) => selected.has(n.id)) : undefined;
   const status = flow.live ? (flow.changed ? ft.liveChanged(flow.live.number) : ft.live(flow.live.number)) : ft.notLive;
-  const palette = KINDS.filter((k) => (flow.kind === "chat" ? !k.flowOnly : !k.chatOnly) && k.type !== "start");
+  const palette = KINDS.filter((k) => (flow.kind === "chat" ? !k.flowOnly : !k.chatOnly) && k.type !== "start" && (!k.needsPython || python));
   const groups = [...new Set(palette.map((k) => k.group))];
 
   return (

@@ -1,6 +1,6 @@
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { api, type Flow, type FlowGraph, type FlowRunDetail, type FlowRunResult, type FlowRunSummary, type NodeRun } from "../api";
+import { ApiError, api, type Flow, type FlowGraph, type FlowRunDetail, type FlowRunResult, type FlowRunSummary, type NodeRun } from "../api";
 import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { fmtMs, Glyph } from "./NodeCard";
@@ -294,7 +294,7 @@ export function RunPanel(props: {
           )}
           <RunResult view={view} kind={flow.kind} ft={ft} />
           {waitsHere}
-          <Trace nodes={view.nodes} ft={ft} onFocusNode={onFocusNode} />
+          <Trace orbitId={orbitId} flowId={flow.id} runId={shownId} nodes={view.nodes} ft={ft} onFocusNode={onFocusNode} />
         </>
       )}
     </div>
@@ -395,7 +395,102 @@ function RunResult({ view, kind, ft }: { view: RunView; kind: string; ft: FlowTe
   );
 }
 
-function Trace({ nodes, ft, onFocusNode }: { nodes: NodeRun[]; ft: FlowText; onFocusNode: (id: string) => void }) {
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1 << 20) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+  return `${(n / (1 << 20)).toFixed(1)} MB`;
+}
+
+/** A step's outputs. A big one is only a preview in the trace; the whole JSON is fetched on request. */
+function StepOutputs(props: { orbitId: string; flowId: string; runId: string; n: NodeRun; ft: FlowText }) {
+  const { orbitId, flowId, runId, n, ft } = props;
+  const { t } = useI18n();
+  const [full, setFull] = useState<{ value: unknown; text: string } | null>(null);
+  const [state, setState] = useState<"idle" | "loading" | "gone" | "error">("idle");
+  const [err, setErr] = useState("");
+  const out = n.outputs ?? {};
+  const cut = out._truncated === true;
+  const over = out._over_limit === true;
+  const size = typeof out._size === "number" ? out._size : (n.outputs_size ?? 0);
+
+  async function load() {
+    if (full) return full;
+    setState("loading");
+    try {
+      const value = await api.flowNodeOutputs(orbitId, flowId, runId, n.id);
+      const f = { value, text: JSON.stringify(value, null, 2) };
+      setFull(f);
+      setState("idle");
+      return f;
+    } catch (e) {
+      const missing = e instanceof ApiError && e.status === 404;
+      setState(missing ? "gone" : "error");
+      if (!missing) setErr(errorText(t, e));
+      return null;
+    }
+  }
+  async function download() {
+    const f = await load();
+    if (!f) return;
+    const url = URL.createObjectURL(new Blob([f.text], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${n.node_id}-${n.id.slice(-6)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  if (!cut) return <JsonView value={out} />;
+  if (full) {
+    return (
+      <>
+        {full.text.length > 300_000 ? <pre className="json-view">{full.text}</pre> : <JsonView value={full.value} />}
+        <div className="trace-actions">
+          <button className="btn-text" onClick={() => setFull(null)}>
+            {ft.outputHide}
+          </button>
+          <button className="btn-text" onClick={download}>
+            {ft.outputDownload}
+          </button>
+        </div>
+      </>
+    );
+  }
+  return (
+    <>
+      <JsonView value={{ ...out, _truncated: undefined, _size: undefined, _preview: undefined, preview: out._preview }} />
+      <p className="muted trace-note">{over ? ft.outputOver(fmtBytes(typeof out._limit === "number" ? out._limit : 16 << 20)) : ft.outputPreview(fmtBytes(size))}</p>
+      {!over && (
+        <div className="trace-actions">
+          <button className="btn-text" onClick={load} disabled={state === "loading"}>
+            {state === "loading" ? ft.outputLoading : ft.outputFull}
+          </button>
+          <button className="btn-text" onClick={download} disabled={state === "loading"}>
+            {ft.outputDownload}
+          </button>
+        </div>
+      )}
+      {state === "gone" && <p className="form-error">{ft.outputGone}</p>}
+      {state === "error" && <p className="form-error">{err}</p>}
+    </>
+  );
+}
+
+function Trace({
+  orbitId,
+  flowId,
+  runId,
+  nodes,
+  ft,
+  onFocusNode,
+}: {
+  orbitId: string;
+  flowId: string;
+  runId: string;
+  nodes: NodeRun[];
+  ft: FlowText;
+  onFocusNode: (id: string) => void;
+}) {
   const [open, setOpen] = useState<string | null>(null);
   if (nodes.length === 0) return <p className="muted trace-empty">{ft.traceEmpty}</p>;
   // Rows come in the order steps started; a loop's iterations sit under it.
@@ -448,7 +543,7 @@ function Trace({ nodes, ft, onFocusNode }: { nodes: NodeRun[]; ft: FlowText; onF
                   {n.outputs && Object.keys(n.outputs).length > 0 && (
                     <>
                       <h4>{ft.outputsLabel}</h4>
-                      <JsonView value={n.outputs} />
+                      <StepOutputs orbitId={orbitId} flowId={flowId} runId={runId} n={n} ft={ft} />
                     </>
                   )}
                   {n.logs && (
@@ -521,7 +616,14 @@ function History(props: {
         <>
           <RunResult view={view} kind={view.result && "answer" in view.result && view.result.answer ? "chat" : "flow"} ft={ft} />
           {extra}
-          <Trace nodes={view.nodes} ft={ft} onFocusNode={onFocusNode} />
+          <Trace
+            orbitId={orbitId}
+            flowId={flowId}
+            runId={"run_id" in view.result ? view.result.run_id : view.result.id}
+            nodes={view.nodes}
+            ft={ft}
+            onFocusNode={onFocusNode}
+          />
         </>
       )}
     </>
