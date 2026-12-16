@@ -58,6 +58,11 @@ type Config struct {
 	// NotionAPIURL is the Notion API base for library sources (tests, a
 	// proxy); empty means https://api.notion.com.
 	NotionAPIURL string
+	// PythonSidecarURL is the address of the optional Python sidecar that runs
+	// the flow step "Python"; empty turns the step off. The token, when set,
+	// is sent to it as a bearer token. Never logged.
+	PythonSidecarURL   string
+	PythonSidecarToken string
 
 	// MasterKey is the 32-byte root key: it wraps per-orbit data keys and
 	// derives the JWT signing key. Never logged.
@@ -136,6 +141,14 @@ func Load(args []string) (*Config, error) {
 		if u, err := url.Parse(c.NotionAPIURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			return nil, fmt.Errorf("invalid MERCURY_NOTION_API_URL %q", c.NotionAPIURL)
 		}
+	}
+
+	c.PythonSidecarURL = strings.TrimRight(strings.TrimSpace(os.Getenv("MERCURY_PYTHON_SIDECAR_URL")), "/")
+	if c.PythonSidecarURL != "" {
+		if u, err := url.Parse(c.PythonSidecarURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return nil, fmt.Errorf("invalid MERCURY_PYTHON_SIDECAR_URL %q", c.PythonSidecarURL)
+		}
+		c.PythonSidecarToken = strings.TrimSpace(os.Getenv("MERCURY_PYTHON_SIDECAR_TOKEN"))
 	}
 
 	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {

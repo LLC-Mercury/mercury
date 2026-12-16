@@ -43,16 +43,18 @@ type Deps struct {
 	// Notify sends email and Telegram messages; nil turns the endpoints off.
 	Notify *notify.Service
 	// MaxUpload is the largest document upload in bytes.
-	MaxUpload    int64
-	Bus          *events.Bus
-	Metrics      *metrics.Registry
-	SPA          http.Handler
-	Version      string
-	PublicURL    string
-	AllowSignup  bool
-	TrustProxy   bool
-	Secure       bool // Secure flag on cookies (public URL is https)
-	MetricsToken string
+	MaxUpload   int64
+	Bus         *events.Bus
+	Metrics     *metrics.Registry
+	SPA         http.Handler
+	Version     string
+	PublicURL   string
+	AllowSignup bool
+	// PythonEnabled tells the console a Python sidecar is configured.
+	PythonEnabled bool
+	TrustProxy    bool
+	Secure        bool // Secure flag on cookies (public URL is https)
+	MetricsToken  string
 }
 
 // Server holds handler state.
@@ -154,7 +156,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"name": "Mercury", "version": s.d.Version, "allow_signup": s.d.AllowSignup, "max_upload_mb": s.d.MaxUpload >> 20})
+	writeJSON(w, http.StatusOK, map[string]any{"name": "Mercury", "version": s.d.Version, "allow_signup": s.d.AllowSignup, "max_upload_mb": s.d.MaxUpload >> 20, "python": s.d.PythonEnabled})
 }
 
 // apiGuard applies API-wide rules: no caching, small JSON bodies, and CSRF checks

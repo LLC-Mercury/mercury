@@ -93,8 +93,10 @@ type Service struct {
 
 	notifier  Notifier
 	publicURL string
-	waitTick  time.Duration
-	onFinish  []func(RunEnd)
+	// outDir holds the full outputs of big steps; empty keeps previews only.
+	outDir   string
+	waitTick time.Duration
+	onFinish []func(RunEnd)
 	// bg tracks resumed runs and notifications in the background.
 	bg sync.WaitGroup
 
@@ -158,6 +160,9 @@ type Options struct {
 	// WaitTick is how often waits are checked for timeouts and for answers
 	// not yet fed into their run (5 s by default).
 	WaitTick time.Duration
+	// OutputsDir is where step outputs over 64 KB are kept, one folder per
+	// run. Empty keeps only a preview in the trace.
+	OutputsDir string
 }
 
 // New creates the service and marks runs whose lease ran out as
@@ -178,7 +183,7 @@ func New(db *store.DB, roles Roles, svc Services, o Options) *Service {
 	}
 	s := &Service{db: db, roles: roles, svc: svc, log: o.Log, now: o.Now,
 		sem: make(chan struct{}, o.MaxRuns), active: map[string]*activeRun{}, leaseEvery: runLeaseRenew,
-		notifier: o.Notifier, publicURL: strings.TrimRight(o.PublicURL, "/"), waitTick: o.WaitTick}
+		notifier: o.Notifier, publicURL: strings.TrimRight(o.PublicURL, "/"), waitTick: o.WaitTick, outDir: o.OutputsDir}
 	s.interruptLost(context.Background())
 	return s
 }
@@ -563,6 +568,18 @@ func (s *Service) Delete(ctx context.Context, orbitID, actor, id string) error {
 	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return err
 	}
+	var runIDs []string
+	if s.outDir != "" {
+		if rows, err := s.db.R.QueryContext(ctx, `SELECT id FROM flow_runs WHERE flow_id = ? AND orbit_id = ?`, id, orbitID); err == nil {
+			for rows.Next() {
+				var rid string
+				if rows.Scan(&rid) == nil {
+					runIDs = append(runIDs, rid)
+				}
+			}
+			rows.Close()
+		}
+	}
 	res, err := s.db.W.ExecContext(ctx, `DELETE FROM flows WHERE id = ? AND orbit_id = ?`, id, orbitID)
 	if err != nil {
 		return err
@@ -570,6 +587,7 @@ func (s *Service) Delete(ctx context.Context, orbitID, actor, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return identity.ErrNotFound
 	}
+	s.removeRunOutputs(runIDs)
 	return nil
 }
 
@@ -1013,6 +1031,16 @@ func (r *recorder) node(e *NodeEvent) {
 	default:
 		return
 	}
+	if e.full != nil {
+		// Big outputs go to a file now, on this goroutine, so they do not
+		// pile up in the queue; the recorder gets a copy that holds the path.
+		c := copyEvent(e)
+		c.full = nil
+		if ref, ok := r.s.storeOutput(r.runID, e.ID, e.full); ok {
+			c.ref, c.OutputsSize = ref, int64(len(e.full))
+		}
+		e = c
+	}
 	r.once.Do(func() {
 		r.ch = make(chan *NodeEvent, 256)
 		r.done = make(chan struct{})
@@ -1042,12 +1070,12 @@ func (r *recorder) loop() {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_, err := r.s.db.W.ExecContext(ctx, `INSERT INTO node_runs(id, run_id, node_id, node_type, title, parent_id, iteration, status, attempt,
-			inputs_json, outputs_json, logs, error, handle, tokens_in, tokens_out, seq, started_at, elapsed_ms)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			inputs_json, outputs_json, logs, error, handle, tokens_in, tokens_out, seq, started_at, elapsed_ms, outputs_ref, outputs_size)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET status = excluded.status, inputs_json = excluded.inputs_json, outputs_json = excluded.outputs_json,
-				error = excluded.error, handle = excluded.handle, seq = excluded.seq, elapsed_ms = excluded.elapsed_ms`,
+				outputs_ref = excluded.outputs_ref, outputs_size = excluded.outputs_size, error = excluded.error, handle = excluded.handle, seq = excluded.seq, elapsed_ms = excluded.elapsed_ms`,
 			e.ID, r.runID, e.NodeID, e.Type, e.Title, e.Parent, iter, status, max(e.Attempt, 1), string(in), string(out), e.Logs, e.Error, e.Handle,
-			e.TokensIn, e.TokensOut, e.Seq, e.StartedAt.UnixMilli(), e.MS)
+			e.TokensIn, e.TokensOut, e.Seq, e.StartedAt.UnixMilli(), e.MS, e.ref, e.OutputsSize)
 		cancel()
 		if err != nil {
 			r.s.log.Warn("flows: saving node run", "run", r.runID, "err", err)
@@ -1287,7 +1315,7 @@ func (s *Service) RunTrace(ctx context.Context, orbitID, actor, id, runID string
 	_ = json.Unmarshal([]byte(inputs), &d.Inputs)
 	_ = json.Unmarshal([]byte(outputs), &d.Outputs)
 	rows, err := s.db.R.QueryContext(ctx, `SELECT id, node_id, node_type, title, parent_id, iteration, status, attempt, inputs_json, outputs_json,
-		logs, error, handle, tokens_in, tokens_out, seq, started_at, elapsed_ms FROM node_runs WHERE run_id = ? ORDER BY seq LIMIT 5000`, runID)
+		logs, error, handle, tokens_in, tokens_out, seq, started_at, elapsed_ms, outputs_ref, outputs_size FROM node_runs WHERE run_id = ? ORDER BY seq LIMIT 5000`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -1295,11 +1323,16 @@ func (s *Service) RunTrace(ctx context.Context, orbitID, actor, id, runID string
 	for rows.Next() {
 		var e NodeEvent
 		var iter sql.NullInt64
-		var in, out string
+		var in, out, ref string
 		var startedAt int64
 		if err := rows.Scan(&e.ID, &e.NodeID, &e.Type, &e.Title, &e.Parent, &iter, &e.Status, &e.Attempt, &in, &out,
-			&e.Logs, &e.Error, &e.Handle, &e.TokensIn, &e.TokensOut, &e.Seq, &startedAt, &e.MS); err != nil {
+			&e.Logs, &e.Error, &e.Handle, &e.TokensIn, &e.TokensOut, &e.Seq, &startedAt, &e.MS, &ref, &e.OutputsSize); err != nil {
 			return nil, err
+		}
+		if ref != "" {
+			e.OutputsURL = fmt.Sprintf("/api/v1/orbits/%s/flows/%s/runs/%s/nodes/%s/outputs", orbitID, id, runID, e.ID)
+		} else {
+			e.OutputsSize = 0
 		}
 		if iter.Valid {
 			i := int(iter.Int64)

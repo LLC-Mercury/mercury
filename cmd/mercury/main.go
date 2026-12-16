@@ -31,6 +31,7 @@ import (
 	"mercury/internal/memlimit"
 	"mercury/internal/metrics"
 	"mercury/internal/notify"
+	"mercury/internal/pysidecar"
 	"mercury/internal/sandbox"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
@@ -122,12 +123,18 @@ func run(args []string) error {
 	}
 	launchSvc := launch.New(db, ids, log)
 	studioSvc.SetAnnotator(launchSvc)
-	registerMaintenance(queue, ids, launchSvc, log)
 	waitNotifier := newFlowNotifier() // the channels are set up below
-	flowSvc := flow.New(db, ids, &flowServices{studio: studioSvc, connectors: connectorSvc, box: box,
+	var pySidecar *pysidecar.Client
+	if cfg.PythonSidecarURL != "" {
+		pySidecar = pysidecar.New(cfg.PythonSidecarURL, cfg.PythonSidecarToken)
+	}
+	flow.SetPythonAvailable(pySidecar != nil)
+	flowSvc := flow.New(db, ids, &flowServices{studio: studioSvc, connectors: connectorSvc, box: box, py: pySidecar,
 		private: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
-		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log, PublicURL: cfg.PublicURL, Notifier: waitNotifier})
+		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log, PublicURL: cfg.PublicURL, Notifier: waitNotifier,
+		OutputsDir: filepath.Join(cfg.DataDir, "flow-outputs")})
 	flowTools.flows = flowSvc
+	registerMaintenance(queue, ids, launchSvc, flowSvc, log)
 	triggerSvc := trigger.New(db, keys, ids, flowSvc, queue, trigger.Options{Log: log})
 	queue.Register(trigger.JobKind, triggerSvc.HandleJob)
 	// A triggered run that waited for a person finishes later: the trigger
@@ -174,7 +181,7 @@ func run(args []string) error {
 	if cfg.RunsHTTP() {
 		handler := httpapi.New(httpapi.Deps{
 			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, Triggers: triggerSvc, Launch: launchSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(),
-			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup,
+			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup, PythonEnabled: pySidecar != nil,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken,
 			Notify: notifySvc,
 		})
@@ -231,7 +238,7 @@ func run(args []string) error {
 	return nil
 }
 
-func registerMaintenance(q *jobs.Queue, ids *identity.Service, launchSvc *launch.Service, log *slog.Logger) {
+func registerMaintenance(q *jobs.Queue, ids *identity.Service, launchSvc *launch.Service, flowSvc *flow.Service, log *slog.Logger) {
 	q.Register("maintenance.cleanup", func(ctx context.Context, _ jobs.Job) error {
 		jobsDeleted, err := q.Cleanup(ctx, 7*24*time.Hour)
 		if err != nil {
@@ -245,7 +252,12 @@ func registerMaintenance(q *jobs.Queue, ids *identity.Service, launchSvc *launch
 		if err != nil {
 			return err
 		}
-		log.Info("maintenance cleanup", "jobs_deleted", jobsDeleted, "sessions_deleted", sessions, "logs_deleted", logs)
+		// Runs the retention deleted take their big step outputs with them.
+		outputs, err := flowSvc.SweepOutputs(ctx)
+		if err != nil {
+			return err
+		}
+		log.Info("maintenance cleanup", "jobs_deleted", jobsDeleted, "sessions_deleted", sessions, "logs_deleted", logs, "output_files_deleted", outputs)
 		return nil
 	})
 }

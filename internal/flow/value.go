@@ -361,6 +361,11 @@ func clip(v any, max int) any {
 	if err != nil || len(b) <= max {
 		return v
 	}
+	return clipJSON(b, max)
+}
+
+// clipJSON is the note that stands for JSON b, which is over max bytes.
+func clipJSON(b []byte, max int) map[string]any {
 	s := string(b[:max])
 	for len(s) > 0 && !validUTF8End(s) {
 		s = s[:len(s)-1]
