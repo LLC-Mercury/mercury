@@ -168,6 +168,7 @@ func build(d Deps) (*Server, http.Handler) {
 	s.registerNotify(api)
 	if d.Flows != nil {
 		s.flowRoutes(api)
+		s.snippetRoutes(api)
 		s.collabRoutes(api)
 		s.waitRoutes(api)
 	}
