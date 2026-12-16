@@ -1043,3 +1043,26 @@ func TestPublishLayoutOnlyChange(t *testing.T) {
 		t.Fatalf("identical draft published: %+v", third.Live)
 	}
 }
+
+func TestRefsDottedBracketKeys(t *testing.T) {
+	cases := map[string]string{
+		`{{ n.m["a.b"] }}`:           "n.m",
+		`{{ n.m['a.b'].c }}`:         "n.m.c",
+		`{{ n.m["a b.c"] | upper }}`: "n.m",
+		`{{ n.m[0].c }}`:             "n.m.c",
+		`{{ n.m[k.x] }}`:             "n.m",
+	}
+	for tpl, want := range cases {
+		r := Refs(tpl)
+		if len(r) != 1 || r[0].String() != want {
+			t.Errorf("%s: got %v, want %s", tpl, r, want)
+		}
+	}
+	start := node("start", "start", startNode{Inputs: []InputField{{Name: "m", Type: "text"}}})
+	g := Graph{Nodes: []Node{start, node("a", "template", templateNode{Template: `{{ start.m["a.b"] }}`})}, Edges: []Edge{edge("start", "", "a")}}
+	for _, i := range Check(&g, "flow") {
+		if i.Code == "unknown_ref" {
+			t.Errorf("false unknown_ref: %+v", i)
+		}
+	}
+}
