@@ -256,6 +256,11 @@ func (s *Server) setFlowPublic(w http.ResponseWriter, r *http.Request) {
 		s.flowError(w, r, err)
 		return
 	}
+	action := "app.unpublish"
+	if in.Enabled {
+		action = "app.publish"
+	}
+	s.audit(r, r.PathValue("orbitID"), action, r.PathValue("flowID"), map[string]any{"kind": "flow", "new_link": in.NewLink})
 	writeJSON(w, http.StatusOK, f)
 }
 
