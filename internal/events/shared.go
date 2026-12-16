@@ -56,8 +56,11 @@ type shared struct {
 	lastErr error
 	lastOK  time.Time
 
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup // tail loop
+	writerWG  sync.WaitGroup // writer loop
+	stop      chan struct{}  // closed by close: the writer drains and exits
+	closeOnce sync.Once
 }
 
 // UseDB switches the bus to the shared transport. Call it once, right after
@@ -80,7 +83,7 @@ func (b *Bus) UseDB(ctx context.Context, db *store.DB, o DBOptions) error {
 	if _, err := rand.Read(idb[:]); err != nil {
 		return err
 	}
-	s := &shared{bus: b, db: db, origin: hex.EncodeToString(idb[:]), opt: o, wake: make(chan struct{}, 1), lastOK: time.Now()}
+	s := &shared{bus: b, db: db, origin: hex.EncodeToString(idb[:]), opt: o, wake: make(chan struct{}, 1), stop: make(chan struct{}), lastOK: time.Now()}
 	// Start after what is already there: older events are not ours to deliver.
 	var last int64
 	if err := db.R.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM bus_events`).Scan(&last); err != nil {
@@ -88,8 +91,9 @@ func (b *Bus) UseDB(ctx context.Context, db *store.DB, o DBOptions) error {
 	}
 	ctx, s.cancel = context.WithCancel(ctx)
 	b.shared = s
-	s.wg.Add(2)
-	go func() { defer s.wg.Done(); s.write(ctx) }()
+	s.wg.Add(1)
+	s.writerWG.Add(1)
+	go func() { defer s.writerWG.Done(); s.write(ctx) }()
 	go func() { defer s.wg.Done(); s.tail(ctx, last) }()
 	return nil
 }
@@ -208,6 +212,9 @@ func (s *shared) write(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.stop:
+			s.drain()
+			return
 		case <-s.wake:
 		case <-retry.C:
 		}
@@ -298,21 +305,36 @@ func (s *shared) readOnce(ctx context.Context, last int64) (int, int64, error) {
 	return read, last, nil
 }
 
-func (s *shared) close() {
-	// Let the writer finish what is queued, then stop the loops.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+// drain writes out everything queued, for at most closeWait. It runs on the
+// writer goroutine, so no batch can be in flight elsewhere while it checks.
+func (s *shared) drain() {
+	deadline := time.Now().Add(closeWait)
+	for {
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		err := s.flush(ctx)
 		cancel()
 		s.mu.Lock()
 		empty := len(s.out) == 0
 		s.mu.Unlock()
 		if err == nil && empty {
-			break
+			return
+		}
+		if !time.Now().Before(deadline) {
+			s.opt.Log.Warn("events: events left unwritten at close", "err", err)
+			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+const closeWait = 2 * time.Second
+
+// close has the writer (the only goroutine that takes batches) drain the
+// queue first, and only then stops the tail loop. Cancelling earlier would
+// abort a batch the writer had already taken and lose it.
+func (s *shared) close() {
+	s.closeOnce.Do(func() { close(s.stop) })
+	s.writerWG.Wait()
 	s.cancel()
 	s.wg.Wait()
 }
