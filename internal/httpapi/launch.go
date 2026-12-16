@@ -207,8 +207,8 @@ func (s *Server) insightExport(w http.ResponseWriter, r *http.Request) {
 	if format == "jsonl" {
 		ext, ctype = "jsonl", "application/x-ndjson"
 	}
-	// Roles are checked before anything is written, by a cheap call.
-	if _, err := s.d.Launch.Retention(r.Context(), r.PathValue("orbitID"), accountID(r)); err != nil {
+	// Export needs an editor: check before anything is written.
+	if err := s.d.Launch.RequireEditor(r.Context(), r.PathValue("orbitID"), accountID(r)); err != nil {
 		s.launchError(w, r, err)
 		return
 	}

@@ -251,7 +251,7 @@ func TestMCPServer(t *testing.T) {
 		t.Fatalf("unknown method %v", out)
 	}
 	resp, _ = rpc("mk-wrong", `{"jsonrpc":"2.0","id":5,"method":"tools/list"}`)
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != 401 {
 		t.Fatalf("bad key transport: %d", resp.StatusCode)
 	}
 	resp, _ = rpc("", `{"jsonrpc":"2.0","id":6,"method":"tools/list"}`)

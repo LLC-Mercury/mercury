@@ -48,7 +48,7 @@ func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) 
 		case "provider_rate_limited":
 			status = http.StatusTooManyRequests
 		}
-		writeError(w, status, pf.Code, pf.Detail)
+		writeError(w, status, pf.Code, s.providerDetail(r, pf))
 	case errors.Is(err, studio.ErrNotConfigured):
 		writeError(w, http.StatusConflict, "assistant_not_configured", "choose a provider and a model for this assistant first")
 	case errors.Is(err, studio.ErrLocalOnly):
@@ -374,7 +374,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, run chatRunn
 		case isPlan:
 			send("error", pl)
 		case errors.As(err, &pf):
-			send("error", map[string]string{"code": pf.Code, "message": pf.Detail})
+			send("error", map[string]string{"code": pf.Code, "message": s.providerDetail(r, pf)})
 		case errors.Is(err, studio.ErrStepLimit):
 			send("error", map[string]string{"code": "agent_step_limit", "message": err.Error()})
 		case errors.Is(err, studio.ErrSpendLimit):
@@ -386,6 +386,43 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, run chatRunn
 	}
 	if res != nil && r.Context().Err() == nil {
 		res.Answer = "" // already streamed
-		send("message_end", res)
+		send("message_end", chatPayload(r, res))
 	}
+}
+
+// providerDetail is what a caller is told about a provider failure. The
+// provider's own text may name keys, hosts or accounts: visitors of a public
+// page get a fixed sentence, and the detail goes to the log.
+func (s *Server) providerDetail(r *http.Request, pf *studio.ProviderFailure) string {
+	if r.PathValue("code") == "" {
+		return pf.Detail
+	}
+	s.d.Log.Warn("provider failure on a public page", "code", pf.Code, "detail", pf.Detail)
+	if pf.Code == "provider_rate_limited" {
+		return "the model provider is busy, try again in a minute"
+	}
+	return "the model provider could not answer, try again later"
+}
+
+// publicChatResult is a finished turn as a visitor of a public page sees it:
+// what the orbit pays and which model answered stay with the orbit.
+type publicChatResult struct {
+	ConversationID string            `json:"conversation_id"`
+	MessageID      string            `json:"message_id"`
+	Status         string            `json:"status"`
+	Answer         string            `json:"answer,omitempty"`
+	LatencyMS      int64             `json:"latency_ms"`
+	Citations      []studio.Citation `json:"citations,omitempty"`
+	Steps          []studio.Step     `json:"steps,omitempty"`
+	Annotated      bool              `json:"annotated,omitempty"`
+}
+
+// chatPayload shapes a finished turn for the route it answers: the whole
+// result in the console and for API keys, the visitor's part on a public page.
+func chatPayload(r *http.Request, res *studio.ChatResult) any {
+	if r.PathValue("code") == "" {
+		return res
+	}
+	return publicChatResult{ConversationID: res.ConversationID, MessageID: res.MessageID, Status: res.Status, Answer: res.Answer,
+		LatencyMS: res.LatencyMS, Citations: res.Citations, Steps: res.Steps, Annotated: res.Annotated}
 }
