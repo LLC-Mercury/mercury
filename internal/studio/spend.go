@@ -111,7 +111,7 @@ func recordUsage(ctx context.Context, tx *sql.Tx, orbitID, mon, assistantID, sou
 	return err
 }
 
-// ListPrices returns prices for every model the orbit's assistants use, plus
+// ListPrices returns prices for every model the orbit's assistants, pages and flows use, plus
 // any price entered by hand.
 func (s *Service) ListPrices(ctx context.Context, orbitID, actor string) ([]ModelPrice, error) {
 	if _, err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
@@ -131,6 +131,18 @@ func (s *Service) ListPrices(ctx context.Context, orbitID, actor string) ([]Mode
 			UNION
 			SELECT json_extract(settings_json, '$.voice.stt.credential_id'), json_extract(settings_json, '$.voice.stt.model')
 				FROM sites WHERE orbit_id = ?1
+			UNION
+			-- Flows: every object with a provider and a model, however deep in the graph
+			-- (nodes, loop bodies, embedding and rerank settings), in the draft and the live version.
+			SELECT json_extract(t.value, '$.credential_id'), json_extract(t.value, '$.model')
+				FROM flows f, json_tree(f.graph_json) t
+				WHERE f.orbit_id = ?1 AND t.type = 'object'
+				AND json_type(t.value, '$.credential_id') = 'text' AND json_type(t.value, '$.model') = 'text'
+			UNION
+			SELECT json_extract(t.value, '$.credential_id'), json_extract(t.value, '$.model')
+				FROM flows f JOIN flow_versions v ON v.id = f.live_version_id, json_tree(v.graph_json) t
+				WHERE f.orbit_id = ?1 AND t.type = 'object'
+				AND json_type(t.value, '$.credential_id') = 'text' AND json_type(t.value, '$.model') = 'text'
 			UNION
 			SELECT p.credential_id, p.model FROM model_prices p
 				JOIN provider_credentials c ON c.id = p.credential_id

@@ -107,3 +107,39 @@ type (
 	llmModel = llm.Model
 	llmPrice = llm.Price
 )
+
+func TestListPricesIncludesFlowModels(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	cred := e.connect(t)
+	draft := `{"nodes":[{"id":"a","type":"llm","data":{"credential_id":"` + cred.ID + `","model":"draft-model"}},
+		{"id":"loop","type":"loop","data":{"graph":{"nodes":[{"id":"b","type":"llm","data":{"credential_id":"` + cred.ID + `","model":"nested-model"}}]}}},
+		{"id":"k","type":"knowledge","data":{"rerank":{"mode":"llm","credential_id":"` + cred.ID + `","model":"rerank-model"}}},
+		{"id":"x","type":"llm","data":{"credential_id":"` + cred.ID + `","model":""}},
+		{"id":"y","type":"llm","data":{"credential_id":"someone-elses","model":"foreign-model"}}]}`
+	live := `{"nodes":[{"id":"a","type":"llm","data":{"credential_id":"` + cred.ID + `","model":"live-model"}}]}`
+	for _, q := range []string{
+		`INSERT INTO flows(id, orbit_id, kind, name, graph_json, live_version_id, created_by, created_at, updated_by, updated_at) VALUES ('f1', '` + e.orbit + `', 'flow', 'F', '` + draft + `', 'v1', 'u', 0, 'u', 0)`,
+		`INSERT INTO flow_versions(id, flow_id, number, graph_json, published_by, published_at) VALUES ('v1', 'f1', 1, '` + live + `', 'u', 0)`,
+	} {
+		if _, err := e.db.W.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prices, err := e.svc.ListPrices(ctx, e.orbit, e.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, p := range prices {
+		got[p.Model] = true
+	}
+	for _, m := range []string{"draft-model", "nested-model", "rerank-model", "live-model"} {
+		if !got[m] {
+			t.Errorf("model %s of a flow is not listed: %+v", m, prices)
+		}
+	}
+	if got["foreign-model"] || got[""] {
+		t.Errorf("listed what is not this orbit's: %+v", prices)
+	}
+}
