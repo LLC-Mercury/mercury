@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"mercury/internal/billing"
 	"mercury/internal/identity"
 	"mercury/internal/llm"
 )
@@ -483,7 +484,10 @@ func (s *Service) ImportQA(ctx context.Context, orbitID, libraryID, actor, name 
 	if _, err := ParseQA(data); err != nil {
 		return nil, err
 	}
-	sha, size, release, err := s.storeFile(bytes.NewReader(data))
+	if err := s.checkGate(ctx, orbitID, billing.LimitDocuments, 1); err != nil {
+		return nil, err
+	}
+	sha, size, release, err := s.storeFile(bytes.NewReader(data), func(n int64) error { return s.checkGate(ctx, orbitID, billing.LimitStorage, n) })
 	if err != nil {
 		return nil, err
 	}

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"mercury/internal/billing"
 	"mercury/internal/identity"
@@ -67,32 +68,49 @@ func (s *Server) planCheck(w http.ResponseWriter, r *http.Request, err error) bo
 	if err == nil {
 		return true
 	}
-	if !s.writePlanLimit(w, err) {
+	if !s.writePlanLimit(w, r, err) {
 		s.d.Log.Error("plan check failed", "path", redactPath(r.URL.Path), "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "internal error")
 	}
 	return false
 }
 
-// writePlanLimit answers a *billing.LimitError (anywhere in err) as 402
-// plan_limit with the limit and its numbers; it reports whether err was one.
-func (s *Server) writePlanLimit(w http.ResponseWriter, err error) bool {
-	var le *billing.LimitError
-	if !errors.As(err, &le) {
-		return false
-	}
-	writeJSON(w, http.StatusPaymentRequired, map[string]any{"error": map[string]any{
-		"code": "plan_limit", "message": le.Error(), "limit": le.Limit, "used": le.Used, "max": le.Max, "plan": le.Plan}})
-	return true
+// outsider reports whether the caller is not a member of the orbit: a visitor
+// of a public page, a service API key, or a webhook. Such callers are told
+// that a limit was reached, not what the orbit's plan or usage is.
+func outsider(r *http.Request) bool {
+	return r.PathValue("code") != "" || strings.HasPrefix(r.URL.Path, "/api/v1/service/") || strings.HasPrefix(r.URL.Path, "/api/v1/hooks/")
 }
 
-// planLimitEvent is the same answer as a stream event.
-func planLimitEvent(err error) (map[string]any, bool) {
+const planLimitOutsiderMessage = "this service has reached its limit, try again later"
+
+// planLimitBody is the plan_limit answer for err (a *billing.LimitError
+// anywhere in it): the full numbers for the console, only code and a generic
+// message for outsiders.
+func planLimitBody(r *http.Request, err error) (map[string]any, bool) {
 	var le *billing.LimitError
 	if !errors.As(err, &le) {
 		return nil, false
 	}
+	if outsider(r) {
+		return map[string]any{"code": "plan_limit", "message": planLimitOutsiderMessage}, true
+	}
 	return map[string]any{"code": "plan_limit", "message": le.Error(), "limit": le.Limit, "used": le.Used, "max": le.Max, "plan": le.Plan}, true
+}
+
+// writePlanLimit answers a *billing.LimitError (anywhere in err) as 402
+// plan_limit; it reports whether err was one.
+func (s *Server) writePlanLimit(w http.ResponseWriter, r *http.Request, err error) bool {
+	body, ok := planLimitBody(r, err)
+	if ok {
+		writeJSON(w, http.StatusPaymentRequired, map[string]any{"error": body})
+	}
+	return ok
+}
+
+// planLimitEvent is the same answer as a stream event.
+func planLimitEvent(r *http.Request, err error) (map[string]any, bool) {
+	return planLimitBody(r, err)
 }
 
 func (s *Server) billingError(w http.ResponseWriter, r *http.Request, err error) {
@@ -312,6 +330,11 @@ func (s *Server) stripeWebhook(w http.ResponseWriter, r *http.Request) {
 	c, err := s.d.Billing.HandleWebhook(r.Context(), r.Header.Get("Stripe-Signature"), body)
 	if errors.Is(err, billing.ErrBadSignature) {
 		writeError(w, http.StatusBadRequest, "bad_signature", "invalid signature")
+		return
+	}
+	if errors.Is(err, billing.ErrBadEvent) {
+		// Signed but not an event: a retry would fail the same way.
+		writeError(w, http.StatusBadRequest, "bad_event", "unreadable event")
 		return
 	}
 	if err != nil {

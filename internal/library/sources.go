@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"mercury/internal/billing"
 	"mercury/internal/identity"
 	"mercury/internal/jobs"
 	"mercury/internal/secrets"
@@ -87,6 +88,16 @@ var (
 	// errSourceGone stops a sync whose source was deleted meanwhile.
 	errSourceGone = errors.New("source deleted while syncing")
 )
+
+// planLimitSourceError turns a plan limit into the sync error "plan_limit";
+// any other error comes back as it is.
+func planLimitSourceError(err error) error {
+	var le *billing.LimitError
+	if errors.As(err, &le) {
+		return &SourceError{Code: "plan_limit", Message: le.Error()}
+	}
+	return err
+}
 
 // SyncResult counts what the last sync did.
 type SyncResult struct {
@@ -652,6 +663,18 @@ type syncJob struct {
 // startSync marks a source as syncing and queues the job, unless a sync
 // is already running (or seems dead: no progress for half an hour).
 func (s *Service) startSync(ctx context.Context, id string) (bool, error) {
+	var orbitID string
+	if err := s.db.R.QueryRowContext(ctx, `SELECT orbit_id FROM library_sources WHERE id = ?`, id).Scan(&orbitID); err != nil {
+		return false, err
+	}
+	if err := s.checkGate(ctx, orbitID, billing.LimitDocuments, 1); err != nil {
+		if se := planLimitSourceError(err); se != err {
+			_, _ = s.db.W.ExecContext(context.WithoutCancel(ctx), `UPDATE library_sources SET status = 'error', error = ?, updated_at = ?
+				WHERE id = ? AND status != 'syncing'`, cutBytes(se.Error(), 500), s.opt.Now().UnixMilli(), id)
+			s.notifySource(ctx, id)
+		}
+		return false, err
+	}
 	now := s.opt.Now().UnixMilli()
 	res, err := s.db.W.ExecContext(ctx, `UPDATE library_sources SET status = 'syncing', error = '', pages = 0, updated_at = ?
 		WHERE id = ? AND (status != 'syncing' OR updated_at < ?)`, now, id, now-staleSync.Milliseconds())
@@ -1070,8 +1093,19 @@ func (r *syncRun) page(ctx context.Context, p fetchedPage) error {
 	if p.Raw != nil {
 		body = bytes.NewReader(p.Raw)
 	}
-	sha, size, release, err := s.storeFile(body)
+	var check func(int64) error
+	if !exists {
+		// A new document counts against the plan; a changed one replaces its old file.
+		if err := s.checkGate(ctx, r.src.orbitID, billing.LimitDocuments, 1); err != nil {
+			return planLimitSourceError(err)
+		}
+		check = func(n int64) error { return s.checkGate(ctx, r.src.orbitID, billing.LimitStorage, n) }
+	}
+	sha, size, release, err := s.storeFile(body, check)
 	if err != nil {
+		if e := planLimitSourceError(err); e != err {
+			return e
+		}
 		var ve *identity.ValidationError
 		if errors.As(err, &ve) {
 			r.res.Skipped++

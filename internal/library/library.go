@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"mercury/internal/billing"
 	"mercury/internal/blob"
 	"mercury/internal/identity"
 	"mercury/internal/jobs"
@@ -71,6 +72,21 @@ type Options struct {
 	Now    func() time.Time
 }
 
+// Gate is asked before documents or bytes are added: limit is a billing
+// limit name ("documents" or "storage_mb") and add the amount about to be
+// used. A non-nil error (a *billing.LimitError) stops the add.
+type Gate func(ctx context.Context, orbitID, limit string, add int64) error
+
+// SetGate sets the plan check. Nil (the default) limits nothing.
+func (s *Service) SetGate(g Gate) { s.gate = g }
+
+func (s *Service) checkGate(ctx context.Context, orbitID, limit string, add int64) error {
+	if s.gate == nil {
+		return nil
+	}
+	return s.gate(ctx, orbitID, limit, add)
+}
+
 // Service is the library API.
 type Service struct {
 	db     *store.DB
@@ -79,6 +95,7 @@ type Service struct {
 	queue  *jobs.Queue
 	opt    Options
 	blobs  blob.Store
+	gate   Gate
 
 	mu      sync.Mutex
 	indexes map[string]*memIndex
@@ -551,7 +568,7 @@ func (s *Service) readFile(sha string) ([]byte, error) {
 // storeFile writes r to the content-addressed store and returns its hash and
 // size. On success it holds s.files: the caller calls release once the
 // document row that uses the file is written (or failed to be).
-func (s *Service) storeFile(r io.Reader) (sha string, size int64, release func(), err error) {
+func (s *Service) storeFile(r io.Reader, check func(size int64) error) (sha string, size int64, release func(), err error) {
 	// The upload is spooled to a temporary file first: its hash is its name
 	// and its size must be known before it goes to object storage.
 	if s.opt.TmpDir != "" {
@@ -577,6 +594,13 @@ func (s *Service) storeFile(r io.Reader) (sha string, size int64, release func()
 	}
 	if n == 0 {
 		return "", 0, nil, validation("file", "empty", "file is empty")
+	}
+	if check != nil {
+		// The real size is known only now; nothing is in the store yet, so a
+		// refusal leaves nothing behind (the spool file goes with the defer).
+		if err := check(n); err != nil {
+			return "", 0, nil, err
+		}
 	}
 	sha = hex.EncodeToString(h.Sum(nil))
 	ctx := context.Background()
@@ -713,7 +737,10 @@ func (s *Service) Upload(ctx context.Context, orbitID, libraryID, actor, name st
 		}
 		return nil, validation("file", "unsupported", "this file type is not supported")
 	}
-	sha, size, release, err := s.storeFile(r)
+	if err := s.checkGate(ctx, orbitID, billing.LimitDocuments, 1); err != nil {
+		return nil, err
+	}
+	sha, size, release, err := s.storeFile(r, func(n int64) error { return s.checkGate(ctx, orbitID, billing.LimitStorage, n) })
 	if err != nil {
 		return nil, err
 	}

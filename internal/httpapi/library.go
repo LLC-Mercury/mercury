@@ -44,6 +44,9 @@ func isUpload(r *http.Request) bool {
 }
 
 func (s *Server) libraryError(w http.ResponseWriter, r *http.Request, err error) {
+	if s.writePlanLimit(w, r, err) {
+		return
+	}
 	var de *library.DocumentError
 	if errors.As(err, &de) {
 		status := http.StatusUnprocessableEntity

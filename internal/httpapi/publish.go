@@ -80,7 +80,13 @@ func (s *Server) setPublic(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
-	if in.Enabled && !s.planGate(w, r, r.PathValue("orbitID"), billing.LimitPublicPages, 1) {
+	// The plan decides whether a page may be turned on; one already on may be
+	// kept and have its link rotated, also after a downgrade.
+	wasOn := false
+	if cur, err := s.d.Studio.GetAssistant(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID")); err == nil {
+		wasOn = cur.Public.Enabled
+	}
+	if in.Enabled && !wasOn && !s.planGate(w, r, r.PathValue("orbitID"), billing.LimitPublicPages, 1) {
 		return
 	}
 	a, err := s.d.Studio.SetPublicLink(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"), in.Enabled, in.NewLink)

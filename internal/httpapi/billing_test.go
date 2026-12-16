@@ -364,6 +364,9 @@ func TestPlanSpendCapAndRunsBeforeModelCalls(t *testing.T) {
 		json.NewDecoder(resp.Body).Decode(&body)
 		return resp.StatusCode, errBody(body)
 	}
+	e.do(t, "POST", asst+"/publish", owner, map[string]string{})
+	_, pub := e.do(t, "PUT", asst+"/public", owner, map[string]any{"enabled": true})
+	code := pub["public"].(map[string]any)["code"].(string)
 	cap := e.makePlan(t, ops, map[string]any{"name": "Capped", "max_spend": 0.05})
 	e.do(t, "PUT", "/api/v1/operator/orbits/"+orbitID+"/plan", ops, map[string]string{"plan_id": cap})
 	if st, eb := chat(); st != 200 {
@@ -372,6 +375,28 @@ func TestPlanSpendCapAndRunsBeforeModelCalls(t *testing.T) {
 	st, eb := chat()
 	if st != 402 || eb["code"] != "plan_limit" || eb["limit"] != "spend" || eb["max"] != 0.05 || eb["used"].(float64) < 0.05 {
 		t.Fatalf("second answer over the cap: %d %v", st, eb)
+	}
+	// A visitor of the public page learns only that a limit was hit: no numbers, no plan name.
+	req, _ := http.NewRequest("POST", e.srv.URL+"/api/v1/public/"+code+"/chat", strings.NewReader(`{"query":"hi"}`))
+	req.Header.Set("Content-Type", "application/json")
+	presp, err := e.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pbody map[string]any
+	json.NewDecoder(presp.Body).Decode(&pbody)
+	presp.Body.Close()
+	pe := errBody(pbody)
+	if presp.StatusCode != 402 || pe["code"] != "plan_limit" || pe["message"] == "" {
+		t.Fatalf("public chat over the cap: %d %v", presp.StatusCode, pbody)
+	}
+	for _, k := range []string{"limit", "used", "max", "plan"} {
+		if _, has := pe[k]; has {
+			t.Fatalf("public answer leaks %q: %v", k, pe)
+		}
+	}
+	if strings.Contains(pe["message"].(string), "0.05") || strings.Contains(pe["message"].(string), "Capped") {
+		t.Fatalf("public message leaks the plan: %v", pe)
 	}
 	// The orbit's own budget keeps its own code.
 	e.do(t, "PUT", "/api/v1/operator/orbits/"+orbitID+"/plan", ops, map[string]string{"plan_id": ""})
@@ -397,12 +422,21 @@ func TestPlanSpendCapAndRunsBeforeModelCalls(t *testing.T) {
 func TestStreamedChatReportsPlanLimit(t *testing.T) {
 	// A refused answer before the stream starts is a plain 402 (covered
 	// above); this checks the shared event shape used when it happens later.
-	ev, ok := planLimitEvent(&billing.LimitError{Limit: "runs", Used: 3, Max: 3, Plan: "P"})
-	if !ok || ev["code"] != "plan_limit" || ev["limit"] != "runs" {
+	le := &billing.LimitError{Limit: "runs", Used: 3, Max: 3, Plan: "P"}
+	console := httptest.NewRequest("POST", "/api/v1/orbits/o/assistants/a/chat", nil)
+	ev, ok := planLimitEvent(console, le)
+	if !ok || ev["code"] != "plan_limit" || ev["limit"] != "runs" || ev["plan"] != "P" {
 		t.Fatalf("event %v", ev)
 	}
-	if _, ok := planLimitEvent(io.EOF); ok {
+	if _, ok := planLimitEvent(console, io.EOF); ok {
 		t.Fatal("other errors are not plan limits")
+	}
+	// Service API keys and webhooks are outsiders too, as are public pages.
+	for _, path := range []string{"/api/v1/service/chat", "/api/v1/service/flows/f/run", "/api/v1/hooks/tok"} {
+		ev, ok := planLimitEvent(httptest.NewRequest("POST", path, nil), le)
+		if !ok || len(ev) != 2 || ev["code"] != "plan_limit" || ev["message"] == "" {
+			t.Fatalf("%s event %v", path, ev)
+		}
 	}
 }
 
@@ -465,7 +499,7 @@ func TestStripeCheckoutPortalAndWebhook(t *testing.T) {
 
 	// A bad signature, a stale one and a wrong secret are refused and change nothing.
 	completed := map[string]any{"id": "evt_1", "type": "checkout.session.completed", "data": map[string]any{"object": map[string]any{
-		"id": "cs_1", "customer": "cus_1", "subscription": "sub_1", "client_reference_id": orbitID, "metadata": map[string]string{"orbit_id": orbitID, "plan_id": pro}}}}
+		"id": "cs_1", "customer": "cus_1", "subscription": "sub_1", "payment_status": "paid", "client_reference_id": orbitID, "metadata": map[string]string{"orbit_id": orbitID, "plan_id": pro}}}}
 	now := time.Now()
 	for name, c := range map[string]struct {
 		secret string
@@ -579,5 +613,139 @@ func TestNoBillingServiceMeansNoLimits(t *testing.T) {
 	}
 	if resp, _ := e.do(t, "GET", "/api/v1/operator/plans", tok, nil); resp.StatusCode != 404 {
 		t.Fatalf("operator routes without billing: %d", resp.StatusCode)
+	}
+}
+
+func TestPlanLimitChunkedUploadAndQAImport(t *testing.T) {
+	var svc *billing.Service
+	e := newLibraryEnvWith(t, func(d *Deps) {
+		svc = billing.New(d.DB, nil, billing.Options{OperatorEmails: []string{"ops@example.com"}})
+		d.Billing = svc
+		d.MaxUpload = 8 << 20
+	})
+	ops, _ := e.signUp(t, "ops@example.com")
+	owner, orbit := e.signUp(t, "ann@example.com")
+	orbitID := orbit[strings.LastIndex(orbit, "/")+1:]
+	p := e.makePlan(t, ops, map[string]any{"name": "Docs", "max_documents": 2, "max_storage_mb": 1})
+	e.do(t, "PUT", "/api/v1/operator/orbits/"+orbitID+"/plan", ops, map[string]string{"plan_id": p})
+	_, lib := e.do(t, "POST", orbit+"/libraries", owner, map[string]any{"name": "L"})
+	path := orbit + "/libraries/" + lib["id"].(string)
+
+	// Chunked: no Content-Length, so the size is checked once the file is spooled.
+	req := uploadRequest(t, e, path+"/documents", owner, "big.txt", strings.Repeat("x", 2<<20))
+	raw, _ := io.ReadAll(req.Body)
+	req.Body = io.NopCloser(io.MultiReader(strings.NewReader(string(raw))))
+	req.ContentLength = -1
+	resp, err := e.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	resp.Body.Close()
+	if resp.StatusCode != 402 || errBody(body)["limit"] != "storage_mb" {
+		t.Fatalf("chunked big upload: %d %v", resp.StatusCode, body)
+	}
+	_, docs := e.do(t, "GET", path+"/documents", owner, nil)
+	if len(docs["data"].([]any)) != 0 {
+		t.Fatalf("document created by a refused upload: %v", docs)
+	}
+
+	// Q&A import counts as a document.
+	csv := "question,answer\nA?,B\n"
+	for i := 0; i < 2; i++ {
+		resp, doc := e.uploadCSV(t, path+"/qa-import", owner, csv+strings.Repeat("c,d\n", i))
+		if resp.StatusCode != 201 {
+			t.Fatalf("import %d: %d %v", i, resp.StatusCode, doc)
+		}
+	}
+	resp, body = e.uploadCSV(t, path+"/qa-import", owner, csv+"e,f\n")
+	if resp.StatusCode != 402 || errBody(body)["limit"] != "documents" {
+		t.Fatalf("import over the document limit: %d %v", resp.StatusCode, body)
+	}
+}
+
+func TestStripeWebhookMalformedAndUnpaid(t *testing.T) {
+	fs := newFakeStripe(t)
+	e, _ := newBillingEnv(t, fs.srv.URL)
+	ops, _ := e.signUp(t, "ops@example.com")
+	owner, orbit := e.signUp(t, "ann@example.com")
+	orbitID := orbit[strings.LastIndex(orbit, "/")+1:]
+	e.makePlan(t, ops, map[string]any{"name": "Free", "max_assistants": 1, "is_default": true})
+	pro := e.makePlan(t, ops, map[string]any{"name": "Pro", "max_assistants": 10, "stripe_price_id": "price_pro"})
+	planName := func() string {
+		_, v := e.do(t, "GET", orbit+"/plan", owner, nil)
+		return v["plan"].(map[string]any)["name"].(string)
+	}
+	signed := func(body string) int {
+		req, _ := http.NewRequest("POST", e.srv.URL+"/api/v1/billing/stripe/webhook", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Stripe-Signature", billing.Sign(testWebhookSecret, time.Now(), []byte(body)))
+		resp, err := e.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	// Signed garbage is the sender's mistake (400), not ours (5xx would be retried forever).
+	for _, body := range []string{"", "not json", "{}", `{"id":"","type":"x"}`, "[]"} {
+		if got := signed(body); got != 400 {
+			t.Fatalf("signed body %q: %d", body, got)
+		}
+	}
+
+	session := func(id, typ, pay string) map[string]any {
+		obj := map[string]any{"id": "cs_9", "customer": "cus_9", "subscription": "sub_9", "client_reference_id": orbitID,
+			"metadata": map[string]string{"orbit_id": orbitID, "plan_id": pro}}
+		if pay != "" {
+			obj["payment_status"] = pay
+		}
+		return map[string]any{"id": id, "type": typ, "data": map[string]any{"object": obj}}
+	}
+	for i, pay := range []string{"unpaid", ""} {
+		if st, _ := webhook(t, e, testWebhookSecret, time.Now(), session("evt_u"+string(rune('a'+i)), "checkout.session.completed", pay)); st != 204 || planName() != "Free" {
+			t.Fatalf("payment_status %q moved the plan: %d %s", pay, st, planName())
+		}
+	}
+	// The delayed payment succeeding later does move it.
+	if st, _ := webhook(t, e, testWebhookSecret, time.Now(), session("evt_async", "checkout.session.async_payment_succeeded", "paid")); st != 204 || planName() != "Pro" {
+		t.Fatalf("async payment: %d %s", st, planName())
+	}
+}
+
+func TestPublicPageStaysEditableAfterDowngrade(t *testing.T) {
+	e, _ := newBillingEnv(t, "")
+	ops, _ := e.signUp(t, "ops@example.com")
+	owner, orbit := e.signUp(t, "ann@example.com")
+	orbitID := orbit[strings.LastIndex(orbit, "/")+1:]
+	llm := fakeOpenAI(t)
+	_, body := e.do(t, "POST", orbit+"/providers", owner, map[string]string{"kind": "openai_compatible", "base_url": llm.URL, "api_key": "sk-test-000000"})
+	cred := body["provider"].(map[string]any)["id"].(string)
+	_, body = e.do(t, "POST", orbit+"/assistants", owner, map[string]string{"name": "A"})
+	asst := orbit + "/assistants/" + body["id"].(string)
+	e.do(t, "PUT", asst, owner, map[string]any{"name": "A", "config": map[string]any{"prompt": "hi", "credential_id": cred, "model": "tiny"}})
+	e.do(t, "POST", asst+"/publish", owner, map[string]string{})
+	_, on := e.do(t, "PUT", asst+"/public", owner, map[string]any{"enabled": true})
+	oldCode := on["public"].(map[string]any)["code"].(string)
+
+	// Downgrade to a plan without public pages.
+	free := e.makePlan(t, ops, map[string]any{"name": "NoPages", "public_pages": false})
+	e.do(t, "PUT", "/api/v1/operator/orbits/"+orbitID+"/plan", ops, map[string]string{"plan_id": free})
+
+	// The page is already on: keeping it on and rotating its link is allowed.
+	resp, rot := e.do(t, "PUT", asst+"/public", owner, map[string]any{"enabled": true, "new_link": true})
+	if resp.StatusCode != 200 {
+		t.Fatalf("rotate after downgrade: %d %v", resp.StatusCode, rot)
+	}
+	if code := rot["public"].(map[string]any)["code"].(string); code == oldCode || code == "" {
+		t.Fatalf("link not rotated: %q", code)
+	}
+	// Once it is off, turning it on again is a new page and the plan decides.
+	if resp, _ := e.do(t, "PUT", asst+"/public", owner, map[string]any{"enabled": false}); resp.StatusCode != 200 {
+		t.Fatalf("off: %d", resp.StatusCode)
+	}
+	if resp, body := e.do(t, "PUT", asst+"/public", owner, map[string]any{"enabled": true}); resp.StatusCode != 402 || errBody(body)["limit"] != "public_pages" {
+		t.Fatalf("turn on under a plan without pages: %d %v", resp.StatusCode, body)
 	}
 }

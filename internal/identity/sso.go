@@ -2,9 +2,7 @@ package identity
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"strings"
 	"unicode/utf8"
@@ -72,21 +70,6 @@ func (s *Service) LoginSSO(ctx context.Context, p SSOProfile, pol SSOPolicy, met
 		return nil, ErrInvalidCredentials
 	}
 
-	// A new account needs a password hash column value nobody knows: hash random bytes.
-	// Done before the transaction, because hashing is the slow part.
-	var unusable string
-	needHash := func() error {
-		if unusable != "" {
-			return nil
-		}
-		raw := make([]byte, 24)
-		if _, err := rand.Read(raw); err != nil {
-			return err
-		}
-		unusable, err = s.hasher.Hash(ctx, base64.RawURLEncoding.EncodeToString(raw))
-		return err
-	}
-
 	var sess *Session
 	for attempt := 0; attempt < 2; attempt++ {
 		var accID string
@@ -106,9 +89,6 @@ func (s *Service) LoginSSO(ctx context.Context, p SSOProfile, pol SSOPolicy, met
 				return nil, err
 			}
 			if accID == "" {
-				if err := needHash(); err != nil {
-					return nil, err
-				}
 				if dek, err = s.keys.NewWrappedDEK(); err != nil {
 					return nil, err
 				}
@@ -136,6 +116,24 @@ func (s *Service) LoginSSO(ctx context.Context, p SSOProfile, pol SSOPolicy, met
 				if err := audit(ctx, tx, "", accID, "account.sso.link", p.Issuer, ms); err != nil {
 					return err
 				}
+				// Emails are not verified at registration, so a password set before the
+				// real owner arrived may belong to someone else: turn it off and sign
+				// every refresh session out. The account continues through SSO.
+				var hash string
+				if err := tx.QueryRowContext(ctx, `SELECT password_hash FROM accounts WHERE id = ?`, accID).Scan(&hash); err != nil {
+					return err
+				}
+				if hash != "" {
+					if _, err := tx.ExecContext(ctx, `UPDATE accounts SET password_hash = '' WHERE id = ?`, accID); err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL`, ms, accID); err != nil {
+						return err
+					}
+					if err := audit(ctx, tx, "", accID, "account.password.disabled", "sso_link:"+p.Issuer, ms); err != nil {
+						return err
+					}
+				}
 			} else {
 				if !pol.AllowSignup {
 					var invites int
@@ -154,7 +152,7 @@ func (s *Service) LoginSSO(ctx context.Context, p SSOProfile, pol SSOPolicy, met
 				}
 				accID = newID()
 				if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(id, email, password_hash, name, locale, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-					accID, email, unusable, name, locale, ms); err != nil {
+					accID, email, "", name, locale, ms); err != nil {
 					return err // a concurrent signup of the same email: retry resolves it as a link
 				}
 				if err := insertOrbit(ctx, tx, orbitID, name, accID, dek, ms); err != nil {
