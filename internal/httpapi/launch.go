@@ -386,6 +386,12 @@ func (s *Server) pageInfo(w http.ResponseWriter, r *http.Request, v visitor) {
 			return
 		}
 		out["greeting"], out["variables"], out["variable_specs"] = app.Greeting, app.Variables, app.VariableSpecs
+		// A text generator has a form and one answer instead of a chat.
+		out["mode"] = app.Mode
+		if app.Mode == "completion" {
+			out["main_variable"] = app.MainVariable
+			out["batch_limit"] = studio.MaxBatchRows
+		}
 	} else {
 		form, err := s.d.Flows.LiveForm(r.Context(), v.page.OrbitID, v.page.ID)
 		if err != nil {

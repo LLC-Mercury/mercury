@@ -46,6 +46,9 @@ func (s *Service) Publish(ctx context.Context, orbitID, actor, id, notes string)
 	if a.Config.CredentialID == "" || a.Config.Model == "" {
 		return nil, ErrNotConfigured
 	}
+	if a.Config.Kind == KindCompletion && a.Config.Prompt == "" {
+		return nil, validation("prompt", "required", "write the prompt template first")
+	}
 	if !a.Changed {
 		return a, nil
 	}
@@ -171,6 +174,11 @@ type App struct {
 	Variables []string `json:"variables"`
 	// VariableSpecs says which are required, their types, defaults and options.
 	VariableSpecs []varspec.Spec `json:"variable_specs"`
+	// Mode is "completion" for a text generator (a form and one answer, no
+	// chat) and "chat" for everything else.
+	Mode string `json:"mode"`
+	// MainVariable is the form field a text generator searches knowledge with.
+	MainVariable string `json:"main_variable,omitempty"`
 }
 
 // Visitor identifies an end user: a public-link visitor or an API caller's user.
@@ -227,7 +235,11 @@ func (s *Service) AppInfo(ctx context.Context, v Visitor) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &App{Name: name, Greeting: greeting, Variables: specNames(rt.specs), VariableSpecs: rt.specs}, nil
+	app := &App{Name: name, Greeting: greeting, Variables: specNames(rt.specs), VariableSpecs: rt.specs, Mode: "chat"}
+	if rt.config.Kind == KindCompletion {
+		app.Mode, app.MainVariable, app.Greeting = "completion", MainVariable(rt.config, rt.specs), ""
+	}
+	return app, nil
 }
 
 // AppChat runs one end-user turn against the live version.

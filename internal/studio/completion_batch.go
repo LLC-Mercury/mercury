@@ -1,0 +1,615 @@
+package studio
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"mercury/internal/varspec"
+)
+
+// Batch runs of a text generator: a CSV whose columns are the form's
+// variables, one run per row. The batch runs in the server (a bounded pool of
+// goroutines, not tied to the request that started it), keeps its progress
+// and results in completion_batches, and can be read, stopped and downloaded
+// as CSV by the visitor who started it.
+
+const (
+	// MaxBatchRows is the most rows one batch may have.
+	MaxBatchRows = 200
+	// MaxBatchCSV is the most bytes of CSV a batch is made from.
+	MaxBatchCSV = 512 << 10
+	// batchWorkers is how many rows of one batch run at the same time.
+	batchWorkers = 3
+	// maxRunningBatches is how many batches this process runs at once; more
+	// wait for the caller to try again.
+	maxRunningBatches = 16
+	// maxBatchesKept is how many batches a visitor keeps for one app.
+	maxBatchesKept = 20
+	// excerptRunes is how much of an answer the progress view carries.
+	excerptRunes = 240
+)
+
+// Batch statuses.
+const (
+	BatchRunning     = "running"
+	BatchDone        = "done"
+	BatchStopped     = "stopped"
+	BatchInterrupted = "interrupted" // the server restarted while it ran
+)
+
+// Row statuses.
+const (
+	RowPending = "pending"
+	RowRunning = "running"
+	RowDone    = "done"
+	RowFailed  = "failed"
+	RowStopped = "stopped"
+)
+
+// ErrBatchBusy means the visitor already has a batch running, or the server is full of them.
+var ErrBatchBusy = errors.New("a batch is already running")
+
+// Batch is a batch run's progress.
+type Batch struct {
+	ID         string     `json:"id"`
+	Status     string     `json:"status"`
+	FileName   string     `json:"file_name"`
+	Total      int        `json:"total"`
+	Done       int        `json:"done"`
+	Failed     int        `json:"failed"`
+	Columns    []string   `json:"columns"`
+	CreatedAt  time.Time  `json:"created_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// BatchRow is one row of a batch. Answer is cut to a short excerpt in the
+// progress view; the CSV has all of it.
+type BatchRow struct {
+	Index   int               `json:"index"`
+	Inputs  map[string]string `json:"inputs"`
+	Status  string            `json:"status"`
+	Answer  string            `json:"answer,omitempty"`
+	Error   string            `json:"error,omitempty"`
+	Message string            `json:"message_id,omitempty"`
+}
+
+// BatchProgress is a batch with its rows.
+type BatchProgress struct {
+	Batch
+	Rows []BatchRow `json:"rows"`
+}
+
+// batchRegistry knows the batches running in this process.
+type batchRegistry struct {
+	mu      sync.Mutex
+	running map[string]context.CancelFunc
+}
+
+func (r *batchRegistry) add(id string, cancel context.CancelFunc) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.running) >= maxRunningBatches {
+		return false
+	}
+	if r.running == nil {
+		r.running = map[string]context.CancelFunc{}
+	}
+	r.running[id] = cancel
+	return true
+}
+
+func (r *batchRegistry) remove(id string) {
+	r.mu.Lock()
+	delete(r.running, id)
+	r.mu.Unlock()
+}
+
+func (r *batchRegistry) cancel(id string) bool {
+	r.mu.Lock()
+	c, ok := r.running[id]
+	r.mu.Unlock()
+	if ok {
+		c()
+	}
+	return ok
+}
+
+func (r *batchRegistry) has(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.running[id]
+	return ok
+}
+
+// ---- CSV ----
+
+func csvError(reason, msg string) error { return validation("file", reason, msg) }
+
+// ParseBatchCSV reads a batch's CSV. The first line names the columns: each
+// must be a variable of the form (case does not matter; other columns are
+// ignored), and every variable that is required and has no default must be
+// there. It returns the columns it uses, in the form's order, and one value
+// map per row. Rows that are entirely empty are skipped.
+func ParseBatchCSV(specs []varspec.Spec, data []byte) (columns []string, rows []map[string]string, err error) {
+	if len(data) > MaxBatchCSV {
+		return nil, nil, csvError("too_large", fmt.Sprintf("the CSV is larger than %d KB", MaxBatchCSV>>10))
+	}
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil, csvError("empty", "the CSV is empty")
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return nil, nil, csvError("bad_csv", "the file is not a text CSV")
+	}
+	r := csv.NewReader(bytes.NewReader(data))
+	r.Comma = sniffDelimiter(data)
+	r.FieldsPerRecord = -1
+	r.ReuseRecord = false
+	head, err := r.Read()
+	if err != nil {
+		return nil, nil, csvError("bad_csv", "cannot read the first line: "+csvErrText(err))
+	}
+	byName := map[string]string{}
+	for _, sp := range specs {
+		byName[strings.ToLower(sp.Name)] = sp.Name
+	}
+	col := map[int]string{} // CSV column -> variable
+	have := map[string]bool{}
+	for i, h := range head {
+		name, ok := byName[strings.ToLower(strings.TrimSpace(h))]
+		if !ok {
+			continue
+		}
+		if have[name] {
+			return nil, nil, csvError("duplicate_column", "the column "+name+" appears twice")
+		}
+		col[i], have[name] = name, true
+	}
+	if len(have) == 0 {
+		return nil, nil, csvError("no_columns", "no column of the CSV is a field of the form")
+	}
+	for _, sp := range specs {
+		if sp.Required && sp.Default == "" && !have[sp.Name] {
+			return nil, nil, csvError("missing_column", "the required column "+sp.Name+" is missing")
+		}
+		if have[sp.Name] {
+			columns = append(columns, sp.Name)
+		}
+	}
+	for {
+		rec, err := r.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, nil, csvError("bad_csv", csvErrText(err))
+		}
+		row := map[string]string{}
+		filled := false
+		for i, name := range col {
+			if i < len(rec) {
+				row[name] = strings.TrimSpace(rec[i])
+				filled = filled || row[name] != ""
+			}
+		}
+		if !filled {
+			continue
+		}
+		if len(rows) >= MaxBatchRows {
+			return nil, nil, csvError("too_many_rows", fmt.Sprintf("a batch has at most %d rows", MaxBatchRows))
+		}
+		rows = append(rows, row)
+	}
+	if len(rows) == 0 {
+		return nil, nil, csvError("no_rows", "the CSV has a header but no rows")
+	}
+	return columns, rows, nil
+}
+
+func csvErrText(err error) string {
+	var pe *csv.ParseError
+	if errors.As(err, &pe) {
+		return fmt.Sprintf("line %d: %s", pe.StartLine, strings.TrimPrefix(pe.Err.Error(), "parse error: "))
+	}
+	return err.Error()
+}
+
+// sniffDelimiter picks the separator from the first line: spreadsheets in
+// some locales write ";" or tabs.
+func sniffDelimiter(data []byte) rune {
+	line := data
+	if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
+		line = data[:i]
+	}
+	best, n := ',', bytes.Count(line, []byte(","))
+	for _, d := range []rune{';', '\t'} {
+		if c := bytes.Count(line, []byte(string(d))); c > n {
+			best, n = d, c
+		}
+	}
+	return best
+}
+
+// BatchTemplateCSV is the CSV to fill in: a header of the form's variables
+// and one example line (a default, or the first option).
+func BatchTemplateCSV(specs []varspec.Spec) string {
+	head := make([]string, len(specs))
+	ex := make([]string, len(specs))
+	for i, sp := range specs {
+		head[i] = sp.Name
+		switch {
+		case sp.Default != "":
+			ex[i] = sp.Default
+		case sp.Kind() == varspec.TypeSelect && len(sp.Options) > 0:
+			ex[i] = sp.Options[0]
+		case sp.Kind() == varspec.TypeNumber:
+			ex[i] = "1"
+		}
+	}
+	var b bytes.Buffer
+	b.WriteString("\xef\xbb\xbf")
+	w := csv.NewWriter(&b)
+	w.UseCRLF = true
+	_ = w.Write(head)
+	_ = w.Write(ex)
+	w.Flush()
+	return b.String()
+}
+
+// WriteBatchCSV writes a batch's results: the form's columns, the generated
+// text, the status and the error. A cell that a spreadsheet would read as a
+// formula gets a leading apostrophe.
+func WriteBatchCSV(w io.Writer, b *Batch, rows []BatchRow) error {
+	out := csv.NewWriter(w)
+	out.UseCRLF = true
+	if _, err := io.WriteString(w, "\xef\xbb\xbf"); err != nil {
+		return err
+	}
+	head := append(append([]string{}, b.Columns...), "result", "status", "error")
+	if err := out.Write(head); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		rec := make([]string, 0, len(head))
+		for _, c := range b.Columns {
+			rec = append(rec, csvSafe(r.Inputs[c]))
+		}
+		rec = append(rec, csvSafe(r.Answer), r.Status, csvSafe(r.Error))
+		if err := out.Write(rec); err != nil {
+			return err
+		}
+	}
+	out.Flush()
+	return out.Error()
+}
+
+func csvSafe(v string) string {
+	if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+		return "'" + v
+	}
+	return v
+}
+
+// ---- starting, running ----
+
+// StartBatch checks the rows against the form and starts running them in the
+// background. Rows that do not fit their field are recorded as failed and not
+// run. One batch per visitor and app runs at a time.
+func (s *Service) StartBatch(ctx context.Context, v Visitor, fileName string, columns []string, rows []map[string]string) (*BatchProgress, error) {
+	rt, err := s.endUser(ctx, v)
+	if err != nil {
+		return nil, err
+	}
+	if rt.config.Kind != KindCompletion {
+		return nil, errNotTextGenerator()
+	}
+	if len(rows) == 0 || len(rows) > MaxBatchRows {
+		return nil, csvError("too_many_rows", fmt.Sprintf("a batch has 1 to %d rows", MaxBatchRows))
+	}
+	if rt.config.CredentialID == "" || rt.config.Model == "" {
+		return nil, ErrNotConfigured
+	}
+	o := owner{endUser: v.user, source: v.source()}
+	var running int
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM completion_batches WHERE assistant_id = ? AND end_user = ? AND status = ?`,
+		rt.assistantID, o.endUser, BatchRunning).Scan(&running); err != nil {
+		return nil, err
+	}
+	if running > 0 {
+		// A batch that a restart cut off does not block the next one.
+		list, err := s.visitorBatches(ctx, rt.assistantID, o.endUser)
+		if err != nil {
+			return nil, err
+		}
+		running = 0
+		for _, b := range list {
+			if b.Status == BatchRunning {
+				running++
+			}
+		}
+		if running > 0 {
+			return nil, ErrBatchBusy
+		}
+	}
+
+	id := newID()
+	bctx, cancel := context.WithCancel(context.Background())
+	if !s.batches.add(id, cancel) {
+		cancel()
+		return nil, ErrBatchBusy
+	}
+	colsJSON, _ := json.Marshal(columns)
+	now := s.now()
+	b := &BatchProgress{Batch: Batch{ID: id, Status: BatchRunning, FileName: truncateRunes(fileName, 200), Total: len(rows), Columns: columns, CreatedAt: now}}
+	pending := make([]int, 0, len(rows))
+	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO completion_batches(id, orbit_id, assistant_id, end_user, source, file_name, status, total, done, failed, columns_json, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`, id, rt.orbitID, rt.assistantID, o.endUser, o.source, b.FileName, BatchRunning, len(rows), string(colsJSON), now.UnixMilli()); err != nil {
+			return err
+		}
+		for i, row := range rows {
+			status, msg := RowPending, ""
+			if _, err := varspec.Resolve(rt.specs, row); err != nil {
+				status, msg = RowFailed, err.Error()
+				b.Done++
+				b.Failed++
+			} else {
+				pending = append(pending, i)
+			}
+			in, _ := json.Marshal(row)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO completion_batch_rows(batch_id, idx, inputs_json, status, error) VALUES (?, ?, ?, ?, ?)`,
+				id, i, string(in), status, msg); err != nil {
+				return err
+			}
+			b.Rows = append(b.Rows, BatchRow{Index: i, Inputs: row, Status: status, Error: msg})
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE completion_batches SET done = ?, failed = ? WHERE id = ?`, b.Done, b.Failed, id)
+		return err
+	})
+	if err != nil {
+		cancel()
+		s.batches.remove(id)
+		return nil, err
+	}
+	s.pruneBatches(ctx, rt.assistantID, o.endUser)
+	go s.runBatch(bctx, cancel, *rt, o, id, rows, pending)
+	return b, nil
+}
+
+// runBatch runs the rows with a few workers and records each result as it comes.
+func (s *Service) runBatch(ctx context.Context, cancel context.CancelFunc, rt runtime, o owner, id string, rows []map[string]string, pending []int) {
+	defer cancel()
+	defer s.batches.remove(id)
+	work := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < min(batchWorkers, max(len(pending), 1)); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range work {
+				s.runBatchRow(ctx, rt, o, id, i, rows[i])
+			}
+		}()
+	}
+feed:
+	for _, i := range pending {
+		select {
+		case work <- i:
+		case <-ctx.Done():
+			break feed
+		}
+	}
+	close(work)
+	wg.Wait()
+
+	// Whatever never started was stopped.
+	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer stop()
+	res, err := s.db.W.ExecContext(save, `UPDATE completion_batch_rows SET status = ? WHERE batch_id = ? AND status = ?`, RowStopped, id, RowPending)
+	skipped := int64(0)
+	if err == nil {
+		skipped, _ = res.RowsAffected()
+	}
+	status := BatchDone
+	if ctx.Err() != nil || skipped > 0 {
+		status = BatchStopped
+	}
+	_, _ = s.db.W.ExecContext(save, `UPDATE completion_batches SET status = ?, finished_at = ? WHERE id = ?`, status, s.now().UnixMilli(), id)
+}
+
+func (s *Service) runBatchRow(ctx context.Context, rt runtime, o owner, id string, idx int, inputs map[string]string) {
+	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer stop()
+	if ctx.Err() != nil {
+		return
+	}
+	_, _ = s.db.W.ExecContext(save, `UPDATE completion_batch_rows SET status = ? WHERE batch_id = ? AND idx = ?`, RowRunning, id, idx)
+	res, err := s.run(ctx, rt, o, ChatInput{Inputs: inputs}, func(string, string) error { return nil }, func(string) error { return nil })
+	status, answer, msg, msgID := RowDone, "", "", ""
+	if res != nil {
+		answer, msgID = res.Answer, res.MessageID
+		switch res.Status {
+		case "stopped":
+			status = RowStopped
+		case "error":
+			status = RowFailed
+		}
+	}
+	if err != nil && status == RowDone {
+		status = RowFailed
+	}
+	if status == RowFailed {
+		msg = batchErrorText(err)
+	}
+	failed := 0
+	if status == RowFailed {
+		failed = 1
+	}
+	finished := 1
+	if status == RowStopped {
+		finished = 0
+	}
+	_, _ = s.db.W.ExecContext(save, `UPDATE completion_batch_rows SET status = ?, answer = ?, error = ?, message_id = ? WHERE batch_id = ? AND idx = ?`,
+		status, answer, msg, msgID, id, idx)
+	_, _ = s.db.W.ExecContext(save, `UPDATE completion_batches SET done = done + ?, failed = failed + ? WHERE id = ?`, finished, failed, id)
+}
+
+// batchErrorText is what a row records about its failure: a code, never the
+// provider's own words (the visitor of a public page may read it).
+func batchErrorText(err error) string {
+	var pf *ProviderFailure
+	var ve *varspec.Error
+	switch {
+	case err == nil:
+		return "error"
+	case errors.As(err, &pf):
+		return pf.Code
+	case errors.As(err, &ve):
+		return ve.Error()
+	case errors.Is(err, ErrSpendLimit):
+		return "spend_limit_reached"
+	case errors.Is(err, ErrNotConfigured):
+		return "assistant_not_configured"
+	default:
+		return "error"
+	}
+}
+
+// ---- reading ----
+
+func (s *Service) scanBatch(r scanner) (*Batch, error) {
+	var b Batch
+	var cols string
+	var created int64
+	var finished *int64
+	if err := r.Scan(&b.ID, &b.Status, &b.FileName, &b.Total, &b.Done, &b.Failed, &cols, &created, &finished); err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(cols), &b.Columns)
+	if b.Columns == nil {
+		b.Columns = []string{}
+	}
+	b.CreatedAt = time.UnixMilli(created)
+	if finished != nil {
+		t := time.UnixMilli(*finished)
+		b.FinishedAt = &t
+	}
+	return &b, nil
+}
+
+const batchColumns = `id, status, file_name, total, done, failed, columns_json, created_at, finished_at`
+
+// settleBatch marks a batch that claims to run but is not running in this
+// process (the server was restarted) as interrupted.
+func (s *Service) settleBatch(ctx context.Context, b *Batch) {
+	if b.Status != BatchRunning || s.batches.has(b.ID) {
+		return
+	}
+	now := s.now()
+	_, _ = s.db.W.ExecContext(ctx, `UPDATE completion_batch_rows SET status = ? WHERE batch_id = ? AND status IN (?, ?)`, RowStopped, b.ID, RowPending, RowRunning)
+	_, _ = s.db.W.ExecContext(ctx, `UPDATE completion_batches SET status = ?, finished_at = ? WHERE id = ? AND status = ?`, BatchInterrupted, now.UnixMilli(), b.ID, BatchRunning)
+	b.Status, b.FinishedAt = BatchInterrupted, &now
+}
+
+func (s *Service) visitorBatches(ctx context.Context, assistantID, endUser string) ([]Batch, error) {
+	rows, err := s.db.R.QueryContext(ctx, `SELECT `+batchColumns+` FROM completion_batches
+		WHERE assistant_id = ? AND end_user = ? ORDER BY created_at DESC, id DESC LIMIT ?`, assistantID, endUser, maxBatchesKept)
+	if err != nil {
+		return nil, err
+	}
+	var out []Batch
+	for rows.Next() {
+		b, err := s.scanBatch(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, *b)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		s.settleBatch(ctx, &out[i])
+	}
+	if out == nil {
+		out = []Batch{}
+	}
+	return out, nil
+}
+
+// pruneBatches keeps the visitor's newest batches for the app.
+func (s *Service) pruneBatches(ctx context.Context, assistantID, endUser string) {
+	_, _ = s.db.W.ExecContext(ctx, `DELETE FROM completion_batches WHERE assistant_id = ? AND end_user = ? AND id NOT IN (
+		SELECT id FROM completion_batches WHERE assistant_id = ? AND end_user = ? ORDER BY created_at DESC, id DESC LIMIT ?)`,
+		assistantID, endUser, assistantID, endUser, maxBatchesKept)
+}
+
+// AppBatches lists the visitor's recent batches for the app, newest first.
+func (s *Service) AppBatches(ctx context.Context, v Visitor) ([]Batch, error) {
+	rt, err := s.endUser(ctx, v)
+	if err != nil {
+		return nil, err
+	}
+	return s.visitorBatches(ctx, rt.assistantID, v.user)
+}
+
+// AppBatch returns one of the visitor's batches with its rows. Answers are
+// cut to an excerpt unless full is set.
+func (s *Service) AppBatch(ctx context.Context, v Visitor, id string, full bool) (*BatchProgress, error) {
+	rt, err := s.endUser(ctx, v)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.scanBatch(s.db.R.QueryRowContext(ctx, `SELECT `+batchColumns+` FROM completion_batches WHERE id = ? AND assistant_id = ? AND end_user = ?`,
+		id, rt.assistantID, v.user))
+	if err != nil {
+		return nil, notFound(err)
+	}
+	s.settleBatch(ctx, b)
+	rows, err := s.db.R.QueryContext(ctx, `SELECT idx, inputs_json, status, answer, error, message_id FROM completion_batch_rows WHERE batch_id = ? ORDER BY idx`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	p := &BatchProgress{Batch: *b, Rows: []BatchRow{}}
+	for rows.Next() {
+		var r BatchRow
+		var in string
+		if err := rows.Scan(&r.Index, &in, &r.Status, &r.Answer, &r.Error, &r.Message); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(in), &r.Inputs)
+		if !full {
+			r.Answer = truncateRunes(r.Answer, excerptRunes)
+		}
+		p.Rows = append(p.Rows, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(p.Rows, func(i, j int) bool { return p.Rows[i].Index < p.Rows[j].Index })
+	return p, nil
+}
+
+// AppStopBatch stops the visitor's running batch: rows that have not started
+// are not run, and rows being answered are cut short.
+func (s *Service) AppStopBatch(ctx context.Context, v Visitor, id string) error {
+	p, err := s.AppBatch(ctx, v, id, false)
+	if err != nil {
+		return err
+	}
+	s.batches.cancel(p.ID)
+	return nil
+}

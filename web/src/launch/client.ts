@@ -11,6 +11,7 @@ import {
   type FlowRunResult,
 } from "../api";
 import type { VarSpec } from "../components/VarForm";
+import { completionEvents, type BatchInfo, type BatchProgress, type CompletionBody, type CompletionHandlers } from "../textgen/textGenApi";
 
 export type Accent = "mercury" | "ocean" | "forest" | "amber" | "rose" | "violet" | "graphite";
 export const accents: Accent[] = ["mercury", "ocean", "forest", "amber", "rose", "violet", "graphite"];
@@ -68,6 +69,12 @@ export type PageInfo = {
   variables?: string[];
   /** The variables with their declarations: required, type, default, options. */
   variable_specs?: VarSpec[];
+  /** "completion" is a text generator: a form and one answer instead of a chat. */
+  mode?: "chat" | "completion";
+  /** The form field a text generator searches its knowledge with. */
+  main_variable?: string;
+  /** The most rows a text generator's batch may have. */
+  batch_limit?: number;
   inputs?: InputField[];
   /** Which speech models the page has; the models themselves stay private. */
   voice?: { tts: boolean; stt: boolean };
@@ -234,6 +241,15 @@ async function pageFetch<T>(method: string, path: string, body?: unknown): Promi
   return readResponse<T>(res);
 }
 
+/** pageText reads a text answer (a CSV) of a public page, with its suggested file name. */
+async function pageText(path: string): Promise<{ text: string; name: string }> {
+  const res = await fetch(path, { headers: visitorHeaders(), credentials: "same-origin" });
+  remember(res);
+  if (!res.ok) await readResponse(res);
+  const m = /filename="?([^";]+)"?/.exec(res.headers.get("Content-Disposition") ?? "");
+  return { text: await res.text(), name: m ? m[1] : "results.csv" };
+}
+
 /** pageBlob posts something other than JSON and reads a JSON or audio answer. */
 async function pageBlob(path: string, body: BodyInit, contentType: string): Promise<Response> {
   const res = await fetch(path, {
@@ -368,8 +384,19 @@ export function pageClient(code: string) {
     },
   };
 
+  // A text generator: one run per request, and batches of rows from a CSV.
+  const completion = {
+    run: (body: CompletionBody, on: CompletionHandlers, signal: AbortSignal) => pageEvents(`${base}/completion`, body, signal, completionEvents(on)),
+    batches: () => pageFetch<{ data: BatchInfo[]; limits: { rows: number; csv_kb: number } }>("GET", `${base}/completion/batches`),
+    startBatch: (fileName: string, csv: string) => pageFetch<BatchProgress>("POST", `${base}/completion/batches`, { file_name: fileName, csv }),
+    batch: (id: string) => pageFetch<BatchProgress>("GET", `${base}/completion/batches/${id}`),
+    stopBatch: (id: string) => pageFetch<void>("POST", `${base}/completion/batches/${id}/stop`, {}),
+    results: (id: string) => pageText(`${base}/completion/batches/${id}/results.csv`),
+  };
+
   return {
     info: () => pageFetch<PageInfo>("GET", base),
+    completion,
     chat,
     flowChat,
     run,

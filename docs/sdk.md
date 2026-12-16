@@ -28,6 +28,7 @@
 | --- | --- |
 | `GET /api/v1/service/app` | `{name, greeting, variables[], variable_specs[]}` — имя, приветствие, имена переменных инструкции и их описания (`name`, `label`, `type`, `required`, `default`, `options`) |
 | `POST /api/v1/service/chat` | вопрос; ответ потоком SSE (по умолчанию) или одним JSON |
+| `POST /api/v1/service/completion` | генератор текста: `{inputs: {поле: значение}, user?, variation_of?, stream?}`; один результат, потоком SSE (по умолчанию) или одним JSON. `GET /service/app` у такого приложения возвращает `mode: "completion"` |
 | `GET /api/v1/service/conversations?user=…` | `{data: [{id, title, inputs, created_at, updated_at}]}` — до 100, свежие сверху |
 | `GET /api/v1/service/conversations/{id}/messages?user=…` | `{data: [{id, query, answer, status, model, tokens_in, tokens_out, latency_ms, cost, citations?, steps?, created_at, …}]}` — по порядку, до 1000 |
 | `DELETE /api/v1/service/conversations/{id}?user=…` | удалить разговор, `204` |

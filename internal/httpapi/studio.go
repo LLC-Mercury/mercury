@@ -34,6 +34,7 @@ func (s *Server) registerStudio(api routeMux) {
 	api.HandleFunc("PUT /api/v1/orbits/{orbitID}/settings", s.authed(s.putSettings))
 	s.registerPublish(api)
 	s.registerAgents(api)
+	s.registerCompletion(api)
 	s.registerSpend(api)
 }
 
@@ -68,6 +69,8 @@ func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) 
 		writeError(w, http.StatusUnprocessableEntity, "agent_step_limit", err.Error())
 	case errors.Is(err, studio.ErrNotPublished):
 		writeError(w, http.StatusConflict, "assistant_not_published", "publish the assistant first")
+	case errors.Is(err, studio.ErrBatchBusy):
+		writeError(w, http.StatusConflict, "batch_running", "a batch is already running: wait for it or stop it first")
 	case errors.Is(err, studio.ErrBadAPIKey):
 		writeError(w, http.StatusUnauthorized, "invalid_api_key", "the API key is invalid or revoked")
 	default:
@@ -144,8 +147,9 @@ func (s *Server) listAssistants(w http.ResponseWriter, r *http.Request) {
 		s.studioError(w, r, err)
 		return
 	}
-	// ?kind=assistant or ?kind=agent narrows the list; without it, both come back.
-	if k := r.URL.Query().Get("kind"); k == "assistant" || k == studio.KindAgent {
+	// ?kind=assistant, ?kind=agent or ?kind=completion (a text generator)
+	// narrows the list; without it, all come back.
+	if k := r.URL.Query().Get("kind"); k == "assistant" || k == studio.KindAgent || k == studio.KindCompletion {
 		list = studio.FilterKind(list, k)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": list})
