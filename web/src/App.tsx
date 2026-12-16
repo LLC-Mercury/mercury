@@ -11,7 +11,7 @@ import { Auth } from "./pages/Auth";
 import { InvitePage } from "./pages/InvitePage";
 import { PublicApp } from "./launch/PublicApp";
 import { NotFound, NotFoundPage } from "./router/NotFound";
-import { navigate, orbitPath, safeNext, useRoute, useTitle } from "./router";
+import { legacyRedirect, navigate, orbitPath, safeNext, useRoute, useTitle } from "./router";
 import { loadMeta, takeSignInReturn } from "./signin";
 import { useTheme } from "./theme";
 
@@ -89,6 +89,12 @@ function Console() {
   const route = useRoute();
   useTitle(route.kind === "account" ? at.account : route.kind === "operator" ? bt.opTab : null);
 
+  // An address of the earlier console (/o/x/assistants/a1/site, /o/x/members ...) moves to its new place.
+  const moved = route.kind === "missing" ? legacyRedirect(route.path) : null;
+  useEffect(() => {
+    if (moved) navigate(moved, { replace: true });
+  }, [moved]);
+
   const leaveInvite = (orbitId?: string) => {
     navigate(orbitId ? orbitPath(orbitId) : "/", { replace: true });
     setInvite(null);
@@ -113,7 +119,7 @@ function Console() {
     if (dest) navigate(dest, { replace: true });
   }, [signedIn, invite]);
 
-  if (state.phase === "loading") {
+  if (state.phase === "loading" || moved) {
     return (
       <div className="splash" aria-busy="true">
         <Droplet size={96} />
@@ -176,7 +182,7 @@ function Console() {
   // The orbit console builds its own sidebar (it knows the sections); other pages get a plain one.
   if (route.kind === "account" || route.kind === "operator" || route.kind === "missing") {
     return (
-      <Shell user={shell} groups={[]} plain>
+      <Shell user={shell} items={[]} plain>
         {notice}
         <Suspense fallback={splash}>
           {route.kind === "account" ? (

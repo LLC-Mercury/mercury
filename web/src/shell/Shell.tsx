@@ -3,14 +3,16 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import type { Account } from "../api";
 import { useBillingText } from "../billing/strings";
 import { useI18n } from "../i18n";
-import { Link, useRoute } from "../router";
+import { Link, useRoute, useSearch } from "../router";
 import { useTheme } from "../theme";
 import { Icon, ThemeIcon, type IconName } from "./icons";
+import { Menu, type MenuItem } from "./Menu";
 import { useShellText } from "./shellStrings";
 import "./shell.css";
 
 export type NavItem = { id: string; to: string; label: string; icon: IconName; count?: number };
-export type NavGroup = { id: string; label: string; items: NavItem[] };
+/** A published web app of the orbit: its name and the address of its public page. */
+export type WebApp = { id: string; name: string; url: string };
 
 /** What the sidebar's bottom area needs about the signed-in person. */
 export type ShellUser = {
@@ -55,8 +57,13 @@ function readPref(kind: keyof typeof storeKey): boolean {
  */
 export function Shell(props: {
   user: ShellUser;
-  groups: NavGroup[];
+  /** The main menu. Empty on pages that have none. */
+  items: NavItem[];
   activeId?: string;
+  /** The orbit's published apps, listed under the menu; the block is hidden when there are none. */
+  webApps?: WebApp[];
+  /** Mercury's version, when the server told it. */
+  version?: string;
   /** The orbit switcher, given whether the sidebar is an icon rail. */
   switcher?: (rail: boolean) => ReactNode;
   /** A link back to the orbits, for pages that have no sections of their own. */
@@ -68,10 +75,11 @@ export function Shell(props: {
   itemMode?: boolean;
   children: ReactNode;
 }) {
-  const { user, groups, activeId, switcher, plain, title, crumb, live, itemMode = false, children } = props;
+  const { user, items, activeId, webApps = [], version, switcher, plain, title, crumb, live, itemMode = false, children } = props;
   const { t, lang, setLang } = useI18n();
   const st = useShellText();
   const bt = useBillingText();
+  const search = useSearch().toString();
   const { choice, cycle } = useTheme();
   const route = useRoute();
   const narrow = useNarrow();
@@ -97,7 +105,7 @@ export function Shell(props: {
   };
 
   // Navigating, or growing past the breakpoint, closes the drawer.
-  useEffect(() => setDrawer(false), [route, narrow]);
+  useEffect(() => setDrawer(false), [route, search, narrow]);
 
   useEffect(() => {
     if (open) {
@@ -130,7 +138,16 @@ export function Shell(props: {
     </Link>
   );
 
-  const hasSections = groups.length > 0;
+  const accountItems: MenuItem[] = [
+    { id: "account", label: st.account, icon: "account", to: user.accountTo },
+    ...(user.operatorTo ? [{ id: "operator", label: bt.opTab, icon: "operator", to: user.operatorTo } as const] : []),
+    { id: "sep1", separator: true },
+    { id: "theme", label: themeLabel, iconNode: <ThemeIcon choice={choice} />, onClick: cycle },
+    { id: "lang", label: t.language, icon: "language", onClick: () => setLang(lang === "ru" ? "en" : "ru"), hint: lang === "ru" ? "EN" : "RU" },
+    { id: "sep2", separator: true },
+    { id: "out", label: t.signOut, icon: "signout", onClick: user.onSignOut },
+  ];
+  const helpItems: MenuItem[] = [{ id: "about", label: version ? st.version(version) : st.poweredBy, icon: "help", disabled: true }];
 
   return (
     <div className={`shell${rail ? " is-rail" : ""}${itemMode ? " is-item" : ""}`}>
@@ -155,75 +172,77 @@ export function Shell(props: {
         <div className="side-scroll">
           <nav aria-label={st.navLabel}>
             {plain && <ul className="side-list">{<li>{row("/", "orbit", st.toOrbits)}</li>}</ul>}
-            {hasSections &&
-              groups.map((g) => (
-                <div className="side-group" role="group" aria-labelledby={`side-g-${g.id}`} key={g.id}>
-                  <p id={`side-g-${g.id}`} className={labelClass("side-group-title")}>
-                    {g.label}
-                  </p>
-                  <ul className="side-list">
-                    {g.items.map((it) => {
-                      const active = it.id === activeId;
-                      return (
-                        <li key={it.id}>
-                          <Link className="side-link" to={it.to} aria-current={active ? "page" : undefined} {...lbl(it.label)}>
-                            {active && (
-                              <m.span
-                                className="side-rule"
-                                layoutId="side-rule"
-                                aria-hidden="true"
-                                transition={{ type: "spring", stiffness: 500, damping: 40 }}
-                              />
-                            )}
-                            <span className="side-ico">
-                              <Icon name={it.icon} />
-                              {rail && !!it.count && (
-                                <span className="side-pip" aria-hidden="true">
-                                  {it.count}
-                                </span>
-                              )}
+            {items.length > 0 && (
+              <ul className="side-list">
+                {items.map((it) => {
+                  const active = it.id === activeId;
+                  return (
+                    <li key={it.id}>
+                      <Link className="side-link" to={it.to} aria-current={active ? "page" : undefined} {...lbl(it.label)}>
+                        {active && (
+                          <m.span
+                            className="side-rule"
+                            layoutId="side-rule"
+                            aria-hidden="true"
+                            transition={{ type: "spring", stiffness: 500, damping: 40 }}
+                          />
+                        )}
+                        <span className="side-ico">
+                          <Icon name={it.icon} />
+                          {rail && !!it.count && (
+                            <span className="side-pip" aria-hidden="true">
+                              {it.count}
                             </span>
-                            <span className={labelClass("side-label")}>{it.label}</span>
-                            {!!it.count && <span className={rail ? "side-count sr-only" : "side-count"}>{it.count}</span>}
-                          </Link>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              ))}
+                          )}
+                        </span>
+                        <span className={labelClass("side-label")}>{it.label}</span>
+                        {!!it.count && <span className={rail ? "side-count sr-only" : "side-count"}>{it.count}</span>}
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </nav>
+
+          {webApps.length > 0 && (
+            <nav className="side-webapps" aria-labelledby="side-webapps-title">
+              <p id="side-webapps-title" className={labelClass("side-group-title")}>
+                {st.webApps}
+              </p>
+              <ul className="side-list">
+                {webApps.map((w) => (
+                  <li key={w.id}>
+                    <a className="side-link" href={w.url} target="_blank" rel="noreferrer" title={rail ? `${w.name}. ${st.webAppOpens}` : st.webAppOpens}>
+                      <span className="side-ico">
+                        <Icon name="site" />
+                      </span>
+                      <span className={labelClass("side-label")}>{w.name}</span>
+                      {!rail && (
+                        <span className="side-ext">
+                          <Icon name="external" />
+                        </span>
+                      )}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </nav>
+          )}
         </div>
 
         <div className="side-foot">
-          <Link className="side-link" to={user.accountTo} {...lbl(user.account.name)}>
+          <Menu items={accountItems} place="up" align="start" className="side-btn side-account" label={st.accountMenu} title={rail ? user.account.name : undefined}>
             <span className="side-ico">
               <Icon name="account" />
             </span>
             <span className={labelClass("side-label")}>{user.account.name}</span>
-          </Link>
-          {user.operatorTo && row(user.operatorTo, "operator", bt.opTab)}
-          <div className="side-tools">
-            <button type="button" className="side-btn" onClick={cycle} title={themeLabel} aria-label={themeLabel}>
-              <span className="side-ico">
-                <ThemeIcon choice={choice} />
-              </span>
-            </button>
-            <button type="button" className="side-btn" onClick={() => setLang(lang === "ru" ? "en" : "ru")} {...lbl(t.language)}>
-              {rail ? (
-                <span className="side-ico">
-                  <Icon name="language" />
-                </span>
-              ) : null}
-              <span className={labelClass("side-label")}>{t.language}</span>
-            </button>
-            <button type="button" className="side-btn" onClick={user.onSignOut} {...lbl(t.signOut)}>
-              <span className="side-ico">
-                <Icon name="signout" />
-              </span>
-              <span className={labelClass("side-label")}>{t.signOut}</span>
-            </button>
-          </div>
+          </Menu>
+          <Menu items={helpItems} place="up" align="end" className="side-btn side-help" label={st.helpMenu}>
+            <span className="side-ico">
+              <Icon name="help" />
+            </span>
+          </Menu>
         </div>
       </aside>
 

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "re
 import { Link, navigate } from "../router";
 import { useNarrow } from "./Shell";
 import { Icon, type IconName } from "./icons";
+import { Menu, type MenuItem } from "./Menu";
 import { useShellText } from "./shellStrings";
 
 export type AppSection = { id: string; to: string; label: string; icon: IconName };
@@ -16,6 +17,8 @@ export type AppNavProps = {
   kind: string;
   status?: { live: boolean; label: string };
   sections: AppSection[];
+  /** The "⋯" menu: what can be done to the app itself (rename, export, delete). Absent: no menu. */
+  menu?: MenuItem[];
   activeId: string;
   navLabel: string;
 };
@@ -35,7 +38,7 @@ function readCollapsed(): boolean {
  * 900px it is a horizontal strip below the slim top bar (see shell.css).
  */
 export function AppNav(props: AppNavProps) {
-  const { back, glyph, name, kind, status, sections, activeId, navLabel } = props;
+  const { back, glyph, name, kind, status, sections, menu, activeId, navLabel } = props;
   const st = useShellText();
   const [collapsed, setCollapsed] = useState(readCollapsed);
   // The strip under 900px always shows labels.
@@ -83,6 +86,11 @@ export function AppNav(props: AppNavProps) {
           </span>
           <span className={labelClass("side-label")}>{back.label}</span>
         </Link>
+        {menu && menu.length > 0 && (
+          <Menu items={menu} className="side-icon-btn app-more" label={st.appActions} align="start">
+            <Icon name="more" />
+          </Menu>
+        )}
         <button type="button" className="side-icon-btn app-collapse" onClick={toggle} aria-expanded={!rail} aria-label={rail ? st.expandApp : st.collapseApp} title={rail ? st.expandApp : st.collapseApp}>
           <Icon name="panel" />
         </button>

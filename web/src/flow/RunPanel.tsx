@@ -5,7 +5,7 @@ import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { fmtMs, Glyph } from "./NodeCard";
 import { useFlowText, type FlowText } from "./strings";
-import { navigate, orbitPath, useRoute } from "../router";
+import { setQuery as setAddressQuery, useSearch } from "../router";
 import { VarInspector } from "./VarInspector";
 import { OpenWaits, RunWaits } from "./Waits";
 
@@ -29,17 +29,12 @@ export function RunPanel(props: {
   const { orbitId, flow, graph, blocked, beforeRun, view, onView, onFocusNode, canRespond = false } = props;
   const ft = useFlowText();
   const { t } = useI18n();
-  // The history (and the run opened in it) is in the URL; the other two tabs are local.
-  const route = useRoute();
-  const [localTab, setLocalTab] = useState<"run" | "vars">("run");
-  const inHistory = route.kind === "orbit" && route.view === "runs";
-  const tab: "run" | "history" | "vars" = inHistory ? "history" : localTab;
-  const flowPath = orbitPath(orbitId, "flows", flow.id);
-  const setTab = (next: "run" | "history" | "vars") => {
-    if (next === "history") return navigate(`${flowPath}/runs`);
-    setLocalTab(next);
-    if (inHistory) navigate(flowPath);
-  };
+  // The open tab and the run opened in the history are in the address (?panel=history&run=...),
+  // so a reload or a shared link keeps them.
+  const search = useSearch();
+  const panel = search.get("panel");
+  const tab: "run" | "history" | "vars" = panel === "history" || panel === "vars" ? panel : "run";
+  const setTab = (next: "run" | "history" | "vars") => setAddressQuery({ panel: next === "run" ? null : next, run: null }, { replace: true });
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [runId, setRunId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -208,8 +203,8 @@ export function RunPanel(props: {
           orbitId={orbitId}
           flowId={flow.id}
           ft={ft}
-          runId={route.kind === "orbit" ? (route.run ?? null) : null}
-          onSelect={(id) => navigate(`${flowPath}/runs/${encodeURIComponent(id)}`)}
+          runId={search.get("run")}
+          onSelect={(id) => setAddressQuery({ panel: "history", run: id }, { replace: true })}
           onOpen={(d) => onView({ nodes: d.nodes, result: d, live: false })}
           view={view}
           onFocusNode={onFocusNode}

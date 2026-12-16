@@ -14,45 +14,43 @@ import {
   type Provider,
 } from "../api";
 import { AssistantStudio } from "./AssistantStudio";
-import { Assistants } from "./Assistants";
+import { AgentsHome } from "./AgentsHome";
 import { Connectors } from "./Connectors";
-import { Flows } from "./Flows";
+import { Home } from "./Home";
+import { Integrations, type IntegrationSection } from "./Integrations";
 import { Libraries } from "./Libraries";
 import { LibraryPage } from "./LibraryPage";
+import { MarketplaceHome } from "./MarketplaceHome";
+import { SnippetsPage } from "./SnippetsPage";
 import { Providers } from "./Providers";
-import { Spend } from "./Spend";
-import { Audit } from "./Audit";
-import { PlanTab } from "../billing/PlanTab";
-import { useBillingText } from "../billing/strings";
-import { useAuditText } from "./auditStrings";
-import { Members } from "./Members";
-import { OrbitSettings } from "./OrbitSettings";
-import { useAccountText } from "./accountStrings";
+import { SettingsDialog } from "./SettingsDialog";
+import { Studio } from "./Studio";
+import { TriggersOverview } from "./TriggersOverview";
+import { PlanChip } from "../billing/PlanChip";
 import { useOrbitPermissions, type OrbitPermissions } from "./permissions";
-import { Notifications } from "./Notifications";
-import { Shell, type NavGroup, type ShellUser } from "../shell/Shell";
+import { Shell, type NavItem, type ShellUser, type WebApp } from "../shell/Shell";
 import { CreateOrbit, OrbitSwitcher } from "../shell/OrbitSwitcher";
 import { useShellText } from "../shell/shellStrings";
-import type { IconName } from "../shell/icons";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { Droplet } from "../components/Droplet";
-import { ImportBlueprint } from "../launch/ImportBlueprint";
-import { useLaunchText } from "../launch/strings";
-import { TemplatesEntry } from "../templates/TemplatesEntry";
-import { TemplateGallery } from "../templates/Templates";
-import { navigate, orbitPath, useRoute, useTitle, type OrbitRoute, type Tab } from "../router";
+import { useAccountText } from "./accountStrings";
+import { appPath, navigate, orbitPath, integrationsPath, useRoute, useSearch, useTitle, type OrbitRoute, type Tab } from "../router";
 import { NotFound } from "../router/NotFound";
+import "./console.css";
 
 // The flow editor and its canvas library load only when a flow is opened.
 const FlowEditor = lazy(() => import("../flow/FlowEditor"));
-const Insights = lazy(() => import("../launch/Insights").then((x) => ({ default: x.Insights })));
 
 // Providers per orbit, kept from the last load so an item page opens without waiting for them.
 const providersSeen = new Map<string, Provider[]>();
 
 export function Orbits({ account, shell, notice }: { account: Account; shell: ShellUser; notice?: ReactNode }) {
   const { t } = useI18n();
+  const [version, setVersion] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    api.meta().then((m) => setVersion(m.version || undefined), () => undefined);
+  }, []);
   const route = useRoute();
   const [orbits, setOrbits] = useState<Orbit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -83,6 +81,7 @@ export function Orbits({ account, shell, notice }: { account: Account; shell: Sh
         orbits={orbits}
         account={account}
         shell={shell}
+        version={version}
         notice={notice}
         route={route.kind === "orbit" ? route : undefined}
         onCreated={created}
@@ -96,7 +95,7 @@ export function Orbits({ account, shell, notice }: { account: Account; shell: Sh
   }
 
   return (
-    <Shell user={shell} groups={[]} switcher={(rail) => <OrbitSwitcher orbits={orbits} current={null} rail={rail} onCreated={created} />}>
+    <Shell user={shell} items={[]} version={version} switcher={(rail) => <OrbitSwitcher orbits={orbits} current={null} rail={rail} onCreated={created} />}>
       {notice}
       <FirstRun orbits={orbits} missing={missingOrbit} error={error} onCreated={created} />
     </Shell>
@@ -140,10 +139,35 @@ function FirstRun(props: { orbits: Orbit[] | null; missing: boolean; error: stri
   );
 }
 
-/** A flow, an assistant or a library opened on a page of its own. */
-function ItemPage({ orbit, perms, route }: { orbit: Orbit; perms: OrbitPermissions; route: OrbitRoute }) {
-  const tab = route.tab as "assistants" | "flows" | "libraries";
+/** Which kind of app an id is. The lists tell it; an app that is not in them yet (just made) is asked for. */
+function useAppKind(orbitId: string, id: string, assistants: Assistant[], flows: Flow[]): "assistant" | "flow" | "none" | null {
+  const known = assistants.some((a) => a.id === id) ? "assistant" : flows.some((f) => f.id === id) ? "flow" : null;
+  const [asked, setAsked] = useState<{ id: string; kind: "assistant" | "flow" | "none" } | null>(null);
+  useEffect(() => {
+    if (known || !id) return;
+    let live = true;
+    api.assistant(orbitId, id).then(
+      () => live && setAsked({ id, kind: "assistant" }),
+      () =>
+        api.flow(orbitId, id).then(
+          () => live && setAsked({ id, kind: "flow" }),
+          () => live && setAsked({ id, kind: "none" }),
+        ),
+    );
+    return () => {
+      live = false;
+    };
+  }, [orbitId, id, known]);
+  return known ?? (asked?.id === id ? asked.kind : null);
+}
+
+/** An assistant, a flow or a knowledge base opened on a page of its own. */
+function ItemPage(props: { orbit: Orbit; perms: OrbitPermissions; route: OrbitRoute; assistants: Assistant[]; flows: Flow[] }) {
+  const { orbit, perms, route, assistants, flows } = props;
   const item = route.item!;
+  const isApp = route.tab === "apps";
+  const kind = useAppKind(orbit.id, isApp ? item : "", isApp ? assistants : [], isApp ? flows : []);
+  const area: Area = !isApp ? "libraries" : kind === "flow" ? "flows" : "assistants";
   const [providers, setProviders] = useState<Provider[] | null>(() => providersSeen.get(orbit.id) ?? null);
   useEffect(() => {
     api
@@ -151,64 +175,62 @@ function ItemPage({ orbit, perms, route }: { orbit: Orbit; perms: OrbitPermissio
       .then((p) => (providersSeen.set(orbit.id, p), setProviders(p)))
       .catch(() => setProviders((p) => p ?? []));
   }, [orbit.id]);
-  const back = orbitPath(orbit.id, tab);
-  const close = () => navigate(back);
-  // Logs and metrics of an app follow the same area as the orbit's Insights page.
+  const close = () => navigate(isApp ? orbitPath(orbit.id, "studio") : orbitPath(orbit.id, "knowledge"));
+  // Logs and metrics of an app follow the same area as the orbit's analytics.
   const insights = perms.can("launch") ? perms.orbitFor(orbit, "launch") : undefined;
 
-  if (!perms.can(tab)) {
+  const splash = (
+    <div className="splash" aria-busy="true">
+      <Droplet size={72} />
+    </div>
+  );
+  if (isApp && kind === "none") {
+    return (
+      <main className="shell-page">
+        <NotFound what="tab" back={orbitPath(orbit.id, "studio")} />
+      </main>
+    );
+  }
+  if (!perms.can(area) && !(isApp && kind === null)) {
     return (
       <main className="shell-page">
         <NotFound what="tab" back={orbitPath(orbit.id)} />
       </main>
     );
   }
-  const splash = (
-    <div className="splash" aria-busy="true">
-      <Droplet size={72} />
-    </div>
-  );
-  if (!providers) return splash;
-  const o = perms.orbitFor(orbit, tab);
-  if (tab === "libraries") return <LibraryPage orbit={o} libraryId={item} providers={providers} view={route.view} onClose={close} />;
-  if (tab === "flows") {
+  if (!providers || (isApp && kind === null)) return splash;
+  const o = perms.orbitFor(orbit, area);
+  if (!isApp) return <LibraryPage orbit={o} libraryId={item} providers={providers} view={route.view} onClose={close} />;
+  if (kind === "flow") {
     return (
       <Suspense fallback={splash}>
         <FlowEditor orbit={o} flowId={item} providers={providers} view={route.view} insights={insights} onClose={close} />
       </Suspense>
     );
   }
-  return (
-    <AssistantStudio
-      orbit={o}
-      assistantId={item}
-      providers={providers}
-      view={route.view}
-      insights={insights}
-      onClose={close}
-    />
-  );
+  return <AssistantStudio orbit={o} assistantId={item} providers={providers} view={route.view} insights={insights} onClose={close} />;
 }
 
-/** Data for one orbit, loaded once and shared by the sidebar (counts) and the open page. */
+/** Data for one orbit, loaded once and shared by the sidebar and the open page. */
 function OrbitWorkspace(props: {
   orbit: Orbit;
   orbits: Orbit[] | null;
   account: Account;
   shell: ShellUser;
+  version?: string;
   notice?: ReactNode;
   onCreated: (o: Orbit) => void;
   onLeft: () => void;
   onRoleChanged: () => void;
-  /** Absent on "/", where the first orbit is shown on its first section. */
+  /** Absent on "/", where the first orbit is shown on its home page. */
   route?: OrbitRoute;
 }) {
-  const { orbit, orbits, account, shell, notice, onCreated, onLeft, onRoleChanged, route } = props;
+  const { orbit, orbits, account, shell, version, notice, onCreated, onLeft, onRoleChanged, route } = props;
   const perms = useOrbitPermissions(orbit.id);
-  const openItem = (tab: Tab, id: string) => navigate(orbitPath(orbit.id, tab, id));
-  const { t } = useI18n();
-  const lt = useLaunchText();
+  const openApp = (id: string) => navigate(appPath(orbit.id, id));
   const st = useShellText();
+  const search = useSearch();
+  const settingsTab = search.get("settings");
   const [members, setMembers] = useState<Member[]>([]);
   const [invites, setInvites] = useState<Invite[]>([]);
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -219,9 +241,6 @@ function OrbitWorkspace(props: {
   const [flows, setFlows] = useState<Flow[]>([]);
   const [live, setLive] = useState(false);
   const canSeeInvites = orbit.role === "owner" || orbit.role === "admin";
-  const auditText = useAuditText();
-  const bt = useBillingText();
-  const at = useAccountText();
 
   const loadMembers = () => {
     api
@@ -308,52 +327,81 @@ function OrbitWorkspace(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orbit.id, orbit.role]);
 
-  // Sections, in sidebar order. A custom role may take whole areas away (`area`);
-  // the server refuses them too, this only decides what is shown.
-  type Section = { id: Tab; label: string; icon: IconName; count: number; area: Area; group: "workshop" | "observe" | "orbit"; adminOnly?: boolean; areas?: Area[] };
+  // The main menu. A custom role may take whole areas away (`areas`: any of them opens the
+  // section); the server refuses them too, this only decides what is shown.
+  type Section = { id: Tab; label: string; icon: NavItem["icon"]; count: number; areas: Area[] };
   const sections: Section[] = [
-    // Templates create assistants and flows, so either area opens them.
-    { id: "templates", label: st.templates, icon: "templates", count: 0, area: "assistants", areas: ["assistants", "flows"], group: "workshop" },
-    { id: "assistants", label: t.tabAssistants, icon: "assistants", count: assistants.length, area: "assistants", group: "workshop" },
-    { id: "flows", label: t.tabFlows, icon: "flows", count: flows.length, area: "flows", group: "workshop" },
-    { id: "libraries", label: t.tabLibraries, icon: "libraries", count: libraries.length, area: "libraries", group: "workshop" },
-    { id: "tools", label: t.tabTools, icon: "tools", count: connectors.filter((c) => c.kind !== "builtin").length, area: "tools", group: "workshop" },
-    { id: "insights", label: lt.tab, icon: "insights", count: 0, area: "launch", group: "observe" },
-    { id: "spend", label: t.tabSpend, icon: "spend", count: 0, area: "spend", group: "observe" },
-    { id: "audit", label: auditText.tab, icon: "audit", count: 0, area: "settings", group: "observe", adminOnly: true },
-    // Only the visible label is new; the tab id and its URL stay "providers".
-    { id: "providers", label: st.providers, icon: "providers", count: providers.length, area: "settings", group: "orbit" },
-    { id: "members", label: t.tabMembers, icon: "members", count: members.length, area: "members", group: "orbit" },
-    { id: "notify", label: t.tabNotify, icon: "notify", count: 0, area: "settings", group: "orbit", adminOnly: true },
-    { id: "plan", label: bt.tab, icon: "plan", count: 0, area: "settings", group: "orbit" },
-    { id: "settings", label: at.settingsTab, icon: "settings", count: 0, area: "settings", group: "orbit", adminOnly: true },
+    { id: "home", label: st.navHome, icon: "home", count: 0, areas: [] },
+    { id: "studio", label: st.navStudio, icon: "studio", count: assistants.length + flows.length, areas: ["assistants", "flows"] },
+    { id: "agents", label: st.navAgents, icon: "agents", count: 0, areas: ["assistants"] },
+    { id: "knowledge", label: st.navKnowledge, icon: "libraries", count: libraries.length, areas: ["libraries"] },
+    { id: "integrations", label: st.navIntegrations, icon: "integrations", count: 0, areas: ["settings", "tools", "flows"] },
+    // Templates make assistants and flows, so either area opens them.
+    { id: "marketplace", label: st.navMarketplace, icon: "marketplace", count: 0, areas: ["assistants", "flows"] },
   ];
-  const visible = sections.filter((s) => (!s.adminOnly || canSeeInvites) && (s.areas ?? [s.area]).some((a) => perms.can(a)));
-  const groupName = { workshop: st.groupWorkshop, observe: st.groupObserve, orbit: st.groupOrbit };
-  // A group with nothing the person may open is not shown.
-  const groups: NavGroup[] = (["workshop", "observe", "orbit"] as const)
-    .map((g) => ({
-      id: g,
-      label: groupName[g],
-      items: visible.filter((s) => s.group === g).map((s) => ({ id: s.id, to: orbitPath(orbit.id, s.id), label: s.label, icon: s.icon, count: s.count })),
-    }))
-    .filter((g) => g.items.length > 0);
+  const visible = sections.filter((s) => s.areas.length === 0 || s.areas.some((a) => perms.can(a)));
+  const items: NavItem[] = visible.map((s) => ({ id: s.id, to: orbitPath(orbit.id, s.id), label: s.label, icon: s.icon, count: s.count }));
 
-  // /o/{orbit} opens the first section the person may see; one they may not see says so.
-  // Templates are a helper, not the home of an orbit: the default is the first of the others.
-  const home = visible.find((s) => s.id !== "templates") ?? visible[0];
-  const tab: Tab = route?.tab ?? home?.id ?? "assistants";
-  const tabAllowed = visible.some((s) => s.id === tab);
-  const tabLabel = sections.find((s) => s.id === tab)?.label;
-  const isItem = !!route?.item;
+  // /o/{orbit} is the home page. An app or a knowledge base opens on a page of its own.
+  const tab: Tab = route?.tab ?? "home";
+  const isItem = !!route?.item && (tab === "apps" || tab === "knowledge");
+  const navTab: Tab = tab === "apps" || tab === "snippets" ? "studio" : tab;
+  const tabAllowed = tab === "apps" || (tab === "snippets" ? perms.can("flows") : visible.some((s) => s.id === tab));
+  const tabLabel = sections.find((s) => s.id === navTab)?.label;
   const panel = (area: Area): Orbit => perms.orbitFor(orbit, area);
+  const firstFlowOrAssistant = perms.can("assistants") ? "assistants" : "flows";
+
+  const refreshApps = () => (loadAssistants(), loadFlows(), loadLibraries());
+
+  // Sections of Integrations; a new one is one more entry (and its id in INTEGRATION_SUBS).
+  const integrationSections: IntegrationSection[] = [
+    {
+      id: "providers",
+      label: st.subProviders,
+      icon: "providers",
+      visible: perms.can("settings"),
+      render: () => <Providers orbit={panel("settings")} providers={providers} onChanged={loadProviders} />,
+    },
+    {
+      id: "tools",
+      label: st.subTools,
+      icon: "tools",
+      visible: perms.can("tools"),
+      render: () => <Connectors orbit={panel("tools")} connectors={connectors} onChanged={loadConnectors} />,
+    },
+    {
+      id: "triggers",
+      label: st.subTriggers,
+      icon: "bolt",
+      visible: perms.can("flows"),
+      render: () => <TriggersOverview orbit={panel("flows")} flows={flows} />,
+    },
+  ];
+
+  const webApps: WebApp[] = [
+    ...assistants.filter((a) => a.public.enabled && a.public.code).map((a) => ({ id: a.id, name: a.name, url: `/c/${a.public.code}` })),
+    ...flows.filter((f) => f.public?.enabled && f.public.code).map((f) => ({ id: f.id, name: f.name, url: `/c/${f.public!.code}` })),
+  ];
+
+  const wide = tab === "home" || tab === "marketplace" || tab === "integrations";
 
   return (
     <Shell
       user={shell}
-      groups={groups}
-      activeId={tabAllowed ? tab : undefined}
-      switcher={(rail) => <OrbitSwitcher orbits={orbits} current={orbit} rail={rail} onCreated={onCreated} />}
+      items={items}
+      activeId={tabAllowed ? navTab : undefined}
+      webApps={webApps}
+      version={version}
+      switcher={(rail) => (
+        <OrbitSwitcher
+          orbits={orbits}
+          current={orbit}
+          rail={rail}
+          onCreated={onCreated}
+          canInvite={canSeeInvites}
+          beside={perms.can("settings") ? <PlanChip orbit={orbit} /> : undefined}
+        />
+      )}
       title={tabAllowed ? tabLabel : undefined}
       crumb={orbit.name}
       live={live}
@@ -363,98 +411,66 @@ function OrbitWorkspace(props: {
       {/* Editors set their own page titles; the sections set theirs here. */}
       {!isItem && <PageTitle value={tabAllowed && tabLabel ? `${tabLabel} - ${orbit.name}` : orbit.name} />}
       {isItem ? (
-        <ItemPage orbit={orbit} perms={perms} route={route!} />
+        <ItemPage orbit={orbit} perms={perms} route={route!} assistants={assistants} flows={flows} />
       ) : (
-        <main className={tab === "templates" ? "shell-page is-wide" : "shell-page"} aria-live="polite">
-        {!tabAllowed && <NotFound what="tab" back={home ? orbitPath(orbit.id, home.id) : undefined} />}
-        {tabAllowed && (
-          <>
-        {tab === "templates" && (
-          <TemplateGallery
-            inline
-            orbit={panel(perms.can("assistants") ? "assistants" : "flows")}
-            providers={providers}
-            onClose={() => undefined}
-            onOpen={(kind, id) => openItem(kind === "assistant" ? "assistants" : "flows", id)}
-            onCreated={() => (loadAssistants(), loadFlows(), loadLibraries())}
-          />
-        )}
-        {(tab === "assistants" || tab === "flows") && (
-        <TemplatesEntry
-          orbit={panel("assistants")}
-          providers={providers}
-          onOpenAssistant={(id) => openItem("assistants", id)}
-          onOpenFlow={(id) => openItem("flows", id)}
-          onCreated={() => (loadAssistants(), loadFlows(), loadLibraries())}
-        />
+        <main className={wide ? "shell-page is-wide" : "shell-page"} aria-live="polite">
+          {!tabAllowed && <NotFound what="tab" back={visible[0] ? orbitPath(orbit.id, visible[0].id) : undefined} />}
+          {tabAllowed && tab === "home" && (
+            <Home
+              orbit={panel(firstFlowOrAssistant)}
+              account={account}
+              assistants={assistants}
+              flows={flows}
+              providers={providers}
+              canTemplates={perms.can("assistants") || perms.can("flows")}
+              onOpen={openApp}
+              onCreated={refreshApps}
+            />
+          )}
+          {tabAllowed && tab === "studio" && (
+            <Studio
+              orbit={panel(firstFlowOrAssistant)}
+              assistants={assistants}
+              flows={flows}
+              showAssistants={perms.can("assistants")}
+              showFlows={perms.can("flows")}
+              providers={providers}
+              loaded={providersLoaded}
+              onOpen={openApp}
+              onAdded={(app) =>
+                app.kind === "assistant"
+                  ? setAssistants((l) => [app.value, ...l.filter((x) => x.id !== app.value.id)])
+                  : setFlows((l) => [app.value, ...l.filter((x) => x.id !== app.value.id)])
+              }
+              onChanged={refreshApps}
+              onGoProviders={() => navigate(integrationsPath(orbit.id, "providers"))}
+              onProvidersChanged={loadProviders}
+            />
+          )}
+          {tabAllowed && tab === "snippets" && <SnippetsPage orbit={panel("flows")} />}
+          {tabAllowed && tab === "agents" && <AgentsHome orbit={panel("assistants")} />}
+          {tabAllowed && tab === "knowledge" && (
+            <Libraries orbit={panel("libraries")} libraries={libraries} providers={providers} onOpen={(id) => navigate(orbitPath(orbit.id, "knowledge", id))} onChanged={loadLibraries} />
+          )}
+          {tabAllowed && tab === "integrations" && <Integrations orbitId={orbit.id} sections={integrationSections} active={route?.item} />}
+          {tabAllowed && tab === "marketplace" && <MarketplaceHome orbit={panel(firstFlowOrAssistant)} />}
+        </main>
       )}
-      {tab === "assistants" && (
-        <Assistants
-          orbit={panel("assistants")}
-          assistants={assistants}
-          providers={providers}
-          loaded={providersLoaded}
-          onOpen={(id) => openItem("assistants", id)}
-          onGoProviders={() => navigate(orbitPath(orbit.id, "providers"))}
-          onProvidersChanged={loadProviders}
-        />
-      )}
-      {tab === "flows" && (
-        <Flows orbit={panel("flows")} flows={flows} onOpen={(id) => openItem("flows", id)} />
-      )}
-      {tab === "libraries" && (
-        <Libraries
-          orbit={panel("libraries")}
-          libraries={libraries}
-          providers={providers}
-          onOpen={(id) => openItem("libraries", id)}
-          onChanged={loadLibraries}
-        />
-      )}
-      {tab === "tools" && (
-        <Connectors orbit={panel("tools")} connectors={connectors} onChanged={loadConnectors} />
-      )}
-      {tab === "notify" && canSeeInvites && <Notifications orbit={panel("settings")} />}
-      {tab === "providers" && (
-        <Providers
-          orbit={panel("settings")}
-          providers={providers}
-          onChanged={loadProviders}
-        />
-      )}
-      {tab === "spend" && <Spend orbit={panel("spend")} />}
-      {tab === "insights" && (
-        <Suspense fallback={null}>
-          <Insights
-            orbit={panel("launch")}
-            apps={[
-              ...assistants.map((a) => ({ id: a.id, name: a.name, kind: "assistant" as const })),
-              ...flows.map((f) => ({ id: f.id, name: f.name, kind: f.kind === "chat" ? ("chat_flow" as const) : ("flow" as const) })),
-            ]}
-          />
-        </Suspense>
-      )}
-      {(tab === "assistants" || tab === "flows") && panel(tab).role !== "viewer" && (
-        <ImportBlueprint orbitId={orbit.id} onDone={() => (loadAssistants(), loadFlows())} />
-      )}
-      {tab === "audit" && canSeeInvites && <Audit orbit={panel("settings")} />}
-      {tab === "plan" && <PlanTab orbit={panel("settings")} />}
-      {tab === "settings" && canSeeInvites && <OrbitSettings orbit={panel("settings")} onRenamed={onRoleChanged} onDeleted={onLeft} />}
-      {tab === "members" && (
-        <Members
-          orbit={panel("members")}
+      {settingsTab !== null && (
+        <SettingsDialog
+          orbit={orbit}
           account={account}
+          perms={perms}
+          tab={settingsTab}
           members={members}
           invites={invites}
-          items={{ assistants, flows, libraries }}
-          canEditRoles={panel("members").role === "owner" || panel("members").role === "admin"}
-          onChanged={loadMembers}
+          assistants={assistants}
+          flows={flows}
+          libraries={libraries}
+          onMembersChanged={loadMembers}
+          onRenamed={onRoleChanged}
           onLeft={onLeft}
         />
-      )}
-          </>
-        )}
-        </main>
       )}
     </Shell>
   );

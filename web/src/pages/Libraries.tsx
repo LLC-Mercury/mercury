@@ -8,7 +8,7 @@ import {
   type ProviderInfo,
 } from "../api";
 import { errorText } from "../errors";
-import { Link, orbitPath } from "../router";
+import { Link, knowledgePath } from "../router";
 import { useI18n } from "../i18n";
 
 /** The orbit's knowledge bases: a list and a form to create one. */
@@ -41,7 +41,7 @@ export function Libraries(props: {
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
               >
-                <Link className="assistant-row" to={orbitPath(orbit.id, "libraries", l.id)}>
+                <Link className="assistant-row" to={knowledgePath(orbit.id, l.id)}>
                   <LibraryMark busy={l.pending > 0} />
                   <span className="assistant-row-text">
                     <span className="assistant-row-name">{l.name}</span>

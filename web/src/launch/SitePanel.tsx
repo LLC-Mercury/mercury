@@ -16,13 +16,15 @@ type Props = {
   /** The public code, when the link is on. */
   code?: string;
   appName: string;
+  /** Parts shown elsewhere: the ready answers have their own section, the MCP server its own card. */
+  omit?: ("annotations" | "mcp")[];
 };
 
 /**
  * SitePanel sets how an app's public page looks and who may open it, and
  * hands out the ways to reach it: the website widget, MCP and a blueprint.
  */
-export function SitePanel({ orbitId, appId, kind, canEdit, code, appName }: Props) {
+export function SitePanel({ orbitId, appId, kind, canEdit, code, appName, omit = [] }: Props) {
   const lt = useLaunchText();
   const { t } = useI18n();
   const [site, setSite] = useState<Site | null>(null);
@@ -214,12 +216,12 @@ export function SitePanel({ orbitId, appId, kind, canEdit, code, appName }: Prop
         )}
       </form>
 
-      {kind === "assistant" && (
+      {kind === "assistant" && !omit.includes("annotations") && (
         <ReadyAnswers orbitId={orbitId} appId={appId} canEdit={canEdit} site={saved ?? site} onSite={(s) => (setSite(s), setSaved(s))} />
       )}
 
       <Embed code={code} accent={site.accent} kind={kind} />
-      <Mcp kind={kind} code={code} open={saved?.access === "link"} />
+      {!omit.includes("mcp") && <Mcp kind={kind} code={code} open={saved?.access === "link"} />}
       <Blueprint orbitId={orbitId} appId={appId} />
       <PublishTemplate orbitId={orbitId} appId={appId} appName={appName} canEdit={canEdit} />
     </div>
@@ -258,7 +260,7 @@ function Check({ checked, onChange, label, hint }: { checked: boolean; onChange:
 }
 
 /** ReadyAnswers lists an assistant's ready answers and the switch that uses them. */
-function ReadyAnswers({ orbitId, appId, canEdit, site, onSite }: { orbitId: string; appId: string; canEdit: boolean; site: Site; onSite: (s: Site) => void }) {
+export function ReadyAnswers({ orbitId, appId, canEdit, site, onSite }: { orbitId: string; appId: string; canEdit: boolean; site: Site; onSite: (s: Site) => void }) {
   const lt = useLaunchText();
   const { t } = useI18n();
   const [list, setList] = useState<Annotation[] | null>(null);
@@ -512,7 +514,7 @@ function Embed({ code, accent, kind }: { code?: string; accent: Site["accent"]; 
   );
 }
 
-function Mcp({ kind, code, open }: { kind: AppKind; code?: string; open: boolean }) {
+export function Mcp({ kind, code, open }: { kind: AppKind; code?: string; open: boolean }) {
   const lt = useLaunchText();
   const prefix = kind === "assistant" ? "mk-…" : "mf-…";
   const config = JSON.stringify(
