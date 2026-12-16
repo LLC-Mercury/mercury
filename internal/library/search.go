@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -465,15 +466,30 @@ func (s *Service) countHits(hits []Hit) {
 	if len(hits) == 0 {
 		return
 	}
-	ids := make([]any, len(hits))
-	for i, h := range hits {
-		ids[i] = h.PassageID
+	// Two searches that lock the same passages in different orders would wait
+	// for each other (a deadlock on PostgreSQL), so every search asks in
+	// ascending order.
+	sorted := make([]int64, 0, len(hits))
+	for _, h := range hits {
+		sorted = append(sorted, h.PassageID)
+	}
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+	ids := make([]any, len(sorted))
+	for i, id := range sorted {
+		ids[i] = id
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, _ = s.db.W.ExecContext(ctx, `UPDATE passages SET hits = hits + 1 WHERE id IN (`+
-			strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, ids...)
+		list := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+		q := `UPDATE passages SET hits = hits + 1 WHERE id IN (` + list + `)`
+		if s.db.PG() {
+			// The scan order of an UPDATE is not the order of the list, so the
+			// rows are locked first, in ascending order.
+			q = `UPDATE passages SET hits = hits + 1 WHERE id IN (SELECT id FROM passages WHERE id IN (` + list + `) ORDER BY id FOR UPDATE)`
+		}
+		_, _ = s.db.W.ExecContext(ctx, q, ids...)
 	}()
 }
 
