@@ -336,8 +336,9 @@
   text-align: center;
 }
 
-.shell.is-rail .side-link,
-.shell.is-rail .side-btn {
+/* Only the main sidebar: an app's own panel sits inside the same shell and has its own rail. */
+.shell.is-rail .shell-side .side-link,
+.shell.is-rail .shell-side .side-btn {
   justify-content: center;
   padding: 0;
 }

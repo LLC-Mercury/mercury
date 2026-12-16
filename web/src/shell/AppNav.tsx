@@ -1,5 +1,5 @@
 import { m } from "motion/react";
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link, navigate } from "../router";
 import { useNarrow } from "./Shell";
 import { Icon, type IconName } from "./icons";
@@ -41,6 +41,16 @@ export function AppNav(props: AppNavProps) {
   // The strip under 900px always shows labels.
   const narrow = useNarrow();
   const rail = collapsed && !narrow;
+  const linksRef = useRef<HTMLElement>(null);
+
+  // On a phone the sections are a sideways strip: keep the open one in view.
+  useEffect(() => {
+    if (!narrow) return;
+    const el = linksRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!el || typeof el.scrollIntoView !== "function") return;
+    const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({ block: "nearest", inline: "center", behavior: calm ? "auto" : "smooth" });
+  }, [narrow, activeId]);
 
   const toggle = () => {
     const next = !collapsed;
@@ -98,7 +108,7 @@ export function AppNav(props: AppNavProps) {
         </span>
       </div>
 
-      <nav aria-label={navLabel} className="app-nav-links">
+      <nav ref={linksRef} aria-label={navLabel} className="app-nav-links">
         <ul className="side-list">
           {sections.map((s) => {
             const active = s.id === activeId;
