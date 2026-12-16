@@ -31,6 +31,7 @@ import { useI18n } from "../i18n";
 import { Droplet } from "../components/Droplet";
 import { ImportBlueprint } from "../launch/ImportBlueprint";
 import { useLaunchText } from "../launch/strings";
+import { TemplatesEntry } from "../templates/TemplatesEntry";
 
 // The flow editor and its canvas library load only when a flow is opened.
 const FlowEditor = lazy(() => import("../flow/FlowEditor"));
@@ -459,6 +460,15 @@ function OrbitDetail(props: {
         aria-labelledby={`tab-${tab}`}
         className="tab-panel"
       >
+        {(tab === "assistants" || tab === "flows") && (
+          <TemplatesEntry
+            orbit={orbit}
+            providers={providers}
+            onOpenAssistant={(id) => onOpenAssistant(id, providers)}
+            onOpenFlow={(id) => onOpenFlow(id, providers)}
+            onCreated={() => (loadAssistants(), loadFlows(), loadLibraries())}
+          />
+        )}
         {tab === "assistants" && (
           <Assistants
             orbit={orbit}

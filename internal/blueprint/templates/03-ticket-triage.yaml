@@ -1,0 +1,104 @@
+mercury: blueprint/1
+kind: flow
+name: {ru: "Разбор обращений", en: "Ticket triage"}
+description: {ru: "Определяет тип обращения и готовит черновик ответа.", en: "Classifies a ticket and drafts a reply."}
+gallery:
+  id: ticket-triage
+  category: support
+  title: {ru: "Разбор обращений", en: "Ticket triage"}
+  description:
+    ru: "Читает письмо или обращение, определяет тип (ошибка, оплата, вопрос, спам) и пишет подходящий черновик ответа. Результат можно забирать по API или из триггера."
+    en: "Reads an email or ticket, decides its type (bug, billing, question, spam) and writes a fitting draft reply. Take the result through the API or a trigger."
+  tags: [письма, классификатор, ветки]
+  needs: [chat_model]
+graph:
+  nodes:
+    - id: start
+      type: start
+      title: {ru: "Начало", en: "Start"}
+      data:
+        inputs:
+          - {name: subject, label: {ru: "Тема", en: "Subject"}, type: text, required: false}
+          - {name: message, label: {ru: "Текст обращения", en: "Message"}, type: paragraph, required: true}
+    - id: sort
+      type: classifier
+      title: {ru: "Тип обращения", en: "Ticket type"}
+      data:
+        credential_id: ""
+        model: ""
+        input: "{{start.subject}}\n\n{{start.message}}"
+        instructions: "Ошибка — что-то в продукте не работает или работает неверно. Оплата — счета, возвраты, тарифы, списания. Вопрос — как что-то сделать или узнать. Спам — реклама и рассылки, не относящиеся к продукту."
+        classes:
+          - {id: bug, name: "Ошибка в продукте"}
+          - {id: billing, name: "Оплата и счета"}
+          - {id: question, name: "Вопрос"}
+          - {id: spam, name: "Спам"}
+    - id: bug_reply
+      type: llm
+      title: {ru: "Ответ про ошибку", en: "Bug reply"}
+      data:
+        credential_id: ""
+        model: ""
+        output: text
+        params: {temperature: 0.3}
+        system: "Ты специалист поддержки. Пиши вежливо и коротко, на языке обращения. Не обещай сроков исправления."
+        prompt: |
+          Клиент сообщает о проблеме. Напиши черновик ответа: поблагодари, коротко повтори суть, попроси недостающее для воспроизведения (шаги, версию, скриншот), если этого нет в письме.
+
+          Тема: {{start.subject}}
+          Письмо: {{start.message}}
+    - id: billing_reply
+      type: llm
+      title: {ru: "Ответ про оплату", en: "Billing reply"}
+      data:
+        credential_id: ""
+        model: ""
+        output: text
+        params: {temperature: 0.2}
+        system: "Ты специалист поддержки по оплатам. Пиши вежливо и коротко, на языке обращения. Не называй сумм и дат, которых нет в письме."
+        prompt: |
+          Напиши черновик ответа на обращение по оплате. Если нужны данные (номер счёта, email аккаунта, дата платежа), попроси их.
+
+          Тема: {{start.subject}}
+          Письмо: {{start.message}}
+    - id: question_reply
+      type: llm
+      title: {ru: "Ответ на вопрос", en: "Answer a question"}
+      data:
+        credential_id: ""
+        model: ""
+        output: text
+        params: {temperature: 0.4}
+        system: "Ты дружелюбный специалист поддержки. Отвечай на языке обращения, по шагам и без воды."
+        prompt: |
+          Напиши черновик ответа на вопрос клиента. Если ответа нельзя дать без документации, скажи, что уточнишь, и задай нужный вопрос.
+
+          Тема: {{start.subject}}
+          Письмо: {{start.message}}
+    - id: spam_reply
+      type: variables
+      title: {ru: "Спам: без ответа", en: "Spam: no reply"}
+      data: {vars: [{name: text, value: ""}]}
+    - id: pick
+      type: merge
+      title: {ru: "Готовый черновик", en: "Draft ready"}
+      data: {sources: ["{{bug_reply.text}}", "{{billing_reply.text}}", "{{question_reply.text}}", "{{spam_reply.text}}"]}
+    - id: end
+      type: end
+      title: {ru: "Результат", en: "Result"}
+      data:
+        outputs:
+          - {name: category, value: "{{sort.class}}"}
+          - {name: category_id, value: "{{sort.class_id}}"}
+          - {name: draft, value: "{{pick.value}}"}
+  edges:
+    - {source: start, target: sort}
+    - {source: sort, source_handle: bug, target: bug_reply}
+    - {source: sort, source_handle: billing, target: billing_reply}
+    - {source: sort, source_handle: question, target: question_reply}
+    - {source: sort, source_handle: spam, target: spam_reply}
+    - {source: bug_reply, target: pick}
+    - {source: billing_reply, target: pick}
+    - {source: question_reply, target: pick}
+    - {source: spam_reply, target: pick}
+    - {source: pick, target: end}

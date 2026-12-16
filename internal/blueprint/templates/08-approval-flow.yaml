@@ -1,0 +1,105 @@
+mercury: blueprint/1
+kind: flow
+name: {ru: "Согласование ответа клиенту", en: "Customer reply approval"}
+description: {ru: "Модель пишет черновик, человек решает, что отправить.", en: "The model drafts a reply, a person decides what goes out."}
+gallery:
+  id: approval-flow
+  category: sales
+  title: {ru: "Согласование ответа клиенту", en: "Customer reply approval"}
+  description:
+    ru: "Модель пишет черновик ответа клиенту, процесс останавливается на шаге «Ждать человека», менеджер соглашается, правит текст или отклоняет. Если никто не ответил за сутки, процесс завершается отдельным исходом."
+    en: "The model drafts a reply to a customer, the flow pauses on a Wait for a person step and a manager approves, edits or rejects it. If nobody answers within a day the flow ends with its own outcome."
+  tags: [согласование, человек в цикле, продажи]
+  needs: [chat_model]
+  setup:
+    - code: notify
+      text:
+        ru: "В шаге «Согласование» укажите, кого уведомить: адрес почты или чат Telegram (нужны настройки почты или бота в разделе «Уведомления»). Без этого ссылку на форму придётся открывать вручную из запусков."
+        en: "In the Approval step set whom to notify: an email address or a Telegram chat (mail or bot settings are in Notifications). Without it you have to open the form link from the run list by hand."
+graph:
+  nodes:
+    - id: start
+      type: start
+      title: {ru: "Запрос клиента", en: "Customer request"}
+      data:
+        inputs:
+          - {name: customer, label: {ru: "Клиент", en: "Customer"}, type: text, required: false}
+          - {name: message, label: {ru: "Сообщение клиента", en: "Customer message"}, type: paragraph, required: true}
+          - {name: offer, label: {ru: "Что можно предложить (условия, цены)", en: "What we can offer (terms, prices)"}, type: paragraph, required: false}
+    - id: draft
+      type: llm
+      title: {ru: "Черновик ответа", en: "Draft reply"}
+      data:
+        credential_id: ""
+        model: ""
+        output: text
+        params: {temperature: 0.5}
+        system: "Ты менеджер по работе с клиентами. Пиши тепло и по делу, на языке клиента, без давления. Называй только те условия и цены, которые даны в блоке «Можно предложить»; если их нет, не называй вовсе."
+        prompt: |
+          Клиент: {{start.customer}}
+
+          Сообщение клиента:
+          {{start.message}}
+
+          Можно предложить:
+          {{start.offer}}
+
+          Напиши ответ клиенту.
+    - id: approve
+      type: human
+      title: {ru: "Согласование", en: "Approval"}
+      data:
+        title: {ru: "Согласуйте ответ клиенту", en: "Approve the customer reply"}
+        message: |
+          Сообщение клиента:
+          {{start.message}}
+
+          Черновик ответа:
+          {{draft.text}}
+        fields:
+          - name: decision
+            label: {ru: "Решение", en: "Decision"}
+            type: select
+            required: true
+            options: [{ru: "Отправить как есть", en: "Send as is"}, {ru: "Отправить с правкой", en: "Send with edits"}, {ru: "Отклонить", en: "Reject"}]
+          - {name: final_text, label: {ru: "Исправленный текст (если с правкой)", en: "Edited text (if with edits)"}, type: paragraph, required: false}
+          - {name: comment, label: {ru: "Комментарий", en: "Comment"}, type: text, required: false}
+        submit_label: {ru: "Готово", en: "Done"}
+        timeout_hours: 24
+        on_timeout: branch
+        notify: {email: "", telegram_chat: ""}
+    - id: route
+      type: if_else
+      title: {ru: "Что решили?", en: "What was decided?"}
+      data:
+        cases:
+          - id: asis
+            logic: and
+            conditions: [{left: "{{approve.decision}}", op: equals, right: {ru: "Отправить как есть", en: "Send as is"}}]
+          - id: edited
+            logic: and
+            conditions: [{left: "{{approve.decision}}", op: equals, right: {ru: "Отправить с правкой", en: "Send with edits"}}]
+    - id: end_asis
+      type: end
+      title: {ru: "Одобрено", en: "Approved"}
+      data: {outputs: [{name: status, value: approved}, {name: reply, value: "{{draft.text}}"}, {name: approved_by, value: "{{approve.responded_by}}"}]}
+    - id: end_edited
+      type: end
+      title: {ru: "Одобрено с правкой", en: "Approved with edits"}
+      data: {outputs: [{name: status, value: edited}, {name: reply, value: "{{approve.final_text}}"}, {name: approved_by, value: "{{approve.responded_by}}"}]}
+    - id: end_rejected
+      type: end
+      title: {ru: "Отклонено", en: "Rejected"}
+      data: {outputs: [{name: status, value: rejected}, {name: reply, value: ""}, {name: comment, value: "{{approve.comment}}"}]}
+    - id: end_late
+      type: end
+      title: {ru: "Никто не ответил", en: "No answer"}
+      data: {outputs: [{name: status, value: timeout}, {name: reply, value: ""}]}
+  edges:
+    - {source: start, target: draft}
+    - {source: draft, target: approve}
+    - {source: approve, target: route}
+    - {source: approve, source_handle: timeout, target: end_late}
+    - {source: route, source_handle: asis, target: end_asis}
+    - {source: route, source_handle: edited, target: end_edited}
+    - {source: route, source_handle: else, target: end_rejected}

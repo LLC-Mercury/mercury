@@ -1,0 +1,39 @@
+mercury: blueprint/1
+kind: assistant
+name: {ru: "FAQ из документов", en: "FAQ from documents"}
+description: {ru: "Отвечает готовыми ответами из пар «вопрос — ответ».", en: "Answers with ready question-answer pairs."}
+gallery:
+  id: faq-from-docs
+  category: support
+  title: {ru: "FAQ из документов", en: "FAQ from documents"}
+  description:
+    ru: "База знаний в режиме «вопрос-ответ»: модель сама составляет пары вопросов и ответов по вашим документам, а ассистент отвечает по ним близко к тексту. Не нужно вручную писать FAQ."
+    en: "A knowledge base in question-answer mode: the model writes question-answer pairs from your documents and the assistant answers from them close to the text. No need to write an FAQ by hand."
+  tags: [faq, вопрос-ответ, документы]
+  needs: [chat_model, embedding_model, knowledge_base]
+  library:
+    name: {ru: "FAQ из документов", en: "FAQ from documents"}
+    mode: qa
+  setup:
+    - code: upload_documents
+      text:
+        ru: "Загрузите документы в базу знаний: пары «вопрос — ответ» появятся после обработки (модель пишет их сама, на это идут небольшие траты)."
+        en: "Upload documents to the knowledge base: the question-answer pairs appear after processing (the model writes them itself, which costs a little)."
+config:
+  prompt: |
+    Ты отвечаешь на частые вопросы. В найденных фрагментах лежат готовые пары «вопрос — ответ», составленные по документам компании.
+    Если вопрос пользователя совпадает по смыслу с найденным вопросом, дай ответ из пары почти дословно, без украшений и добавлений. Если подходят несколько пар, объедини ответы и убери повторы.
+    Если подходящей пары нет, скажи об этом одной фразой и предложи задать вопрос иначе или обратиться к человеку. Не отвечай по памяти. Язык ответа — язык вопроса.
+  greeting: {ru: "Привет! Спросите о чём угодно из наших документов, а я найду готовый ответ.", en: "Hi! Ask anything covered by our documents and I will find a ready answer."}
+  credential_id: ""
+  model: ""
+  params: {temperature: 0.1}
+  history_tokens: 2000
+  knowledge: {libraries: [], top_k: 3, min_score: 0.3, strict: true}
+  agent: {tools: [], max_steps: 6}
+site:
+  title: {ru: "Частые вопросы", en: "Frequently asked questions"}
+  icon: "❓"
+  accent: forest
+  feedback: true
+  annotations: {enabled: true, threshold: 0.9}

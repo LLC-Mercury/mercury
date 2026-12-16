@@ -1,0 +1,84 @@
+mercury: blueprint/1
+kind: flow
+name: {ru: "Автор текстов по брифу", en: "Brief-to-copy writer"}
+description: {ru: "Собирает бриф шаблоном и пишет по нему текст.", en: "Builds a brief from a template and writes the copy."}
+gallery:
+  id: content-writer
+  category: content
+  title: {ru: "Автор текстов по брифу", en: "Brief-to-copy writer"}
+  description:
+    ru: "Заполняете короткую форму: тема, формат, аудитория, тон. Шаг «Шаблон» собирает бриф, модель пишет текст и сразу предлагает три заголовка."
+    en: "Fill in a short form: topic, format, audience, tone. A Template step builds the brief, the model writes the text and offers three headlines."
+  tags: [тексты, шаблон, маркетинг]
+  needs: [chat_model]
+graph:
+  nodes:
+    - id: start
+      type: start
+      title: {ru: "Бриф", en: "Brief"}
+      data:
+        inputs:
+          - {name: topic, label: {ru: "О чём писать", en: "What to write about"}, type: paragraph, required: true, max_length: 1500}
+          - name: format
+            label: {ru: "Формат", en: "Format"}
+            type: select
+            required: true
+            options: [{ru: "Пост в соцсети", en: "Social post"}, {ru: "Статья в блог", en: "Blog article"}, {ru: "Письмо клиентам", en: "Customer email"}, {ru: "Описание товара", en: "Product description"}]
+          - {name: audience, label: {ru: "Для кого", en: "Audience"}, type: text, required: false}
+          - name: tone
+            label: {ru: "Тон", en: "Tone"}
+            type: select
+            required: false
+            options: [{ru: "Дружелюбный", en: "Friendly"}, {ru: "Деловой", en: "Business"}, {ru: "Живой, с юмором", en: "Lively, with humour"}, {ru: "Экспертный", en: "Expert"}]
+          - {name: keywords, label: {ru: "Ключевые слова", en: "Keywords"}, type: text, required: false}
+          - name: length
+            label: {ru: "Объём", en: "Length"}
+            type: select
+            required: false
+            options: [{ru: "Коротко", en: "Short"}, {ru: "Средне", en: "Medium"}, {ru: "Подробно", en: "Long"}]
+    - id: brief
+      type: template
+      title: {ru: "Собрать бриф", en: "Build the brief"}
+      data:
+        inputs:
+          - {name: topic, value: "{{start.topic}}"}
+          - {name: format, value: "{{start.format}}"}
+          - {name: audience, value: "{{start.audience}}"}
+          - {name: tone, value: "{{start.tone}}"}
+          - {name: keywords, value: "{{start.keywords}}"}
+          - {name: length, value: "{{start.length}}"}
+        template: |
+          Формат: {{ format }}
+          Тема: {{ topic }}
+          {% if audience %}Аудитория: {{ audience }}
+          {% endif %}{% if tone %}Тон: {{ tone }}
+          {% endif %}{% if length %}Объём: {{ length }}
+          {% endif %}{% if keywords %}Ключевые слова (используй естественно, без перебора): {{ keywords }}
+          {% endif %}
+    - id: write
+      type: llm
+      title: {ru: "Написать текст", en: "Write the copy"}
+      data:
+        credential_id: ""
+        model: ""
+        output: json
+        params: {temperature: 0.8}
+        system: "Ты редактор и копирайтер. Пиши живым человеческим языком, без штампов вроде «в современном мире» и «уникальное решение». Не выдумывай факты, цифры и отзывы. Язык текста — язык темы."
+        prompt: |
+          Напиши текст по брифу.
+
+          {{brief.text}}
+        fields:
+          - {name: text, type: string, description: "Готовый текст по брифу", required: true}
+          - {name: headlines, type: array, description: "Три варианта заголовка", required: true}
+    - id: end
+      type: end
+      title: {ru: "Результат", en: "Result"}
+      data:
+        outputs:
+          - {name: text, value: "{{write.data.text}}"}
+          - {name: headlines, value: "{{write.data.headlines}}"}
+  edges:
+    - {source: start, target: brief}
+    - {source: brief, target: write}
+    - {source: write, target: end}
