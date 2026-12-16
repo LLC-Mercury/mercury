@@ -6,6 +6,7 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -30,6 +31,7 @@ import (
 const (
 	KindOpenAPI   = "openapi"
 	KindMCP       = "mcp"
+	KindMCPStdio  = "mcp-stdio"
 	KindWebSearch = "web_search"
 	KindFlow      = "flow"
 	// Builtin is the ID of the always-present set of built-in tools.
@@ -69,7 +71,9 @@ type Config struct {
 	URL string `json:"url,omitempty"`
 	// SpecURL is where the OpenAPI document was imported from.
 	SpecURL string `json:"spec_url,omitempty"`
-	// Auth is how the secret is sent: none, bearer, header, query or basic.
+	// Auth is how the secret is sent: none, bearer, header, query or basic;
+	// an MCP server may also use oauth (sign-in through the server's own
+	// authorization server).
 	Auth     string `json:"auth"`
 	AuthName string `json:"auth_name,omitempty"` // header or query parameter name
 	Username string `json:"username,omitempty"`  // basic auth
@@ -77,22 +81,35 @@ type Config struct {
 	Search string `json:"search,omitempty"`
 	// FlowID is the flow a flow connector runs.
 	FlowID string `json:"flow_id,omitempty"`
+	// OAuthClientID is a client registered by hand with the authorization
+	// server (a public client, PKCE); empty means Mercury registers itself.
+	OAuthClientID string `json:"oauth_client_id,omitempty"`
+	// OAuthScope overrides the scope the server asks for.
+	OAuthScope string `json:"oauth_scope,omitempty"`
+	// Command, Args and EnvNames describe an mcp-stdio connector: Command is
+	// one of the commands the instance allows, the values of the environment
+	// variables named in EnvNames are secrets, sealed with the connector.
+	Command  string   `json:"command,omitempty"`
+	Args     []string `json:"args,omitempty"`
+	EnvNames []string `json:"env_names,omitempty"`
 }
 
 // Connector is a stored connector as people see it.
 type Connector struct {
-	ID          string    `json:"id"`
-	Kind        string    `json:"kind"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Config      Config    `json:"config"`
-	HasSecret   bool      `json:"has_secret"`
-	SecretHint  string    `json:"secret_hint,omitempty"`
-	Tools       []Tool    `json:"tools"`
-	Error       string    `json:"error,omitempty"`
-	CheckedAt   time.Time `json:"checked_at"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Config      Config `json:"config"`
+	HasSecret   bool   `json:"has_secret"`
+	SecretHint  string `json:"secret_hint,omitempty"`
+	Tools       []Tool `json:"tools"`
+	// OAuth is the sign-in state of an MCP server that signs in with OAuth.
+	OAuth     *OAuthStatus `json:"oauth,omitempty"`
+	Error     string       `json:"error,omitempty"`
+	CheckedAt time.Time    `json:"checked_at"`
+	CreatedAt time.Time    `json:"created_at"`
+	UpdatedAt time.Time    `json:"updated_at"`
 
 	orbitID string
 	spec    string
@@ -114,6 +131,9 @@ type Input struct {
 	Off []string `json:"off"`
 	// FlowID may be given here instead of in Config.
 	FlowID string `json:"flow_id,omitempty"`
+	// Env holds the environment variables of an mcp-stdio connector: nil
+	// keeps the stored ones, an empty map removes them. Values are secrets.
+	Env map[string]string `json:"env,omitempty"`
 }
 
 // Failure is a connector that could not be reached or understood; Code is
@@ -146,6 +166,10 @@ type Options struct {
 	// Flows runs the orbit's published flows for flow connectors; nil
 	// leaves flow connectors unavailable.
 	Flows FlowRunner
+	// PublicURL is Mercury's own address, which the OAuth callback hangs on.
+	PublicURL string
+	// Stdio turns on local MCP servers (processes); see StdioOptions.
+	Stdio StdioOptions
 }
 
 // Service stores connectors and runs their tools.
@@ -158,7 +182,10 @@ type Service struct {
 	log    *slog.Logger
 	now    func() time.Time
 	mcp    *mcpPool
+	stdio  *stdioPool
 	flows  FlowRunner
+
+	publicURL string
 }
 
 // New builds the service. client must be the egress client.
@@ -173,11 +200,20 @@ func New(db *store.DB, keys *secrets.Keyring, roles Roles, client *http.Client, 
 		opt.Public = egress.NewClient(egress.Options{})
 	}
 	return &Service{db: db, keys: keys, roles: roles, client: client, public: opt.Public, log: opt.Log, now: opt.Now, mcp: newMCPPool(),
-		flows: opt.Flows}
+		flows: opt.Flows, publicURL: opt.PublicURL, stdio: newStdioPool(opt.Stdio, opt.Log)}
 }
 
-// Close ends open MCP sessions.
-func (s *Service) Close() { s.mcp.closeAll() }
+// Close ends open MCP sessions and stops local MCP servers.
+func (s *Service) Close() {
+	s.mcp.closeAll()
+	s.stdio.closeAll()
+}
+
+// dropClient forgets the open session or process of a connector.
+func (s *Service) dropClient(id string) {
+	s.mcp.drop(id)
+	s.stdio.drop(id)
+}
 
 func (s *Service) require(ctx context.Context, orbitID, actor, min string) error {
 	role, err := s.roles.Role(ctx, orbitID, actor)
@@ -267,6 +303,7 @@ func scan(r scanner) (*Connector, error) {
 	if c.HasSecret {
 		c.secret = string(enc) // still sealed; see open
 	}
+	c.OAuth = c.oauthStatus()
 	c.CheckedAt = time.UnixMilli(checked)
 	c.CreatedAt = time.UnixMilli(created)
 	c.UpdatedAt = time.UnixMilli(updated)
@@ -340,27 +377,32 @@ func (s *Service) Create(ctx context.Context, orbitID, actor string, in Input) (
 	if err := s.apply(c, in, true); err != nil {
 		return nil, err
 	}
-	if err := s.check(ctx, c); err != nil {
-		s.mcp.drop(c.ID) // a failed create must not leave a client in the pool
+	if c.Config.Auth == "oauth" {
+		// Nothing to reach before the sign-in; the console sends the admin
+		// there right after creating.
+		c.Error = signInFailure().Error()
+	} else if err := s.check(ctx, c); err != nil {
+		s.dropClient(c.ID) // a failed create must not leave a client in the pool
 		return nil, err
 	}
 	now := s.now()
 	c.CreatedAt, c.UpdatedAt, c.CheckedAt = now, now, now
 	enc, err := s.seal(ctx, c)
 	if err != nil {
-		s.mcp.drop(c.ID)
+		s.dropClient(c.ID)
 		return nil, err
 	}
 	cfg, _ := json.Marshal(c.Config)
 	tools, _ := json.Marshal(stripOff(c.Tools))
 	off, _ := json.Marshal(offNames(c.Tools))
-	_, err = s.db.W.ExecContext(ctx, `INSERT INTO connectors(id, orbit_id, kind, name, description, config_json, spec, enc_auth, auth_hint, tools_json, off_json, checked_at, created_by, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, orbitID, c.Kind, c.Name, c.Description, string(cfg), c.spec, enc, c.SecretHint,
-		string(tools), string(off), now.UnixMilli(), actor, now.UnixMilli(), now.UnixMilli())
+	_, err = s.db.W.ExecContext(ctx, `INSERT INTO connectors(id, orbit_id, kind, name, description, config_json, spec, enc_auth, auth_hint, tools_json, off_json, checked_at, error, created_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, orbitID, c.Kind, c.Name, c.Description, string(cfg), c.spec, enc, c.SecretHint,
+		string(tools), string(off), now.UnixMilli(), c.Error, actor, now.UnixMilli(), now.UnixMilli())
 	if err != nil {
-		s.mcp.drop(c.ID)
+		s.dropClient(c.ID)
 		return nil, err
 	}
+	c.OAuth = c.oauthStatus()
 	return c, nil
 }
 
@@ -383,15 +425,24 @@ func (s *Service) Update(ctx context.Context, orbitID, actor, id string, in Inpu
 	if err := s.apply(c, in, false); err != nil {
 		return nil, err
 	}
-	if in.Secret == nil && c.secret != "" && (c.Config.URL != before.URL || c.Config.SpecURL != before.SpecURL ||
+	if c.Config.Auth == "oauth" && c.Config.URL != before.URL {
+		c.secret = "" // tokens belong to the server they were issued for
+		c.Error = signInFailure().Error()
+	}
+	if in.Secret == nil && in.Env == nil && c.secret != "" && c.Config.Auth != "oauth" && (c.Config.URL != before.URL || c.Config.Command != before.Command || c.Config.SpecURL != before.SpecURL ||
 		c.Config.Auth != before.Auth || c.Config.AuthName != before.AuthName || c.Config.Username != before.Username) {
 		// The stored secret must not follow a new address or a new place to put it:
 		// an admin who never saw it could point the connector at their own server.
 		return nil, validation("secret", "reenter", "the address or sign-in settings changed: enter the key or token again")
 	}
-	if c.Config != before || c.spec != beforeSpec || c.secret != beforeSecret {
+	changed := !sameConfig(c.Config, before) || c.spec != beforeSpec || c.secret != beforeSecret
+	if changed && c.Config.Auth == "oauth" && c.secret == "" {
+		changed = false // nothing to reach until the admin signs in
+		c.Tools, c.CheckedAt = []Tool{}, s.now()
+	}
+	if changed {
 		if err := s.check(ctx, c); err != nil {
-			s.mcp.drop(c.ID)
+			s.dropClient(c.ID)
 			return nil, err
 		}
 		c.CheckedAt = s.now()
@@ -405,14 +456,27 @@ func (s *Service) Update(ctx context.Context, orbitID, actor, id string, in Inpu
 	cfg, _ := json.Marshal(c.Config)
 	tools, _ := json.Marshal(stripOff(c.Tools))
 	off, _ := json.Marshal(offNames(c.Tools))
-	_, err = s.db.W.ExecContext(ctx, `UPDATE connectors SET name = ?, description = ?, config_json = ?, spec = ?, enc_auth = ?, auth_hint = ?,
-		tools_json = ?, off_json = ?, checked_at = ?, error = ?, updated_at = ? WHERE id = ?`, c.Name, c.Description, string(cfg), c.spec, enc, c.SecretHint,
+	// A signed-in connector keeps the token set in the database: a refresh
+	// may have replaced it since it was read here.
+	keepAuth := c.Config.Auth == "oauth" && c.secret != ""
+	_, err = s.db.W.ExecContext(ctx, `UPDATE connectors SET name = ?, description = ?, config_json = ?, spec = ?,
+		enc_auth = CASE WHEN ? THEN enc_auth ELSE ? END, auth_hint = CASE WHEN ? THEN auth_hint ELSE ? END,
+		tools_json = ?, off_json = ?, checked_at = ?, error = ?, updated_at = ? WHERE id = ?`, c.Name, c.Description, string(cfg), c.spec,
+		keepAuth, enc, keepAuth, c.SecretHint,
 		string(tools), string(off), c.CheckedAt.UnixMilli(), c.Error, c.UpdatedAt.UnixMilli(), c.ID)
 	if err != nil {
 		return nil, err
 	}
-	s.mcp.drop(c.ID)
+	s.dropClient(c.ID)
+	c.OAuth = c.oauthStatus()
 	return c, nil
+}
+
+// sameConfig compares two configs (Config holds a slice, so == does not work).
+func sameConfig(a, b Config) bool {
+	ja, _ := json.Marshal(a)
+	jb, _ := json.Marshal(b)
+	return bytes.Equal(ja, jb)
 }
 
 // Refresh reaches the connector again and updates its tool list.
@@ -428,7 +492,7 @@ func (s *Service) Refresh(ctx context.Context, orbitID, actor, id string) (*Conn
 		return nil, err
 	}
 	off := offNames(c.Tools)
-	s.mcp.drop(c.ID)
+	s.dropClient(c.ID)
 	oldSpec, oldTools := c.spec, c.Tools
 	if c.Kind == KindOpenAPI && c.Config.SpecURL != "" {
 		c.spec = "" // fetch the published document again
@@ -453,6 +517,7 @@ func (s *Service) Refresh(ctx context.Context, orbitID, actor, id string) (*Conn
 		string(tools), string(offJSON), c.spec, c.CheckedAt.UnixMilli(), c.Error, c.ID); err != nil {
 		return nil, err
 	}
+	c.OAuth = c.oauthStatus()
 	if checkErr != nil {
 		return c, checkErr
 	}
@@ -471,7 +536,7 @@ func (s *Service) Delete(ctx context.Context, orbitID, actor, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return identity.ErrNotFound
 	}
-	s.mcp.drop(id)
+	s.dropClient(id)
 	return nil
 }
 
@@ -508,6 +573,9 @@ func (s *Service) seal(ctx context.Context, c *Connector) ([]byte, error) {
 		return nil, err
 	}
 	c.HasSecret, c.SecretHint = true, hint(c.secret)
+	if c.Config.Auth == "oauth" || c.Kind == KindMCPStdio {
+		c.SecretHint = "" // a JSON document: its last characters say nothing useful
+	}
 	return enc, nil
 }
 
@@ -525,6 +593,7 @@ func (s *Service) apply(c *Connector, in Input, creating bool) error {
 		return validation("description", "too_long", "description is at most 500 characters")
 	}
 	c.Description = strings.TrimSpace(in.Description)
+	prevSecret := c.secret
 	if in.Secret != nil {
 		sec := strings.TrimSpace(*in.Secret)
 		if len(sec) > 8192 {
@@ -541,6 +610,12 @@ func (s *Service) apply(c *Connector, in Input, creating bool) error {
 		cfg = Config{Auth: "none", FlowID: strings.TrimSpace(cfg.FlowID)}
 		c.secret = ""
 	}
+	if c.Kind == KindMCPStdio {
+		// A local server has no address and no sign-in; its secrets are the
+		// environment variables, handled below.
+		cfg.URL, cfg.SpecURL, cfg.Auth, cfg.AuthName, cfg.Username = "", "", "none", "", ""
+		c.secret = prevSecret
+	}
 	cfg.URL = strings.TrimSpace(cfg.URL)
 	cfg.SpecURL = strings.TrimSpace(cfg.SpecURL)
 	cfg.AuthName = strings.TrimSpace(cfg.AuthName)
@@ -553,6 +628,20 @@ func (s *Service) apply(c *Connector, in Input, creating bool) error {
 	}
 	switch cfg.Auth {
 	case "none", "bearer", "basic":
+	case "oauth":
+		if c.Kind != KindMCP {
+			return validation("auth", "invalid", "signing in with OAuth is for MCP servers")
+		}
+		// Tokens come only from the sign-in, never from a form.
+		c.secret = ""
+		if _, ok := parseOAuthState(prevSecret); ok {
+			c.secret = prevSecret
+		}
+		cfg.OAuthClientID = strings.TrimSpace(cfg.OAuthClientID)
+		cfg.OAuthScope = strings.TrimSpace(cfg.OAuthScope)
+		if len(cfg.OAuthClientID) > 300 || len(cfg.OAuthScope) > 500 {
+			return validation("oauth_client_id", "too_long", "the client ID or scope is too long")
+		}
 	case "header", "query":
 		if cfg.AuthName == "" || len(cfg.AuthName) > 100 {
 			return validation("auth_name", "required", "name the header or query parameter that carries the key")
@@ -560,7 +649,13 @@ func (s *Service) apply(c *Connector, in Input, creating bool) error {
 	default:
 		return validation("auth", "invalid", "auth is none, bearer, header, query or basic")
 	}
-	if cfg.Auth != "none" && c.secret == "" {
+	if cfg.Auth != "oauth" {
+		cfg.OAuthClientID, cfg.OAuthScope = "", ""
+		if _, ok := parseOAuthState(c.secret); ok {
+			c.secret = "" // never send a token set as a plain secret
+		}
+	}
+	if cfg.Auth != "none" && cfg.Auth != "oauth" && c.secret == "" && c.Kind != KindMCPStdio {
 		return validation("secret", "required", "enter the key or token")
 	}
 	for _, u := range []string{cfg.URL, cfg.SpecURL} {
@@ -576,6 +671,10 @@ func (s *Service) apply(c *Connector, in Input, creating bool) error {
 	case KindMCP:
 		if cfg.URL == "" {
 			return validation("url", "required", "enter the MCP server address")
+		}
+	case KindMCPStdio:
+		if err := s.applyStdio(c, &cfg, in, prevSecret); err != nil {
+			return err
 		}
 	case KindOpenAPI:
 		spec := strings.TrimSpace(in.Spec)
@@ -603,7 +702,7 @@ func (s *Service) apply(c *Connector, in Input, creating bool) error {
 			return validation("flow_id", "required", "choose a flow")
 		}
 	default:
-		return validation("kind", "invalid", "kind is openapi, mcp, web_search or flow")
+		return validation("kind", "invalid", "kind is openapi, mcp, mcp-stdio, web_search or flow")
 	}
 	c.Config = cfg
 	if in.Off != nil {
@@ -636,7 +735,7 @@ func (s *Service) check(ctx context.Context, c *Connector) error {
 			return err
 		}
 		tools = doc.tools
-	case KindMCP:
+	case KindMCP, KindMCPStdio:
 		tools, err = s.mcpTools(ctx, c)
 	case KindWebSearch:
 		tools, err = s.checkSearch(ctx, c)
@@ -648,7 +747,7 @@ func (s *Service) check(ctx context.Context, c *Connector) error {
 		}
 	}
 	if err != nil {
-		return scrubErr(err, c.secret)
+		return scrubErr(err, c.secrets())
 	}
 	for i := range tools {
 		tools[i].Off = contains(off, tools[i].Name)

@@ -35,6 +35,8 @@ const (
 var (
 	errSessionGone = errors.New("mcp: session expired")
 	errNoStream    = errors.New("mcp: server does not speak streamable HTTP")
+	// errTokenRejected is a 401 for a request that carried an OAuth token.
+	errTokenRejected = errors.New("mcp: token rejected")
 )
 
 type rpcError struct {
@@ -64,8 +66,12 @@ type mcpPool struct {
 
 func newMCPPool() *mcpPool { return &mcpPool{clients: map[string]*mcpClient{}} }
 
-func (p *mcpPool) client(c *Connector, hc *http.Client) *mcpClient {
-	sum := sha256.Sum256([]byte(c.Config.URL + "\x00" + c.Config.Auth + "\x00" + c.Config.AuthName + "\x00" + c.Config.Username + "\x00" + c.secret))
+func (p *mcpPool) client(c *Connector, hc *http.Client, tok tokenSource) *mcpClient {
+	secret := c.secret
+	if tok != nil {
+		secret = "" // the token set changes with every refresh; the client asks for it each time
+	}
+	sum := sha256.Sum256([]byte(c.Config.URL + "\x00" + c.Config.Auth + "\x00" + c.Config.AuthName + "\x00" + c.Config.Username + "\x00" + secret))
 	fp := hex.EncodeToString(sum[:])
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -83,7 +89,7 @@ func (p *mcpPool) client(c *Connector, hc *http.Client) *mcpClient {
 		go cl.close()
 	}
 	conn := *c // the client keeps its own copy of the address and secret
-	cl := &mcpClient{url: c.Config.URL, http: hc, fingerprint: fp, auth: conn.authorize}
+	cl := &mcpClient{url: c.Config.URL, http: hc, fingerprint: fp, auth: conn.authorize, tok: tok}
 	cl.touch()
 	if c.ID != "" {
 		p.clients[c.ID] = cl
@@ -111,10 +117,29 @@ func (p *mcpPool) closeAll() {
 	}
 }
 
+// tokenSource gives an OAuth connector's access token; rejected is the token
+// the server just refused (empty on the first try).
+type tokenSource func(ctx context.Context, rejected string) (string, error)
+
+// rpcCaller is an open MCP session of either transport.
+type rpcCaller interface {
+	request(ctx context.Context, method string, params any) (json.RawMessage, error)
+}
+
+// caller returns the session of a connector: a process for mcp-stdio, a
+// remote client for mcp.
+func (s *Service) caller(c *Connector) rpcCaller {
+	if c.Kind == KindMCPStdio {
+		return stdioCaller{pool: s.stdio, conn: c}
+	}
+	return s.mcp.client(c, s.clientFor(c), s.tokenFunc(c))
+}
+
 type mcpClient struct {
 	url         string
 	http        *http.Client
 	auth        func(*http.Request)
+	tok         tokenSource // OAuth: the access token, refreshed as needed
 	fingerprint string
 	ids         atomic.Int64
 	lastUsed    atomic.Int64
@@ -143,9 +168,10 @@ func (c *mcpClient) close() {
 		defer cancel()
 		if req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.url, nil); err == nil {
 			req.Header.Set("Mcp-Session-Id", session)
-			c.auth(req)
-			if resp, err := c.http.Do(req); err == nil {
-				resp.Body.Close()
+			if _, err := c.sign(ctx, req); err == nil {
+				if resp, err := c.http.Do(req); err == nil {
+					resp.Body.Close()
+				}
 			}
 		}
 	}
@@ -240,6 +266,42 @@ func (c *mcpClient) send(ctx context.Context, method string, params any) (json.R
 // fields another request may be changing; initializing stores the new session
 // and is only called with c.mu held.
 func (c *mcpClient) post(ctx context.Context, msg any, wantID int64, initializing bool, session, protocol string) (json.RawMessage, error) {
+	res, tok, err := c.postOnce(ctx, msg, wantID, initializing, session, protocol)
+	if errors.Is(err, errTokenRejected) {
+		// The token was refused: get a new one once and try again.
+		if _, terr := c.tok(ctx, tok); terr != nil {
+			return nil, terr
+		}
+		res, tok, err = c.postOnce(ctx, msg, wantID, initializing, session, protocol)
+		if errors.Is(err, errTokenRejected) {
+			return nil, signInFailure()
+		}
+	}
+	return res, err
+}
+
+// sign adds the connector's credentials to a request and returns the OAuth
+// token it used (empty for other kinds of sign-in).
+func (c *mcpClient) sign(ctx context.Context, req *http.Request) (string, error) {
+	if c.tok == nil {
+		c.auth(req)
+		return "", nil
+	}
+	t, err := c.tok(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+t)
+	return t, nil
+}
+
+func (c *mcpClient) postOnce(ctx context.Context, msg any, wantID int64, initializing bool, session, protocol string) (json.RawMessage, string, error) {
+	var used string
+	res, err := c.postReq(ctx, msg, wantID, initializing, session, protocol, &used)
+	return res, used, err
+}
+
+func (c *mcpClient) postReq(ctx context.Context, msg any, wantID int64, initializing bool, session, protocol string, used *string) (json.RawMessage, error) {
 	body, _ := json.Marshal(msg)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
 	if err != nil {
@@ -254,12 +316,19 @@ func (c *mcpClient) post(ctx context.Context, msg any, wantID int64, initializin
 	if protocol != "" {
 		req.Header.Set("MCP-Protocol-Version", protocol)
 	}
-	c.auth(req)
+	t, err := c.sign(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	*used = t
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, reachFailure(err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized && c.tok != nil {
+		return nil, errTokenRejected
+	}
 	if initializing {
 		c.session = resp.Header.Get("Mcp-Session-Id")
 	}
@@ -387,7 +456,10 @@ func openLegacy(ctx context.Context, c *mcpClient) (*legacyStream, error) {
 	}
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("User-Agent", "Mercury")
-	c.auth(req)
+	if _, err := c.sign(ctx, req); err != nil {
+		cancel()
+		return nil, err
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		cancel()
@@ -471,7 +543,9 @@ func (ls *legacyStream) post(ctx context.Context, msg any) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	ls.client.auth(req)
+	if _, err := ls.client.sign(ctx, req); err != nil {
+		return err
+	}
 	resp, err := ls.client.http.Do(req)
 	if err != nil {
 		return reachFailure(err)
@@ -574,7 +648,7 @@ func readEvents(r io.Reader, fn func(event, data string) bool) error {
 
 // mcpTools connects to the server and lists its tools.
 func (s *Service) mcpTools(ctx context.Context, c *Connector) ([]Tool, error) {
-	cl := s.mcp.client(c, s.clientFor(c))
+	cl := s.caller(c)
 	var tools []Tool
 	cursor := ""
 	for len(tools) < mcpMaxTools {
@@ -631,7 +705,7 @@ func (s *Service) mcpTools(ctx context.Context, c *Connector) ([]Tool, error) {
 
 // callMCP runs a tool on the server and flattens its content to text.
 func (s *Service) callMCP(ctx context.Context, c *Connector, name string, args json.RawMessage) (Output, error) {
-	cl := s.mcp.client(c, s.clientFor(c))
+	cl := s.caller(c)
 	res, err := cl.request(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
 	if err != nil {
 		var re *rpcError

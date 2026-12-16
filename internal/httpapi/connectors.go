@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"time"
 
 	"mercury/internal/connector"
 )
@@ -21,6 +24,9 @@ func (s *Server) registerConnectors(api *http.ServeMux) {
 	api.HandleFunc("DELETE "+base+"/{connectorID}", s.authed(s.deleteConnector))
 	api.HandleFunc("POST "+base+"/{connectorID}/refresh", s.authed(s.refreshConnector))
 	api.HandleFunc("POST "+base+"/{connectorID}/tools/{tool}/try", s.authed(s.tryTool))
+	api.HandleFunc("POST "+base+"/{connectorID}/oauth/start", s.authed(s.oauthStart))
+	api.HandleFunc("GET "+base+"/stdio-commands", s.authed(s.stdioCommands))
+	api.HandleFunc("GET "+oauthCallbackPath, s.limited(s.oauthCallback))
 }
 
 // connectorError explains why a connector could not be reached or read.
@@ -150,4 +156,68 @@ func (s *Server) tryTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+const (
+	oauthCallbackPath = "/api/v1/connectors/oauth/callback"
+	oauthCookie       = "mercury_mcp_oauth"
+	oauthCookieTTL    = 10 * time.Minute
+)
+
+func (s *Server) stdioCommands(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.d.Connectors.StdioInfo())
+}
+
+// oauthStart begins the sign-in of an MCP connector and returns where to send
+// the browser. The state also goes into a cookie, so the callback only
+// finishes a sign-in that this browser started.
+func (s *Server) oauthStart(w http.ResponseWriter, r *http.Request) {
+	orbitID, id := r.PathValue("orbitID"), r.PathValue("connectorID")
+	authURL, state, err := s.d.Connectors.OAuthStart(r.Context(), orbitID, accountID(r), id)
+	if err != nil {
+		s.connectorError(w, r, err, nil)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: oauthCookie, Value: state, Path: oauthCallbackPath, MaxAge: int(oauthCookieTTL.Seconds()),
+		HttpOnly: true, Secure: s.d.Secure, SameSite: http.SameSiteLaxMode}) // Lax: the callback is a cross-site redirect
+	s.audit(r, orbitID, "connector.oauth_start", id, nil)
+	writeJSON(w, http.StatusOK, map[string]string{"url": authURL})
+}
+
+func oauthDone(w http.ResponseWriter, r *http.Request, result, connectorID string) {
+	q := url.Values{"oauth": {result}}
+	if connectorID != "" {
+		q.Set("connector", connectorID)
+	}
+	http.Redirect(w, r, "/?"+q.Encode(), http.StatusSeeOther)
+}
+
+// oauthCallback is where the authorization server sends the browser back.
+func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
+	c, err := r.Cookie(oauthCookie)
+	http.SetCookie(w, &http.Cookie{Name: oauthCookie, Value: "", Path: oauthCallbackPath, MaxAge: -1,
+		HttpOnly: true, Secure: s.d.Secure, SameSite: http.SameSiteLaxMode}) // one try per cookie
+	q := r.URL.Query()
+	state := q.Get("state")
+	if err != nil || state == "" || subtle.ConstantTimeCompare([]byte(c.Value), []byte(state)) != 1 {
+		oauthDone(w, r, "state", "")
+		return
+	}
+	if q.Get("error") != "" {
+		oauthDone(w, r, "denied", "")
+		return
+	}
+	code := q.Get("code")
+	if code == "" || len(code) > 4096 {
+		oauthDone(w, r, "failed", "")
+		return
+	}
+	orbitID, id, err := s.d.Connectors.OAuthCallback(r.Context(), state, code)
+	if err != nil {
+		s.d.Log.Warn("connector sign-in failed", "connector", id, "err", err)
+		oauthDone(w, r, "failed", id)
+		return
+	}
+	s.publishOrbit(orbitID, "connector.updated", map[string]string{"id": id})
+	oauthDone(w, r, "ok", id)
 }
