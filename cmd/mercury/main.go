@@ -216,6 +216,8 @@ func run(args []string) error {
 	reg.AddGauge("mercury_jobs_done_total", "Jobs completed.", func() float64 { return float64(queue.Stats.Done.Load()) })
 	reg.AddGauge("mercury_jobs_failed_total", "Jobs failed permanently.", func() float64 { return float64(queue.Stats.Failed.Load()) })
 	reg.AddGauge("mercury_jobs_retried_total", "Job attempts scheduled for retry.", func() float64 { return float64(queue.Stats.Retried.Load()) })
+	reg.AddGauge("mercury_db_tx_retries_total", "Transactions repeated after a PostgreSQL serialization failure or deadlock.", func() float64 { return float64(db.TxRetries.Load()) })
+	reg.AddGauge("mercury_db_tx_gave_up_total", "Transactions that failed after the last attempt of a repeat.", func() float64 { return float64(db.TxGaveUp.Load()) })
 
 	var wg sync.WaitGroup
 	errc := make(chan error, 1)

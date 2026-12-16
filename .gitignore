@@ -3,6 +3,9 @@
 /dist/
 *.exe
 
+# Benchmark output (bench/loadgen/run-scale.sh)
+/bench-out/
+
 # Frontend build embedded into the binary (keep the placeholder)
 /internal/web/dist/*
 !/internal/web/dist/.gitkeep

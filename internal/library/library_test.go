@@ -584,3 +584,50 @@ func TestDeleteDuringSameUpload(t *testing.T) {
 		t.Fatalf("after the race: %+v", docs)
 	}
 }
+
+// Searches running together count every passage they used, and none is lost
+// to a lock conflict (the counter locks rows in ascending order).
+func TestConcurrentSearchesCountHits(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	lib, err := e.s.CreateLibrary(ctx, e.orbit, "owner", LibraryInput{Name: "Справка", CredentialID: e.cred, EmbeddingModel: "emb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.upload(t, lib.ID, "delivery.md", delivery)
+	e.upload(t, lib.ID, "returns.txt", returns)
+	e.upload(t, lib.ID, "parking.md", cars)
+	e.wait(t, lib.ID)
+
+	const searches = 24
+	var total atomic.Int64
+	var wg sync.WaitGroup
+	for i := 0; i < searches; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := e.s.Search(ctx, e.orbit, "viewer", []string{lib.ID}, Query{Text: "доставка и возврат товара, парковка"})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			total.Add(int64(len(res.Hits)))
+		}()
+	}
+	wg.Wait()
+	if total.Load() == 0 {
+		t.Fatal("no hits")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var got int64
+	for time.Now().Before(deadline) {
+		if err := e.db.R.QueryRow(`SELECT COALESCE(SUM(hits), 0) FROM passages WHERE library_id = ?`, lib.ID).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got == total.Load() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("passages count %d hits, searches returned %d", got, total.Load())
+}
