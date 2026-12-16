@@ -8,7 +8,7 @@ import { useLibrarySourcesText, type LibrarySourcesText } from "./librarySources
 
 // --- API (kept here so api.ts stays as it is) ---
 
-export type SourceKind = "web" | "notion";
+export type SourceKind = "web" | "notion" | "gdrive";
 export type SourceSchedule = "off" | "daily" | "weekly";
 type WebConfig = {
   url: string;
@@ -20,12 +20,20 @@ type WebConfig = {
   use_sitemap: boolean;
 };
 type NotionConfig = { root_pages: string[] | null; workspace?: string };
+type GDriveConfig = {
+  folders: string[] | null;
+  include: string[] | null;
+  exclude: string[] | null;
+  max_pages: number;
+  max_depth: number;
+  service_account?: string;
+};
 export type LibrarySource = {
   id: string;
   library_id: string;
   kind: SourceKind;
   name: string;
-  config: WebConfig | NotionConfig;
+  config: WebConfig | NotionConfig | GDriveConfig;
   has_token: boolean;
   schedule: SourceSchedule;
   status: "idle" | "syncing" | "error";
@@ -40,7 +48,7 @@ export type LibrarySource = {
 type SourceInput = {
   kind?: SourceKind;
   name?: string;
-  config?: Partial<WebConfig> | { root_pages: string[] };
+  config?: Partial<WebConfig> | { root_pages: string[] } | Partial<GDriveConfig>;
   token?: string;
   schedule?: SourceSchedule;
 };
@@ -50,6 +58,8 @@ type SourcePreview = {
   urls?: string[];
   workspace?: string;
   pages?: { id: string; title: string; url: string }[];
+  service_account?: string;
+  files?: { id: string; name: string; mime: string; url: string }[];
 };
 /** A document as the list returns it: with its source, when a source made it. */
 export type SourcedDocument = LibraryDocument & { source_id?: string; source_url?: string };
@@ -70,6 +80,11 @@ const sourcesApi = {
 
 function detailed(st: LibrarySourcesText, code: string, detail: string): string {
   const text = st.errors[code];
+  if (code === "gdrive_not_shared") {
+    // The server names the service account to share with; say it in our words.
+    const email = /[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.exec(detail)?.[0];
+    return email ? `${text} ${st.shareWith(email)}` : text;
+  }
   return st.withDetail.includes(code) && detail ? `${text} (${detail})` : text;
 }
 
@@ -180,7 +195,7 @@ export function LibrarySources(props: {
         <div className="lib-sources-add">
           <span className="muted">{st.or}</span>
           <div className="lib-sources-buttons">
-            {(["web", "notion"] as SourceKind[]).map((k) => (
+            {(["web", "notion", "gdrive"] as SourceKind[]).map((k) => (
               <button
                 key={k}
                 type="button"
@@ -190,7 +205,7 @@ export function LibrarySources(props: {
                 onClick={() => setOpen((o) => (o === k ? null : k))}
               >
                 <KindMark kind={k} />
-                {k === "web" ? st.addSite : st.addNotion}
+                {k === "web" ? st.addSite : k === "notion" ? st.addNotion : st.addDrive}
               </button>
             ))}
           </div>
@@ -258,10 +273,20 @@ function KindMark({ kind }: { kind: SourceKind }) {
           <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.4" />
           <path d="M1.9 8h12.2M8 1.75c2 2.1 2 10.4 0 12.5M8 1.75c-2 2.1-2 10.4 0 12.5" fill="none" stroke="currentColor" strokeWidth="1.2" />
         </svg>
-      ) : (
+      ) : kind === "notion" ? (
         <svg viewBox="0 0 16 16" width="14" height="14">
           <rect x="2" y="1.75" width="12" height="12.5" rx="2" fill="none" stroke="currentColor" strokeWidth="1.4" />
           <path d="M5.5 11V5l5 6V5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 16 16" width="14" height="14">
+          <path
+            d="M5.6 2h4.8l4.1 7.1-2.4 4.1H3.9L1.5 9.1zM5.6 2l4.1 7.1H14.5M9.7 9.1l-2.4 4.1M5.6 2L1.5 9.1h8.2"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinejoin="round"
+          />
         </svg>
       )}
     </span>
@@ -289,13 +314,29 @@ function SourceForm(props: {
   const [exclude, setExclude] = useState("");
   const [token, setToken] = useState("");
   const [roots, setRoots] = useState("");
+  const [folders, setFolders] = useState("");
+  const [driveDepth, setDriveDepth] = useState(5);
+  const [drivePages, setDrivePages] = useState(200);
   const [schedule, setSchedule] = useState<SourceSchedule>("off");
   const [state, setState] = useState<"idle" | "checking" | "adding">("idle");
   const [preview, setPreview] = useState<SourcePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const input = (): SourceInput =>
-    kind === "web"
+    kind === "gdrive"
+      ? {
+          kind,
+          schedule,
+          token: token.trim(),
+          config: {
+            folders: lines(folders),
+            max_pages: drivePages,
+            max_depth: driveDepth,
+            include: lines(include),
+            exclude: lines(exclude),
+          },
+        }
+      : kind === "web"
       ? {
           kind,
           schedule,
@@ -350,7 +391,7 @@ function SourceForm(props: {
     <form className="lib-source-form" onSubmit={add} noValidate>
       <h3>
         <KindMark kind={kind} />
-        {kind === "web" ? st.siteTitle : st.notionTitle}
+        {kind === "web" ? st.siteTitle : kind === "notion" ? st.notionTitle : st.driveTitle}
       </h3>
       {kind === "web" ? (
         <>
@@ -411,6 +452,77 @@ function SourceForm(props: {
               </label>
             </div>
             <p className="field-hint">{st.patternsHint}</p>
+          </details>
+        </>
+      ) : kind === "gdrive" ? (
+        <>
+          <ol className="lib-source-steps">
+            {st.driveSteps.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ol>
+          <label className="field">
+            <span className="field-label">{st.driveKey}</span>
+            <textarea
+              className="secret-area"
+              rows={4}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              autoFocus
+              placeholder='{"type": "service_account", …}'
+              value={token}
+              onChange={(e) => edit(setToken)(e.target.value)}
+            />
+            <span className="field-hint">{st.driveKeyHint}</span>
+          </label>
+          <label className="field">
+            <span className="field-label">{st.driveFolders}</span>
+            <textarea
+              rows={2}
+              placeholder="https://drive.google.com/drive/folders/…"
+              value={folders}
+              onChange={(e) => edit(setFolders)(e.target.value)}
+            />
+            <span className="field-hint">{st.driveFoldersHint}</span>
+          </label>
+          <details className="lib-source-more">
+            <summary>{st.driveSettings}</summary>
+            <div className="field-pair">
+              <label className="field">
+                <span className="field-label">{st.maxFiles}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={2000}
+                  value={drivePages}
+                  onChange={(e) => edit(setDrivePages)(Number(e.target.value))}
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">{st.folderDepth}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={10}
+                  value={driveDepth}
+                  onChange={(e) => edit(setDriveDepth)(Number(e.target.value))}
+                />
+              </label>
+            </div>
+            <p className="field-hint">{st.folderDepthHint}</p>
+            <div className="field-pair">
+              <label className="field">
+                <span className="field-label">{st.includeNames}</span>
+                <textarea rows={2} value={include} onChange={(e) => edit(setInclude)(e.target.value)} />
+              </label>
+              <label className="field">
+                <span className="field-label">{st.excludeNames}</span>
+                <textarea rows={2} value={exclude} onChange={(e) => edit(setExclude)(e.target.value)} />
+              </label>
+            </div>
+            <p className="field-hint">{st.namesHint}</p>
           </details>
         </>
       ) : (
@@ -491,7 +603,11 @@ function SourceForm(props: {
 function PreviewList({ st, preview }: { st: LibrarySourcesText; preview: SourcePreview }) {
   let head: string;
   let items: ReactNode[];
-  if (preview.kind === "web") {
+  if (preview.kind === "gdrive") {
+    const files = preview.files ?? [];
+    head = files.length > 0 ? st.previewDrive(preview.service_account ?? "") : st.previewDriveNone(preview.service_account ?? "");
+    items = files.map((f) => <li key={f.id}>{f.name}</li>);
+  } else if (preview.kind === "web") {
     const urls = preview.urls ?? [];
     head = urls.length > 1 ? st.previewSite(preview.title ?? "") : st.previewNone;
     items = urls.map((u) => <li key={u}>{u}</li>);
@@ -539,10 +655,15 @@ function SourceRow(props: {
     }
   }
 
+  const drive = s.config as GDriveConfig;
   const where =
     s.kind === "web"
       ? (s.config as WebConfig).url
-      : ((s.config as NotionConfig).root_pages ?? []).length > 0
+      : s.kind === "gdrive"
+        ? [drive.service_account, (drive.folders ?? []).length > 0 ? st.folders((drive.folders ?? []).length) : st.sharedWithMe]
+            .filter(Boolean)
+            .join(" · ")
+        : ((s.config as NotionConfig).root_pages ?? []).length > 0
         ? `${(s.config as NotionConfig).workspace ?? "Notion"} · ${((s.config as NotionConfig).root_pages ?? []).length}`
         : ((s.config as NotionConfig).workspace ?? "");
   const facts: string[] = [];
@@ -581,16 +702,30 @@ function SourceRow(props: {
               });
             }}
           >
-            <input
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              autoFocus
-              aria-label={st.token}
-              placeholder="ntn_…"
-              value={newToken}
-              onChange={(e) => setNewToken(e.target.value)}
-            />
+            {s.kind === "gdrive" ? (
+              <textarea
+                className="secret-area"
+                rows={3}
+                autoComplete="off"
+                spellCheck={false}
+                autoFocus
+                aria-label={st.driveKey}
+                placeholder='{"type": "service_account", …}'
+                value={newToken}
+                onChange={(e) => setNewToken(e.target.value)}
+              />
+            ) : (
+              <input
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                autoFocus
+                aria-label={st.token}
+                placeholder="ntn_…"
+                value={newToken}
+                onChange={(e) => setNewToken(e.target.value)}
+              />
+            )}
             <button className="btn btn-quiet btn-small" disabled={busy || !newToken.trim()}>
               {st.saveToken}
             </button>
@@ -628,9 +763,9 @@ function SourceRow(props: {
             >
               {st.sync}
             </button>
-            {s.kind === "notion" && newToken === null && (
+            {s.kind !== "web" && newToken === null && (
               <button className="btn-text" disabled={busy} onClick={() => setNewToken("")}>
-                {st.replaceToken}
+                {s.kind === "gdrive" ? st.replaceKey : st.replaceToken}
               </button>
             )}
             <button
@@ -658,6 +793,7 @@ function SourceRow(props: {
 function sourceKindOf(url: string): SourceKind {
   try {
     const host = new URL(url).hostname;
+    if (host === "drive.google.com" || host === "docs.google.com") return "gdrive";
     return host === "notion.so" || host.endsWith(".notion.so") || host.endsWith(".notion.site") ? "notion" : "web";
   } catch {
     return "web";
@@ -675,7 +811,7 @@ export function SourceFileBadge({ doc }: { doc: LibraryDocument }) {
   const kind = sourceKindOf(url);
   return (
     <span className="file-badge source-file-badge" data-ext={kind} aria-hidden="true">
-      {kind === "web" ? "WEB" : "N"}
+      {kind === "web" ? "WEB" : kind === "notion" ? "N" : "G"}
     </span>
   );
 }
