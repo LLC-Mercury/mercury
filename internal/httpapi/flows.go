@@ -377,7 +377,7 @@ func (s *Server) streamRun(w http.ResponseWriter, r *http.Request, run flowRunne
 		send("error", map[string]string{"code": "internal", "message": "internal error"})
 		return
 	}
-	send("done", res)
+	send("done", flowPayload(r, res))
 }
 
 func (s *Server) flowRuns(w http.ResponseWriter, r *http.Request) {
