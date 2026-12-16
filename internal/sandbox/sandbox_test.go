@@ -181,3 +181,27 @@ func TestNoLeak(t *testing.T) {
 		t.Fatalf("the heap grew by %d KB over 1000 runs", grew>>10)
 	}
 }
+
+func TestTimersStopAtTheRunTimeout(t *testing.T) {
+	s := newBox(t)
+	s.Warm()
+	for name, code := range map[string]string{
+		"timeout":  `async function main(){ await new Promise(r=>setTimeout(r, 60000)); return {} }`,
+		"interval": `async function main(){ await new Promise(r=>setInterval(()=>{}, 60000)); return {} }`,
+		"huge":     `async function main(){ await new Promise(r=>setTimeout(r, 2147483647)); return {} }`,
+	} {
+		start := time.Now()
+		_, err := s.Run(context.Background(), code, nil, time.Second)
+		if el := time.Since(start); el > 4*time.Second {
+			t.Errorf("%s: returned after %v", name, el)
+		}
+		if kindOf(err) != "timeout" {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	// The slots are free again, and a short timer still works.
+	res, err := s.Run(context.Background(), `async function main(){ await new Promise(r=>setTimeout(r, 20)); return {ok: 1} }`, nil, 0)
+	if err != nil || res.Output["ok"] != 1.0 {
+		t.Fatalf("%v %v", res, err)
+	}
+}

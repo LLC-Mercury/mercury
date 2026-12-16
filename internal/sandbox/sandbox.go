@@ -136,11 +136,11 @@ func (s *Sandbox) Run(ctx context.Context, code string, input map[string]any, ti
 
 	// The input reaches the script as a JS string literal: JSON text is one.
 	literal, _ := json.Marshal(string(in))
-	script := code + "\n;\nif (typeof main !== 'function') { throw new Error('define function main(input) that returns an object'); }\n" +
-		"JSON.stringify(await main(JSON.parse(" + string(literal) + ")) ?? null);\n"
-
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	script := timerPrelude(timeout) + code + "\n;\nif (typeof main !== 'function') { throw new Error('define function main(input) that returns an object'); }\n" +
+		"JSON.stringify(await main(JSON.parse(" + string(literal) + ")) ?? null);\n"
+
 	logs := &capped{max: MaxLogs}
 	out, err := s.eval(runCtx, script, logs)
 	res := Result{Logs: logs.String()}
@@ -166,6 +166,15 @@ func (s *Sandbox) Run(ctx context.Context, code string, input map[string]any, ti
 	}
 	res.Output = obj
 	return res, nil
+}
+
+// timerPrelude is one line (so line numbers of the script stay right) that
+// wraps setTimeout and setInterval: QuickJS sleeps in the host for a timer,
+// and the host cannot be interrupted, so no delay may outlast the run.
+func timerPrelude(timeout time.Duration) string {
+	return fmt.Sprintf(`(function(g,end){for(const n of ['setTimeout','setInterval']){const o=g[n];if(typeof o!=='function')continue;`+
+		`g[n]=function(f,d,...a){d=Number(d);if(!(d>0))d=0;return o.call(g,f,Math.min(d,Math.max(end-Date.now(),0)),...a)}}})(globalThis,Date.now()+%d);`,
+		timeout.Milliseconds())
 }
 
 // eval runs one script in a fresh runtime. The qjs package panics when the
