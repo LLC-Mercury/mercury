@@ -61,3 +61,9 @@
 .textgen-try-tabs {
   margin: 4px 0 12px;
 }
+
+/* The try-it pane has no frame of its own: keep its content off the edges. */
+.textgen-preview {
+  padding: 8px 24px 24px;
+  overflow-y: auto;
+}

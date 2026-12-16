@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql/driver"
+	"strings"
 )
 
 // rebindConnector wraps a database/sql connector so every statement goes
@@ -68,6 +69,11 @@ func (c *rebindConn) CheckNamedValue(nv *driver.NamedValue) error {
 			nv.Value = int64(1)
 		}
 		return nil
+	}
+	// PostgreSQL cannot store a NUL character in text (SQLite can): a question or a
+	// model answer with one would fail the whole request with a 500. Drop it.
+	if str, ok := nv.Value.(string); ok && strings.IndexByte(str, 0) >= 0 {
+		nv.Value = strings.ReplaceAll(str, "\x00", "")
 	}
 	if v, ok := c.Conn.(driver.NamedValueChecker); ok {
 		return v.CheckNamedValue(nv)

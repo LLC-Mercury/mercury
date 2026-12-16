@@ -14,6 +14,7 @@ import { Steps } from "../components/Steps";
 import { checkVars, initialValues, plainSpecs, VarForm, varError, type VarSpec } from "../components/VarForm";
 import { useVarText } from "../components/varStrings";
 import { useLaunchText } from "../launch/strings";
+import { endTokens } from "./chatEnd";
 import { MicIcon, recordingSupported, useReadAloud, useRecorder } from "../launch/voice";
 
 type Props = {
@@ -171,8 +172,7 @@ export function Chat({
             patchLast((x) => ({
               ...x,
               status: r.status,
-              tokens_in: r.usage.input_tokens,
-              tokens_out: r.usage.output_tokens,
+              ...endTokens(r),
               latency_ms: r.latency_ms,
               cost: r.cost,
               model: r.model ?? x.model,
