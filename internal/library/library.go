@@ -457,6 +457,7 @@ func (s *Service) UpdateLibrary(ctx context.Context, orbitID, id, actor string, 
 			return err
 		}
 		var err error
+		docs = nil // the transaction may run again
 		if reindex {
 			docs, err = requeueAll(ctx, tx, id, now)
 			return err
@@ -523,6 +524,7 @@ func (s *Service) DeleteLibrary(ctx context.Context, orbitID, id, actor string) 
 	}
 	var hashes []string
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		hashes = nil // the transaction may run again
 		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT sha256 FROM documents WHERE library_id = ?`, id)
 		if err != nil {
 			return err

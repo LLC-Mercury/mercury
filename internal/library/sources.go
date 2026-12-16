@@ -596,6 +596,7 @@ func (s *Service) DeleteSource(ctx context.Context, orbitID, libraryID, id, acto
 	var docs []gone
 	now := s.opt.Now().UnixMilli()
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		docs = nil // the transaction may run again
 		rows, err := tx.QueryContext(ctx, `SELECT id, sha256 FROM documents WHERE source_id = ? AND library_id = ?`, id, libraryID)
 		if err != nil {
 			return err
@@ -1115,6 +1116,7 @@ func (r *syncRun) page(ctx context.Context, p fetchedPage) error {
 	}
 	id := k.id
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		id = k.id // the transaction may run again
 		var one int
 		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM library_sources WHERE id = ?`, r.src.ID).Scan(&one); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {

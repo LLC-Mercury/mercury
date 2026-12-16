@@ -228,6 +228,7 @@ func (s *Service) interruptLost(ctx context.Context) {
 		}
 		done := false
 		err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+			done = false // the transaction may run again
 			// Compared again: the owner may have renewed the lease meanwhile.
 			r, err := tx.ExecContext(ctx, `UPDATE flow_runs SET status = 'interrupted', error = ?, finished_at = ?, lease_until = NULL
 				WHERE id = ? AND status = 'running' AND (lease_until IS NULL OR lease_until < ?)`, msg, now, m.runID, now)

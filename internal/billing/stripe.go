@@ -245,6 +245,7 @@ func (s *Service) HandleWebhook(ctx context.Context, header string, body []byte)
 	_ = json.Unmarshal(ev.Data.Object, &obj)
 	var change *Change
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		change = nil // the transaction may run again
 		res, err := tx.ExecContext(ctx, `INSERT INTO stripe_events(id, type, created_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING`,
 			ev.ID, ev.Type, s.now().UnixMilli())
 		if err != nil {

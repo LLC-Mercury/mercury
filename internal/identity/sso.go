@@ -97,6 +97,10 @@ func (s *Service) LoginSSO(ctx context.Context, p SSOProfile, pol SSOPolicy, met
 			}
 		}
 		err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+			// An attempt may be repeated: start from what the lookup found and
+			// leave nothing of an earlier attempt behind.
+			accID := accID
+			linkEnded = nil
 			now := s.now()
 			ms := now.UnixMilli()
 			if known {

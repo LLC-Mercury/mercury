@@ -304,6 +304,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string, meta ClientM
 	reused := false
 	var ended []string
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		reused, ended, sess = false, nil, nil // the transaction may run again
 		var id, accountID, family string
 		var expires int64
 		var used, revoked sql.NullInt64

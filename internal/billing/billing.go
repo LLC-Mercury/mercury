@@ -354,6 +354,7 @@ func planOf(ctx context.Context, q queryer, orbitID string) (Effective, error) {
 // default. It returns the previous and the new plan names for the audit log.
 func (s *Service) SetOrbitPlan(ctx context.Context, orbitID, planID string) (from, to string, err error) {
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		from, to = "", "" // the transaction may run again
 		var one int
 		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM orbits WHERE id = ?`, orbitID).Scan(&one); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {

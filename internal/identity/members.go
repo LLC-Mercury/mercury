@@ -203,6 +203,7 @@ func (s *Service) AcceptInvite(ctx context.Context, token, accountID string) (*O
 	var orbitID string
 	var member *Member
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		member = nil // the transaction may run again
 		r, err := s.pendingInvite(ctx, tx, token)
 		if err != nil {
 			return err
