@@ -53,46 +53,53 @@ func (s *Server) orbitItems(r *http.Request, orbitID string) (blueprint.Orbit, e
 
 var unsafeName = regexp.MustCompile(`[^\p{L}\p{N}_-]+`)
 
-func (s *Server) exportBlueprint(w http.ResponseWriter, r *http.Request) {
-	orbitID, appID := r.PathValue("orbitID"), r.PathValue("appID")
+// exported is an app written as a blueprint.
+type exported struct {
+	kind, name, description string
+	raw                     json.RawMessage // the settings before references are renamed
+	file                    []byte
+}
+
+// exportApp writes the blueprint of an assistant or a flow of the orbit.
+func (s *Server) exportApp(r *http.Request, orbitID, appID string) (*exported, error) {
 	app, err := s.d.Launch.App(r.Context(), orbitID, accountID(r), appID)
 	if err != nil {
-		s.launchError(w, r, err)
-		return
+		return nil, err
 	}
-	var raw json.RawMessage
-	var desc string
+	x := &exported{kind: app.Kind, name: app.Name}
 	if app.Kind == launch.KindAssistant {
 		a, err := s.d.Studio.GetAssistant(r.Context(), orbitID, accountID(r), appID)
 		if err != nil {
-			s.launchError(w, r, err)
-			return
+			return nil, err
 		}
-		raw, _ = json.Marshal(a.Config)
+		x.raw, _ = json.Marshal(a.Config)
 	} else {
 		f, err := s.d.Flows.Get(r.Context(), orbitID, accountID(r), appID)
 		if err != nil {
-			s.launchError(w, r, err)
-			return
+			return nil, err
 		}
-		raw, _ = json.Marshal(f.Graph)
-		desc = f.Description
+		x.raw, _ = json.Marshal(f.Graph)
+		x.description = f.Description
 	}
 	site, err := s.d.Launch.Site(r.Context(), orbitID, accountID(r), appID)
 	if err != nil {
-		s.launchError(w, r, err)
-		return
+		return nil, err
 	}
 	items, err := s.orbitItems(r, orbitID)
 	if err != nil {
-		s.launchError(w, r, err)
-		return
+		return nil, err
 	}
-	out, err := blueprint.Export(app.Kind, app.Name, desc, raw, site, items)
+	x.file, err = blueprint.Export(app.Kind, app.Name, x.description, x.raw, site, items)
+	return x, err
+}
+
+func (s *Server) exportBlueprint(w http.ResponseWriter, r *http.Request) {
+	x, err := s.exportApp(r, r.PathValue("orbitID"), r.PathValue("appID"))
 	if err != nil {
 		s.launchError(w, r, err)
 		return
 	}
+	app, out := struct{ Name string }{x.name}, x.file
 	name := strings.Trim(unsafeName.ReplaceAllString(app.Name, "-"), "-")
 	if name == "" {
 		name = "app"

@@ -5,11 +5,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"mercury/internal/flow"
 	"mercury/internal/identity"
 	"mercury/internal/studio"
+	"mercury/internal/varspec"
 )
 
 // The MCP server: a published assistant or flow becomes a tool for any MCP
@@ -192,15 +194,37 @@ func assistantTool(app *studio.App) *mcpTool {
 		"query":           map[string]any{"type": "string", "description": "The message to the assistant."},
 		"conversation_id": map[string]any{"type": "string", "description": "Continue an earlier conversation: the conversation_id from a previous answer."},
 	}
-	if len(app.Variables) > 0 {
+	required := []string{"query"}
+	if len(app.VariableSpecs) > 0 {
 		vars := map[string]any{}
-		for _, v := range app.Variables {
-			vars[v] = map[string]any{"type": "string"}
+		need := []string{}
+		for _, v := range app.VariableSpecs {
+			p := map[string]any{"type": "string"}
+			switch v.Kind() {
+			case varspec.TypeNumber:
+				p["type"] = "number"
+			case varspec.TypeSelect:
+				p["enum"] = v.Options
+			}
+			if v.Label != "" {
+				p["description"] = v.Label
+			}
+			if v.Default != "" {
+				p["default"] = v.Default
+			}
+			vars[v.Name] = p
+			if v.Required && v.Default == "" {
+				need = append(need, v.Name)
+			}
 		}
-		props["inputs"] = map[string]any{"type": "object", "properties": vars, "description": "Values for the assistant's fields, used when a conversation starts."}
+		in := map[string]any{"type": "object", "properties": vars, "description": "Values for the assistant's fields, used when a conversation starts (not needed when continuing one)."}
+		if len(need) > 0 {
+			in["required"] = need
+		}
+		props["inputs"] = in
 	}
 	return &mcpTool{Name: "ask", Title: app.Name, Description: "Ask the assistant «" + app.Name + "» a question and get its answer.",
-		InputSchema: map[string]any{"type": "object", "properties": props, "required": []string{"query"}}}
+		InputSchema: map[string]any{"type": "object", "properties": props, "required": required}}
 }
 
 func flowTool(name string, form *flow.AppForm) *mcpTool {
@@ -257,13 +281,24 @@ func (s *Server) mcpAsk(r *http.Request, v studio.Visitor, args map[string]any) 
 	inputs := map[string]string{}
 	if m, ok := args["inputs"].(map[string]any); ok {
 		for k, v := range m {
-			inputs[k] = text(v)
+			switch x := v.(type) {
+			case float64:
+				inputs[k] = strconv.FormatFloat(x, 'f', -1, 64)
+			default:
+				inputs[k] = text(v)
+			}
 		}
 	}
 	res, err := s.d.Studio.AppChat(r.Context(), v,
 		studio.ChatInput{Query: text(args["query"]), ConversationID: text(args["conversation_id"]), Inputs: inputs},
 		func(string, string) error { return nil }, func(string) error { return nil })
 	if err != nil {
+		var vf *varspec.Error
+		if errors.As(err, &vf) {
+			out := mcpFail(vf.Error())
+			out["structuredContent"] = map[string]any{"code": vf.Code, "field": vf.Field}
+			return out
+		}
 		return mcpFail(err.Error())
 	}
 	return map[string]any{

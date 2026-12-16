@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"mercury/internal/identity"
+	"mercury/internal/varspec"
 )
 
 // ErrNotPublished means the assistant has no live version yet.
@@ -159,7 +160,7 @@ func (s *Service) live(ctx context.Context, where string, arg any) (*runtime, st
 	if err := json.Unmarshal([]byte(cfg), &rt.config); err != nil {
 		return nil, "", "", err
 	}
-	rt.variables = Variables(rt.config.Prompt)
+	rt.specs = varspec.Merge(Variables(rt.config.Prompt), rt.config.Variables)
 	return &rt, name, rt.config.Greeting, nil
 }
 
@@ -168,6 +169,8 @@ type App struct {
 	Name      string   `json:"name"`
 	Greeting  string   `json:"greeting"`
 	Variables []string `json:"variables"`
+	// VariableSpecs says which are required, their types, defaults and options.
+	VariableSpecs []varspec.Spec `json:"variable_specs"`
 }
 
 // Visitor identifies an end user: a public-link visitor or an API caller's user.
@@ -224,7 +227,7 @@ func (s *Service) AppInfo(ctx context.Context, v Visitor) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &App{Name: name, Greeting: greeting, Variables: rt.variables}, nil
+	return &App{Name: name, Greeting: greeting, Variables: specNames(rt.specs), VariableSpecs: rt.specs}, nil
 }
 
 // AppChat runs one end-user turn against the live version.
@@ -356,4 +359,12 @@ func randomToken(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func specNames(specs []varspec.Spec) []string {
+	out := make([]string, len(specs))
+	for i, s := range specs {
+		out[i] = s.Name
+	}
+	return out
 }

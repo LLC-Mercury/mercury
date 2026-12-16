@@ -5,6 +5,7 @@ import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { CopyField } from "../pages/Access";
 import { accentColor, accents, launchApi, type Annotation, type AppKind, type AudioModel, type Site } from "./client";
+import { PublishTemplate } from "../templates/PublishTemplate";
 import { useLaunchText } from "./strings";
 
 type Props = {
@@ -220,6 +221,7 @@ export function SitePanel({ orbitId, appId, kind, canEdit, code, appName }: Prop
       <Embed code={code} accent={site.accent} kind={kind} />
       <Mcp kind={kind} code={code} open={saved?.access === "link"} />
       <Blueprint orbitId={orbitId} appId={appId} />
+      <PublishTemplate orbitId={orbitId} appId={appId} appName={appName} canEdit={canEdit} />
     </div>
   );
 }

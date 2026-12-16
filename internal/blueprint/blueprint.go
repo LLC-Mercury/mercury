@@ -162,6 +162,8 @@ func Export(kind, name, description string, raw json.RawMessage, site any, o Orb
 	body = rewrite(body, toRef)
 	// The page's speech models name providers too.
 	b.Site = rewrite(b.Site, toRef)
+	// Nothing secret leaves with the file, whatever the settings held.
+	body, b.Site = Scrub(body), Scrub(b.Site)
 	if kind == "assistant" {
 		b.Config = body
 	} else {

@@ -16,6 +16,7 @@ import (
 
 	"mercury/internal/billing"
 	"mercury/internal/blob"
+	"mercury/internal/blueprint"
 	"mercury/internal/collab"
 	"mercury/internal/connector"
 	"mercury/internal/events"
@@ -48,6 +49,8 @@ type Deps struct {
 	Billing *billing.Service
 	// Launch keeps app pages, feedback, ready answers and usage reports.
 	Launch *launch.Service
+	// Catalog keeps the templates people publish; built on DB when nil.
+	Catalog *blueprint.Catalog
 	// Notify sends email and Telegram messages; nil turns the endpoints off.
 	Notify *notify.Service
 	// SSO turns on sign-in through an OpenID Connect issuer; nil keeps passwords only.
@@ -108,6 +111,9 @@ func build(d Deps) (*Server, http.Handler) {
 		if d.Studio != nil {
 			d.Studio.SetAnnotator(d.Launch)
 		}
+	}
+	if d.Catalog == nil && d.DB != nil {
+		d.Catalog = blueprint.NewCatalog(d.DB)
 	}
 	s := &Server{d: d, authLimit: newRateLimiter(10, time.Minute, 5),
 		appLimit: newRateLimiter(20, time.Minute, 10), keyLimit: newRateLimiter(600, time.Minute, 120),

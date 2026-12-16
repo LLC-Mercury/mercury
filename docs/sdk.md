@@ -26,7 +26,7 @@
 
 | Метод и путь | Что делает |
 | --- | --- |
-| `GET /api/v1/service/app` | `{name, greeting, variables[]}` — имя, приветствие, переменные инструкции |
+| `GET /api/v1/service/app` | `{name, greeting, variables[], variable_specs[]}` — имя, приветствие, имена переменных инструкции и их описания (`name`, `label`, `type`, `required`, `default`, `options`) |
 | `POST /api/v1/service/chat` | вопрос; ответ потоком SSE (по умолчанию) или одним JSON |
 | `GET /api/v1/service/conversations?user=…` | `{data: [{id, title, inputs, created_at, updated_at}]}` — до 100, свежие сверху |
 | `GET /api/v1/service/conversations/{id}/messages?user=…` | `{data: [{id, query, answer, status, model, tokens_in, tokens_out, latency_ms, cost, citations?, steps?, created_at, …}]}` — по порядку, до 1000 |
@@ -39,7 +39,7 @@
 | `query` | string | вопрос, обязателен (до 20 000 символов) |
 | `user` | string | ваш ID конечного пользователя, обязателен (1–200 символов); разговоры разделены по нему |
 | `conversation_id` | string | продолжить разговор; без него начинается новый |
-| `inputs` | object string→string | значения переменных `{{…}}` инструкции |
+| `inputs` | object string→string | значения переменных `{{…}}` инструкции, нужны при начале разговора. Пустое значение заменяется значением по умолчанию; без обязательного поля ответ `422 {"error": {"code": "missing_variable", "field": "…"}}`, значение не из списка вариантов или не число — `422 invalid_variable` |
 | `stream` | bool | `true` по умолчанию; `false` — один JSON после окончания ответа |
 
 Ответ без потока (и событие `message_end`):
@@ -96,7 +96,7 @@
 ### MCP
 
 `POST /mcp` с тем же ключом: ключ ассистента даёт MCP-инструмент `ask`, ключ процесса — `run`
-(подробнее в README). Клиенты из этого раздела MCP не используют — для MCP подключайте любой MCP-клиент.
+(подробнее в README). Схема `inputs` инструмента `ask` берёт типы, варианты (`enum`), значения по умолчанию и обязательные поля из описания переменных; ошибка в значении приходит как результат с `isError` и `structuredContent: {code, field}`. Клиенты из этого раздела MCP не используют — для MCP подключайте любой MCP-клиент.
 
 ## Ошибки и лимиты
 

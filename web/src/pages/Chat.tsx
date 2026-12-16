@@ -11,6 +11,8 @@ import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { Sources } from "../components/Sources";
 import { Steps } from "../components/Steps";
+import { checkVars, initialValues, plainSpecs, VarForm, varError, type VarSpec } from "../components/VarForm";
+import { useVarText } from "../components/varStrings";
 import { useLaunchText } from "../launch/strings";
 import { MicIcon, recordingSupported, useReadAloud, useRecorder } from "../launch/voice";
 
@@ -21,6 +23,8 @@ type Props = {
   title: string;
   greeting: string;
   variables: string[];
+  /** The variables with their declarations (required, type, default, options); wins over `variables`. */
+  specs?: VarSpec[];
   ready: boolean;
   /** Console only: shows tokens and timing under answers. */
   details?: boolean;
@@ -47,6 +51,7 @@ export function Chat({
   title,
   greeting,
   variables,
+  specs,
   ready,
   details,
   beforeSend,
@@ -60,6 +65,11 @@ export function Chat({
   const [convId, setConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputs, setInputs] = useState<Record<string, string>>({});
+  const [varErrors, setVarErrors] = useState<Record<string, string>>({});
+  const vx = useVarText();
+  const varSpecs = specs ?? plainSpecs(variables);
+  // What the form shows and sends: defaults until the person types.
+  const formValues = { ...initialValues(varSpecs), ...inputs };
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [ctrl, setCtrl] = useState<AbortController | null>(null);
@@ -114,6 +124,11 @@ export function Chat({
     const query = (asked ?? text).trim();
     if (!query || ctrl || !ready) return;
     setError(null);
+    if (!convId && varSpecs.length > 0) {
+      const problems = checkVars(varSpecs, formValues, vx);
+      setVarErrors(problems);
+      if (Object.keys(problems).length > 0) return;
+    }
     await beforeSend?.();
     const c = new AbortController();
     setCtrl(c);
@@ -141,7 +156,7 @@ export function Chat({
         {
           conversation_id: convId ?? undefined,
           query,
-          inputs: isNew ? inputs : undefined,
+          inputs: isNew ? formValues : undefined,
         },
         {
           start: (conv, msgId) => {
@@ -183,7 +198,9 @@ export function Chat({
         // Nothing was recorded: give the text back so it is not lost.
         setMessages((list) => list.slice(0, -1));
         setText(query);
-        setError(errorText(t, err));
+        const bad = varError(err, vx);
+        if (bad) setVarErrors({ [bad.field]: bad.text });
+        else setError(errorText(t, err));
       }
     } finally {
       setCtrl(null);
@@ -227,7 +244,7 @@ export function Chat({
     }
   }
 
-  const showForm = !convId && variables.length > 0;
+  const showForm = !convId && varSpecs.length > 0;
 
   return (
     <div className="chat">
@@ -384,18 +401,15 @@ export function Chat({
       )}
 
       {showForm && ready && (
-        <div className="chat-inputs">
-          {variables.map((v) => (
-            <label key={v} className="field">
-              <span className="field-label">{v}</span>
-              <input
-                value={inputs[v] ?? ""}
-                maxLength={2000}
-                onChange={(e) => setInputs({ ...inputs, [v]: e.target.value })}
-              />
-            </label>
-          ))}
-        </div>
+        <VarForm
+          specs={varSpecs}
+          values={formValues}
+          errors={varErrors}
+          onChange={(v) => {
+            setInputs(v);
+            setVarErrors({});
+          }}
+        />
       )}
 
       <form className="chat-compose" onSubmit={send}>

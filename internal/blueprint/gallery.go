@@ -20,9 +20,12 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
+
+	"mercury/internal/varspec"
 )
 
 //go:embed templates/*.yaml
@@ -138,6 +141,15 @@ type Gallery struct {
 	Needs       []string     `yaml:"needs,omitempty" json:"needs"`
 	Setup       []Setup      `yaml:"setup,omitempty" json:"setup,omitempty"`
 	Library     *LibrarySpec `yaml:"library,omitempty" json:"library,omitempty"`
+	// Inputs are asked for when the template is used. Each value replaces
+	// [[name]] wherever it is written in the template's text.
+	Inputs []varspec.Spec `yaml:"inputs,omitempty" json:"inputs,omitempty"`
+}
+
+// Author is who published a template of the catalog.
+type Author struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // Template is a parsed template file.
@@ -145,8 +157,25 @@ type Template struct {
 	Gallery
 	// Kind is assistant, flow or chat_flow.
 	Kind string `json:"kind"`
-	// Source is builtin or remote.
+	// Source is builtin, remote or user.
 	Source string `json:"source"`
+	// Scope is builtin, remote, orbit (published in one orbit) or instance
+	// (published for every orbit of the server).
+	Scope string `json:"scope"`
+	// The rest is set for the templates people publish.
+	Icon      string     `json:"icon,omitempty"`
+	Version   int        `json:"version,omitempty"`
+	Author    *Author    `json:"author,omitempty"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	// Mine is set by the server: the signed-in person published it.
+	Mine bool `json:"mine,omitempty"`
+	// CanDelete is set by the server: the signed-in person may delete it.
+	CanDelete bool `json:"can_delete,omitempty"`
+
+	// OrbitID and AuthorID are who the template belongs to; not sent to clients.
+	OrbitID  string `json:"-"`
+	AuthorID string `json:"-"`
 
 	doc map[string]any // the file without the gallery section
 }
@@ -181,7 +210,7 @@ func ParseTemplate(data []byte, source string) (*Template, error) {
 		return nil, bad("not YAML")
 	}
 	doc = jsonable(doc).(map[string]any)
-	t := &Template{Source: source}
+	t := &Template{Source: source, Scope: source}
 	rawGallery, ok := doc["gallery"]
 	if !ok {
 		return nil, bad("no gallery section")
@@ -246,6 +275,13 @@ func ParseTemplate(data []byte, source string) (*Template, error) {
 	default:
 		return nil, bad("kind is assistant, flow or chat_flow")
 	}
+	if g.Inputs != nil {
+		in, err := varspec.Clean(g.Inputs)
+		if err != nil {
+			return nil, bad("the inputs: %v", err)
+		}
+		g.Inputs = in
+	}
 	// The blueprint itself must import.
 	text, err := t.Render("ru")
 	if err != nil {
@@ -267,12 +303,19 @@ func contains(list []string, s string) bool {
 }
 
 // Render writes the template as a plain blueprint in lang, ready for Import.
-func (t *Template) Render(lang string) ([]byte, error) {
+func (t *Template) Render(lang string) ([]byte, error) { return t.RenderWith(lang, nil) }
+
+// RenderWith is Render with the template's inputs put in: [[name]] becomes
+// the value for name.
+func (t *Template) RenderWith(lang string, values map[string]string) ([]byte, error) {
 	doc, err := clone(t.doc)
 	if err != nil {
 		return nil, err
 	}
 	doc = pickLang(doc, lang).(map[string]any)
+	if len(values) > 0 {
+		doc = fill(doc, values).(map[string]any)
+	}
 	if g, ok := doc["graph"].(map[string]any); ok {
 		layout(g)
 	}
@@ -290,6 +333,28 @@ func clone(doc map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	return jsonable(out).(map[string]any), nil
+}
+
+// fill replaces [[name]] in every string of v.
+func fill(v any, values map[string]string) any {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			x[k] = fill(val, values)
+		}
+	case []any:
+		for i := range x {
+			x[i] = fill(x[i], values)
+		}
+	case string:
+		if strings.Contains(x, "[[") {
+			for name, val := range values {
+				x = strings.ReplaceAll(x, "[["+name+"]]", val)
+			}
+		}
+		return x
+	}
+	return v
 }
 
 // pickLang replaces {ru, en} pairs with the text for lang.
