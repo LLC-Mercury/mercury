@@ -28,6 +28,9 @@ const (
 	LimitRuns        = "runs"  // model answers and runs per month
 	LimitAPIKeys     = "api_keys"
 	LimitPublicPages = "public_pages"
+	// LimitHideBranding is a switch like public pages: may the orbit hide the
+	// "Made with Mercury" label on what it publishes.
+	LimitHideBranding = "hide_branding"
 )
 
 var (
@@ -57,6 +60,9 @@ func (e *LimitError) Error() string {
 	if e.Limit == LimitPublicPages {
 		return "the plan does not include public pages"
 	}
+	if e.Limit == LimitHideBranding {
+		return "the plan does not include hiding the Mercury label"
+	}
 	return fmt.Sprintf("plan limit reached: %s (%s of %s)", e.Limit, trim(e.Used), trim(e.Max))
 }
 
@@ -80,6 +86,7 @@ type Plan struct {
 	MaxRuns        int64     `json:"max_runs"`
 	MaxAPIKeys     int64     `json:"max_api_keys"`
 	PublicPages    bool      `json:"public_pages"`
+	HideBranding   bool      `json:"hide_branding"`
 	StripePriceID  string    `json:"stripe_price_id"`
 	IsDefault      bool      `json:"is_default"`
 	Orbits         int       `json:"orbits,omitempty"` // filled in the operator's list
@@ -135,20 +142,20 @@ func (s *Service) IsOperator(ctx context.Context, accountID string) bool {
 func micros(usd float64) int64 { return int64(math.Round(usd * 1e6)) }
 
 const planCols = `id, name, description, max_members, max_assistants, max_storage_mb, max_documents, max_spend_micros,
-	max_runs, max_api_keys, public_pages, stripe_price_id, is_default, created_at`
+	max_runs, max_api_keys, public_pages, hide_branding, stripe_price_id, is_default, created_at`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanPlan(r rowScanner) (*Plan, error) {
 	var p Plan
-	var pub, def int
+	var pub, hide, def int
 	var created int64
 	if err := r.Scan(&p.ID, &p.Name, &p.Description, &p.MaxMembers, &p.MaxAssistants, &p.MaxStorageMB, &p.MaxDocuments,
-		&p.maxSpendMicros, &p.MaxRuns, &p.MaxAPIKeys, &pub, &p.StripePriceID, &def, &created); err != nil {
+		&p.maxSpendMicros, &p.MaxRuns, &p.MaxAPIKeys, &pub, &hide, &p.StripePriceID, &def, &created); err != nil {
 		return nil, err
 	}
 	p.MaxSpend = float64(p.maxSpendMicros) / 1e6
-	p.PublicPages, p.IsDefault = pub == 1, def == 1
+	p.PublicPages, p.HideBranding, p.IsDefault = pub == 1, hide == 1, def == 1
 	p.CreatedAt = time.UnixMilli(created)
 	return &p, nil
 }
@@ -167,14 +174,14 @@ func (s *Service) Plans(ctx context.Context) ([]Plan, error) {
 	out := []Plan{}
 	for rows.Next() {
 		var p Plan
-		var pub, def int
+		var pub, hide, def int
 		var created int64
 		if err := rows.Scan(&p.ID, &p.Name, &p.Description, &p.MaxMembers, &p.MaxAssistants, &p.MaxStorageMB, &p.MaxDocuments,
-			&p.maxSpendMicros, &p.MaxRuns, &p.MaxAPIKeys, &pub, &p.StripePriceID, &def, &created, &p.Orbits); err != nil {
+			&p.maxSpendMicros, &p.MaxRuns, &p.MaxAPIKeys, &pub, &hide, &p.StripePriceID, &def, &created, &p.Orbits); err != nil {
 			return nil, err
 		}
 		p.MaxSpend = float64(p.maxSpendMicros) / 1e6
-		p.PublicPages, p.IsDefault = pub == 1, def == 1
+		p.PublicPages, p.HideBranding, p.IsDefault = pub == 1, hide == 1, def == 1
 		p.CreatedAt = time.UnixMilli(created)
 		out = append(out, p)
 	}
@@ -234,10 +241,10 @@ func (s *Service) CreatePlan(ctx context.Context, in PlanInput) (*Plan, error) {
 			}
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO plans(id, name, description, max_members, max_assistants, max_storage_mb, max_documents,
-			max_spend_micros, max_runs, max_api_keys, public_pages, stripe_price_id, is_default, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			max_spend_micros, max_runs, max_api_keys, public_pages, hide_branding, stripe_price_id, is_default, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, in.Name, in.Description, in.MaxMembers, in.MaxAssistants, in.MaxStorageMB, in.MaxDocuments, micros(in.MaxSpend),
-			in.MaxRuns, in.MaxAPIKeys, b2i(in.PublicPages), in.StripePriceID, b2i(in.IsDefault), now, now)
+			in.MaxRuns, in.MaxAPIKeys, b2i(in.PublicPages), b2i(in.HideBranding), in.StripePriceID, b2i(in.IsDefault), now, now)
 		return err
 	})
 	if store.IsUniqueViolation(err) {
@@ -264,10 +271,10 @@ func (s *Service) UpdatePlan(ctx context.Context, id string, in PlanInput) (*Pla
 			}
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE plans SET name = ?, description = ?, max_members = ?, max_assistants = ?, max_storage_mb = ?,
-			max_documents = ?, max_spend_micros = ?, max_runs = ?, max_api_keys = ?, public_pages = ?, stripe_price_id = ?,
+			max_documents = ?, max_spend_micros = ?, max_runs = ?, max_api_keys = ?, public_pages = ?, hide_branding = ?, stripe_price_id = ?,
 			is_default = ?, updated_at = ? WHERE id = ?`,
 			in.Name, in.Description, in.MaxMembers, in.MaxAssistants, in.MaxStorageMB, in.MaxDocuments, micros(in.MaxSpend),
-			in.MaxRuns, in.MaxAPIKeys, b2i(in.PublicPages), in.StripePriceID, b2i(in.IsDefault), s.now().UnixMilli(), id)
+			in.MaxRuns, in.MaxAPIKeys, b2i(in.PublicPages), b2i(in.HideBranding), in.StripePriceID, b2i(in.IsDefault), s.now().UnixMilli(), id)
 		return err
 	})
 	if store.IsUniqueViolation(err) {

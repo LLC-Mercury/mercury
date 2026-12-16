@@ -87,6 +87,12 @@ export function PlanTab({ orbit }: { orbit: Orbit }) {
                 </span>
               </div>
             </li>
+            <li>
+              <div className="plan-limit-top">
+                <span className="plan-limit-name">{bt.limits.hide_branding}</span>
+                <span className="plan-limit-val">{plan.hide_branding ? bt.included : bt.notIncluded}</span>
+              </div>
+            </li>
           </ul>
           <p className="muted plan-reset">{bt.resets(reset)}</p>
         </>

@@ -150,7 +150,7 @@ func (s *Server) opListPlans(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) opCreatePlan(w http.ResponseWriter, r *http.Request) {
-	in := billing.PlanInput{PublicPages: true}
+	in := billing.PlanInput{PublicPages: true, HideBranding: true}
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
@@ -165,7 +165,7 @@ func (s *Server) opCreatePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) opUpdatePlan(w http.ResponseWriter, r *http.Request) {
-	in := billing.PlanInput{PublicPages: true}
+	in := billing.PlanInput{PublicPages: true, HideBranding: true}
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return

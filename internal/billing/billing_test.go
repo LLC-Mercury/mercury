@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -139,5 +140,42 @@ func TestMonthlyCapsLookAtTheCurrentMonthOnly(t *testing.T) {
 	// Next month it resets.
 	if err := CheckMonthly(ctx, db.R, "o1", now.AddDate(0, 1, 0)); err != nil {
 		t.Fatalf("new month: %v", err)
+	}
+}
+
+func TestHideBrandingIsASwitch(t *testing.T) {
+	ctx := context.Background()
+	s, db := newService(t, time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC))
+	if _, err := db.W.Exec(`INSERT INTO orbits(id, name, created_at) VALUES ('o1', 'O', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	// No plan: nothing is gated.
+	if err := s.Check(ctx, "o1", LimitHideBranding, 1); err != nil {
+		t.Fatalf("no plan: %v", err)
+	}
+	free, err := s.CreatePlan(ctx, PlanInput{Name: "Free", PublicPages: true, IsDefault: true})
+	if err != nil || free.HideBranding {
+		t.Fatalf("free: %+v %v", free, err)
+	}
+	var le *LimitError
+	err = s.Check(ctx, "o1", LimitHideBranding, 1)
+	if !errors.As(err, &le) || le.Limit != LimitHideBranding || !strings.Contains(err.Error(), "Mercury label") {
+		t.Fatalf("free plan: %v", err)
+	}
+	paid, err := s.CreatePlan(ctx, PlanInput{Name: "Paid", PublicPages: true, HideBranding: true})
+	if err != nil || !paid.HideBranding {
+		t.Fatalf("paid: %+v %v", paid, err)
+	}
+	if _, _, err := s.SetOrbitPlan(ctx, "o1", paid.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(ctx, "o1", LimitHideBranding, 1); err != nil {
+		t.Fatalf("paid plan: %v", err)
+	}
+	list, _ := s.Plans(ctx)
+	for _, p := range list {
+		if p.ID == paid.ID && !p.HideBranding {
+			t.Fatal("the list reads the switch too")
+		}
 	}
 }

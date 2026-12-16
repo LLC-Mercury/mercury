@@ -11,6 +11,7 @@ import {
   type FlowRunResult,
 } from "../api";
 import type { VarSpec } from "../components/VarForm";
+import type { PublicBrand } from "../branding/brandModel";
 
 export type Accent = "mercury" | "ocean" | "forest" | "amber" | "rose" | "violet" | "graphite";
 export const accents: Accent[] = ["mercury", "ocean", "forest", "amber", "rose", "violet", "graphite"];
@@ -71,6 +72,8 @@ export type PageInfo = {
   inputs?: InputField[];
   /** Which speech models the page has; the models themselves stay private. */
   voice?: { tts: boolean; stt: boolean };
+  /** The orbit's brand merged with this app's own settings (the app's colour and icon win). */
+  brand?: PublicBrand;
 };
 
 export type Annotation = {
@@ -397,6 +400,7 @@ export type WaitPage = {
   submit_label: string;
   status: "waiting" | "answered" | "expired" | "cancelled";
   expires_at: string;
+  brand?: PublicBrand;
 };
 
 /** waitClient reads and answers one human step's form; no sign-in needed. */

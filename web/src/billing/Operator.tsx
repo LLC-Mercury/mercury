@@ -16,6 +16,7 @@ const blank: PlanInput = {
   max_runs: 0,
   max_api_keys: 0,
   public_pages: true,
+  hide_branding: true,
   stripe_price_id: "",
   is_default: false,
 };
@@ -167,6 +168,10 @@ function PlanForm(props: { id: string | null; draft: PlanInput; onDone: () => vo
       <label className="check">
         <input type="checkbox" checked={d.public_pages} onChange={(e) => setD({ ...d, public_pages: e.target.checked })} />
         <span>{bt.fPublic}</span>
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={d.hide_branding} onChange={(e) => setD({ ...d, hide_branding: e.target.checked })} />
+        <span>{bt.fHideBranding}</span>
       </label>
       <label className="check">
         <input type="checkbox" checked={d.is_default} onChange={(e) => setD({ ...d, is_default: e.target.checked })} />

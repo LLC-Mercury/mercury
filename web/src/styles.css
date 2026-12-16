@@ -4775,3 +4775,49 @@ a.topbar-brand {
   font-weight: 400;
   letter-spacing: -0.01em;
 }
+
+/* ---------- Workspace branding on public pages ---------- */
+
+.public-logo {
+  flex: none;
+  max-width: 120px;
+  max-height: 48px;
+  width: auto;
+  height: auto;
+  border-radius: 10px;
+  object-fit: contain;
+}
+
+.public-brand {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+.wait-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 10px;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.wait-logo {
+  max-width: 120px;
+  max-height: 40px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+.wait-logo-big {
+  max-width: 160px;
+  max-height: 72px;
+}
+
+.wait-foot {
+  padding-top: 16px;
+}

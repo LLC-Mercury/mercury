@@ -17,6 +17,7 @@ import (
 	"mercury/internal/billing"
 	"mercury/internal/blob"
 	"mercury/internal/blueprint"
+	"mercury/internal/branding"
 	"mercury/internal/collab"
 	"mercury/internal/connector"
 	"mercury/internal/events"
@@ -25,10 +26,12 @@ import (
 	"mercury/internal/identity"
 	"mercury/internal/launch"
 	"mercury/internal/library"
+	"mercury/internal/logarchive"
 	"mercury/internal/marketplace"
 	"mercury/internal/metrics"
 	"mercury/internal/netpolicy"
 	"mercury/internal/notify"
+	"mercury/internal/onboarding"
 	"mercury/internal/store"
 	"mercury/internal/studio"
 	"mercury/internal/trigger"
@@ -66,6 +69,12 @@ type Deps struct {
 	IPPolicy *netpolicy.Service
 	// FileScan checks every uploaded file; built on DB (built-in checks only, no antivirus) when nil.
 	FileScan *filescan.Service
+	// Branding keeps the orbit's logo, name and colour; built on DB (and Storage) when nil.
+	Branding *branding.Service
+	// LogArchive moves old logs to archive files; built on DB (and Storage) when nil.
+	LogArchive *logarchive.Service
+	// Onboarding keeps the "Get started" checklist state; built on DB when nil.
+	Onboarding *onboarding.Service
 	// MaxUpload is the largest document upload in bytes.
 	MaxUpload int64
 	Bus       *events.Bus
@@ -138,6 +147,15 @@ func build(d Deps) (*Server, http.Handler) {
 			d.Library.SetFileGuard(FileGuard(d.FileScan, d.MaxUpload))
 		}
 	}
+	if d.Branding == nil && d.DB != nil && d.Identity != nil {
+		d.Branding = branding.New(d.DB, d.Identity, d.Storage, d.FileScan)
+	}
+	if d.LogArchive == nil && d.DB != nil && d.Identity != nil {
+		d.LogArchive = logarchive.New(d.DB, d.Identity, d.Storage, d.Log)
+	}
+	if d.Onboarding == nil && d.DB != nil && d.Identity != nil {
+		d.Onboarding = onboarding.New(d.DB, d.Identity)
+	}
 	s := &Server{d: d, authLimit: newRateLimiter(10, time.Minute, 5),
 		appLimit: newRateLimiter(20, time.Minute, 10), keyLimit: newRateLimiter(600, time.Minute, 120),
 		newKeyLimit: newRateLimiter(120, time.Minute, 60),
@@ -187,6 +205,15 @@ func build(d Deps) (*Server, http.Handler) {
 	}
 	if d.FileScan != nil {
 		s.registerFileScan(api)
+	}
+	if d.Branding != nil {
+		s.registerBranding(api)
+	}
+	if d.LogArchive != nil {
+		s.registerLogArchive(api)
+	}
+	if d.Onboarding != nil {
+		s.registerOnboarding(api)
 	}
 	s.registerBilling(api)
 	s.registerStudio(api)
@@ -297,7 +324,7 @@ func (s *Server) apiGuard(next http.Handler) http.Handler {
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			ct := r.Header.Get("Content-Type")
-			upload := (isUpload(r) || isPluginUpload(r) || isAgentUpload(r)) && strings.HasPrefix(ct, "multipart/form-data")
+			upload := (isUpload(r) || isPluginUpload(r) || isAgentUpload(r) || isBrandingUpload(r)) && strings.HasPrefix(ct, "multipart/form-data")
 			recording := isRecording(r) && strings.HasPrefix(ct, "audio/")
 			if r.ContentLength != 0 && !upload && !recording && !strings.HasPrefix(ct, "application/json") {
 				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "use application/json")
