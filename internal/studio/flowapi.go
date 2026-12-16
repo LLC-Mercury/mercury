@@ -63,7 +63,7 @@ func (s *Service) charge(ctx context.Context, orbitID, appID, source, credID, mo
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	g.Cost, g.Priced = s.costOf(saveCtx, credID, model, g.Usage)
-	_ = s.db.Tx(saveCtx, func(tx *sql.Tx) error {
+	_ = s.db.TxCommitted(saveCtx, func(tx *sql.Tx) error {
 		return recordUsage(saveCtx, tx, orbitID, month(s.now()), appID, source, g.Usage, g.Cost, g.Priced)
 	})
 }

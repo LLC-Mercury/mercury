@@ -473,7 +473,7 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	if len(steps) > 0 {
 		stepsJSON, _ = json.Marshal(steps)
 	}
-	err = s.db.Tx(saveCtx, func(tx *sql.Tx) error {
+	err = s.db.TxCommitted(saveCtx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(saveCtx, `INSERT INTO messages(id, conversation_id, query, answer, status, error, model, tokens_in, tokens_out, latency_ms, cost_micros, citations_json, steps_json, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, res.MessageID, conv.ID, query, res.Answer, res.Status, errText,
 			res.Model, usage.InputTokens, usage.OutputTokens, res.LatencyMS, costCol, string(citesJSON), string(stepsJSON), at.UnixMilli()); err != nil {

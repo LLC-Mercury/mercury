@@ -101,7 +101,7 @@ func (s *Service) chargeAudio(ctx context.Context, orbitID, appID string, m Audi
 	cost, priced := s.costOf(ctx, m.CredentialID, m.Model, u)
 	save := context.WithoutCancel(ctx)
 	// The audio is already made: a failed bookkeeping write must not lose it.
-	_ = s.db.Tx(save, func(tx *sql.Tx) error {
+	_ = s.db.TxCommitted(save, func(tx *sql.Tx) error {
 		return recordUsage(save, tx, orbitID, month(s.now()), appID, voiceSource, u, cost, priced)
 	})
 }
