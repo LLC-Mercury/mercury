@@ -409,7 +409,8 @@ func (s *Service) UpdateRole(ctx context.Context, orbitID, actorID, roleID strin
 	return out, nil
 }
 
-// DeleteRole removes a custom role; its members keep their base role.
+// DeleteRole removes a custom role; its members get back the base role they
+// had before they were given it (see restoredRole).
 func (s *Service) DeleteRole(ctx context.Context, orbitID, actorID, roleID string) error {
 	actorRole, err := s.requireAdmin(ctx, orbitID, actorID)
 	if err != nil {
@@ -424,8 +425,18 @@ func (s *Service) DeleteRole(ctx context.Context, orbitID, actorID, roleID strin
 			return ErrForbidden
 		}
 		ms := s.now().UnixMilli()
-		if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET custom_role_id = NULL WHERE orbit_id = ? AND custom_role_id = ?`, orbitID, roleID); err != nil {
+		members, err := membersOfRole(ctx, tx, orbitID, roleID)
+		if err != nil {
 			return err
+		}
+		for _, m := range members {
+			restored, err := clearCustomRoleTo(ctx, tx, orbitID, m, actorRole, ms)
+			if err != nil {
+				return err
+			}
+			if err := audit(ctx, tx, orbitID, actorID, "role.restore", m.account+":"+restored, ms); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM orbit_roles WHERE id = ?`, roleID); err != nil {
 			return err
@@ -438,11 +449,75 @@ func (s *Service) DeleteRole(ctx context.Context, orbitID, actorID, roleID strin
 	return err
 }
 
-// AssignRole gives targetID the custom role roleID, or the plain base role
-// when roleID is empty. Owners cannot hold a custom role. The actor must
-// outrank the target and the role's base role, and cannot change themselves.
-// The member's base role becomes the custom role's base (a plain role keeps
-// whatever base the member has now).
+// restoredRole is the role a member returns to when their custom role ends:
+// the one remembered when it was assigned (the member's current role for
+// members who held a custom role before the memory existed), capped to what
+// the actor may hand out, so that clearing a role can never be used to make
+// someone as powerful as, or more powerful than, the person doing it.
+func restoredRole(actorRole, remembered, current string) string {
+	r := remembered
+	if _, ok := rank[r]; !ok || r == RoleOwner {
+		r = current
+	}
+	for _, c := range []string{r, RoleEditor, RoleViewer} {
+		if rank[c] <= rank[r] && canAssign(actorRole, c) {
+			return c
+		}
+	}
+	return current
+}
+
+type roleHolder struct {
+	account, role, remembered string
+}
+
+func membersOfRole(ctx context.Context, tx *sql.Tx, orbitID, roleID string) ([]roleHolder, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT account_id, role, COALESCE(role_before_custom, '') FROM orbit_members
+		WHERE orbit_id = ? AND custom_role_id = ?`, orbitID, roleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []roleHolder
+	for rows.Next() {
+		var h roleHolder
+		if err := rows.Scan(&h.account, &h.role, &h.remembered); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// clearCustomRoleTo takes the custom role off one member and puts their
+// remembered base role back, returning the role they end up with. A member who
+// drops below admin loses the invites they had sent.
+func clearCustomRoleTo(ctx context.Context, tx *sql.Tx, orbitID string, h roleHolder, actorRole string, ms int64) (string, error) {
+	role := restoredRole(actorRole, h.remembered, h.role)
+	if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET role = ?, custom_role_id = NULL, role_before_custom = NULL
+		WHERE orbit_id = ? AND account_id = ?`, role, orbitID, h.account); err != nil {
+		return "", err
+	}
+	if rank[role] < rank[RoleAdmin] {
+		if err := revokeInvitesBy(ctx, tx, orbitID, h.account, ms); err != nil {
+			return "", err
+		}
+	}
+	return role, nil
+}
+
+// AssignRole gives targetID the custom role roleID, or takes it away when
+// roleID is empty. Owners cannot hold a custom role. The actor must outrank
+// the target and the role's base role, and cannot change themselves.
+//
+// While a member holds a custom role, their base role is the role's base
+// (that is what the services check) and the base role they had before is
+// remembered in role_before_custom. Clearing the role, or deleting it, puts
+// that role back; assigning another custom role keeps the first memory.
+// Editing a role's base role moves its holders but leaves the memory alone,
+// so viewer -> editor-based role -> role edited to admin base -> cleared ends
+// as viewer. An explicit change of the plain role (ChangeRole) clears the
+// custom role and forgets the memory; so does a transfer of ownership.
 func (s *Service) AssignRole(ctx context.Context, orbitID, actorID, targetID, roleID string) error {
 	if actorID == targetID {
 		return ErrForbidden
@@ -456,11 +531,21 @@ func (s *Service) AssignRole(ctx context.Context, orbitID, actorID, targetID, ro
 			return ErrForbidden
 		}
 		ms := s.now().UnixMilli()
+		var current sql.NullString
+		var remembered sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT custom_role_id, role_before_custom FROM orbit_members WHERE orbit_id = ? AND account_id = ?`,
+			orbitID, targetID).Scan(&current, &remembered); err != nil {
+			return err
+		}
 		if roleID == "" {
-			if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET custom_role_id = NULL WHERE orbit_id = ? AND account_id = ?`, orbitID, targetID); err != nil {
+			if !current.Valid {
+				return audit(ctx, tx, orbitID, actorID, "role.assign", targetID+":"+targetRole, ms)
+			}
+			restored, err := clearCustomRoleTo(ctx, tx, orbitID, roleHolder{targetID, targetRole, remembered.String}, actorRole, ms)
+			if err != nil {
 				return err
 			}
-			return audit(ctx, tx, orbitID, actorID, "role.assign", targetID+":"+targetRole, ms)
+			return audit(ctx, tx, orbitID, actorID, "role.assign", targetID+":"+restored, ms)
 		}
 		role, err := roleTx(ctx, tx, orbitID, roleID)
 		if err != nil {
@@ -469,8 +554,12 @@ func (s *Service) AssignRole(ctx context.Context, orbitID, actorID, targetID, ro
 		if !canAssign(actorRole, role.Base) {
 			return ErrForbidden
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET role = ?, custom_role_id = ? WHERE orbit_id = ? AND account_id = ?`,
-			role.Base, roleID, orbitID, targetID); err != nil {
+		before := targetRole
+		if current.Valid && remembered.String != "" {
+			before = remembered.String
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET role = ?, custom_role_id = ?, role_before_custom = ? WHERE orbit_id = ? AND account_id = ?`,
+			role.Base, roleID, before, orbitID, targetID); err != nil {
 			return err
 		}
 		if rank[role.Base] < rank[RoleAdmin] {

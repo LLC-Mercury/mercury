@@ -100,11 +100,11 @@ func (s *Service) TransferOwnership(ctx context.Context, orbitID, actorID, targe
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET role = ?, custom_role_id = NULL WHERE orbit_id = ? AND account_id = ?`,
+		if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET role = ?, custom_role_id = NULL, role_before_custom = NULL WHERE orbit_id = ? AND account_id = ?`,
 			RoleOwner, orbitID, targetID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET role = ?, custom_role_id = NULL WHERE orbit_id = ? AND account_id = ?`,
+		if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET role = ?, custom_role_id = NULL, role_before_custom = NULL WHERE orbit_id = ? AND account_id = ?`,
 			RoleAdmin, orbitID, actorID); err != nil {
 			return err
 		}
