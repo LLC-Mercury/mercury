@@ -286,7 +286,7 @@ func (s *Server) identityError(w http.ResponseWriter, r *http.Request, err error
 		w.Header().Set("Retry-After", "2")
 		writeError(w, http.StatusServiceUnavailable, "busy", "server is busy, retry shortly")
 	default:
-		s.d.Log.Error("request failed", "path", r.URL.Path, "err", err)
+		s.d.Log.Error("request failed", "path", redactPath(r.URL.Path), "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "internal error")
 	}
 }

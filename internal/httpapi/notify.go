@@ -134,7 +134,7 @@ func (s *Server) resultOf(r *http.Request, err error) *channelResult {
 	if errors.As(err, &ne) {
 		return &channelResult{Code: ne.Code, Message: ne.Message}
 	}
-	s.d.Log.Error("notification test failed", "path", r.URL.Path, "err", err)
+	s.d.Log.Error("notification test failed", "path", redactPath(r.URL.Path), "err", err)
 	return &channelResult{Code: "internal", Message: "internal error"}
 }
 
