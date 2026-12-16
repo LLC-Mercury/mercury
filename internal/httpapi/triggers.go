@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -129,8 +127,7 @@ func (s *Server) rotateTrigger(w http.ResponseWriter, r *http.Request) {
 func (s *Server) fireHook(limit *rateLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := r.PathValue("token")
-		sum := sha256.Sum256([]byte(token))
-		if !limit.allow("hook:" + hex.EncodeToString(sum[:12])) {
+		if !s.keyAllowed(limit, r, "hook:", token) {
 			w.Header().Set("Retry-After", "60")
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many calls to this webhook, try again in a minute")
 			return

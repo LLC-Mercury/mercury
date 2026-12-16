@@ -131,3 +131,41 @@ func spaceAfter(raw []byte) string {
 	}
 	return ""
 }
+
+// rowsText writes a table as "Header: value; Header: value" lines, which
+// keeps every value next to its column name for search.
+func rowsText(title string, rows [][]string) string {
+	var nonEmpty [][]string
+	for _, r := range rows {
+		if strings.Join(r, "") != "" {
+			nonEmpty = append(nonEmpty, r)
+		}
+	}
+	if len(nonEmpty) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	if title != "" {
+		b.WriteString("## " + title + "\n\n")
+	}
+	header := nonEmpty[0]
+	if len(nonEmpty) == 1 {
+		b.WriteString(strings.Join(header, " | ") + "\n")
+		return b.String()
+	}
+	for _, r := range nonEmpty[1:] {
+		parts := make([]string, 0, len(r))
+		for i, v := range r {
+			if v == "" {
+				continue
+			}
+			if i < len(header) && header[i] != "" {
+				parts = append(parts, header[i]+": "+v)
+			} else {
+				parts = append(parts, v)
+			}
+		}
+		b.WriteString(strings.Join(parts, "; ") + "\n")
+	}
+	return b.String()
+}

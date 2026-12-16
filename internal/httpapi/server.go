@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"log/slog"
 	"net"
@@ -55,15 +56,20 @@ type Deps struct {
 	TrustProxy   bool
 	Secure       bool // Secure flag on cookies (public URL is https)
 	MetricsToken string
+	// VisitorKey derives the per-app names of anonymous visitors (a key of its
+	// own, made from the master key). Empty means a random key for this run.
+	VisitorKey []byte
 }
 
 // Server holds handler state.
 type Server struct {
-	d          Deps
-	authLimit  *rateLimiter
-	appLimit   *rateLimiter // public chat messages per IP
-	keyLimit   *rateLimiter // Service API calls per key
-	publicHost string
+	d           Deps
+	authLimit   *rateLimiter
+	appLimit    *rateLimiter // public chat messages per IP
+	keyLimit    *rateLimiter // Service API calls per key
+	newKeyLimit *rateLimiter // keys never seen before, per IP
+	publicHost  string
+	visitorKey  []byte
 
 	notifyLimit *rateLimiter // test sends and Telegram lookups per orbit
 	ssoLimit    *rateLimiter // single sign-on steps per IP; looser than passwords, since a company shares one address
@@ -78,7 +84,13 @@ func New(d Deps) http.Handler {
 		}
 	}
 	s := &Server{d: d, authLimit: newRateLimiter(10, time.Minute, 5),
-		appLimit: newRateLimiter(20, time.Minute, 10), keyLimit: newRateLimiter(600, time.Minute, 120)}
+		appLimit: newRateLimiter(20, time.Minute, 10), keyLimit: newRateLimiter(600, time.Minute, 120),
+		newKeyLimit: newRateLimiter(120, time.Minute, 60)}
+	s.visitorKey = d.VisitorKey
+	if len(s.visitorKey) == 0 {
+		s.visitorKey = make([]byte, 32)
+		_, _ = rand.Read(s.visitorKey)
+	}
 	if u, err := url.Parse(d.PublicURL); err == nil {
 		s.publicHost = u.Host
 	}
@@ -331,7 +343,7 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 				if v == http.ErrAbortHandler {
 					panic(v)
 				}
-				s.d.Log.Error("panic in handler", "panic", v, "path", r.URL.Path)
+				s.d.Log.Error("panic in handler", "panic", v, "path", redactPath(r.URL.Path))
 				writeError(w, http.StatusInternalServerError, "internal", "internal error")
 			}
 		}()
@@ -341,7 +353,7 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 
 // redactPath hides secrets carried in URLs (invite, webhook and wait tokens) from the access log.
 func redactPath(p string) string {
-	for _, prefix := range []string{"/api/v1/invites/", "/invite/", "/api/v1/hooks/", "/api/v1/public/waits/", "/w/"} {
+	for _, prefix := range []string{"/api/v1/invites/", "/invite/", "/api/v1/hooks/", "/api/v1/public/waits/", "/api/v1/public/", "/c/", "/w/"} {
 		if rest, ok := strings.CutPrefix(p, prefix); ok && rest != "" {
 			suffix := ""
 			if i := strings.IndexByte(rest, '/'); i >= 0 {

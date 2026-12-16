@@ -304,3 +304,19 @@ func TestValidationReasonAndRedaction(t *testing.T) {
 		t.Fatalf("redact: %s", got)
 	}
 }
+
+func TestRedactPathCoversEveryTokenRoute(t *testing.T) {
+	for in, want := range map[string]string{
+		"/api/v1/public/AbC123/chat":      "/api/v1/public/[redacted]/chat",
+		"/api/v1/public/AbC123":           "/api/v1/public/[redacted]",
+		"/api/v1/public/waits/tok/answer": "/api/v1/public/waits/[redacted]/answer",
+		"/c/AbC123":                       "/c/[redacted]",
+		"/api/v1/hooks/tok":               "/api/v1/hooks/[redacted]",
+		"/api/v1/invites/tok/accept":      "/api/v1/invites/[redacted]/accept",
+		"/api/v1/orbits/o1/flows":         "/api/v1/orbits/o1/flows",
+	} {
+		if got := redactPath(in); got != want {
+			t.Errorf("redactPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

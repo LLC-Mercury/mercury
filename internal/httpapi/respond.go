@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -39,13 +40,17 @@ func decodeJSON(r *http.Request, dst any) error {
 	return nil
 }
 
-// rateLimiter is a per-key token bucket with a bounded map.
+// rateLimiter is a per-key token bucket with a bounded map. Keys are hashed
+// to a fixed size, so a caller cannot make the map hold what it sends (a 60 KB
+// fake API key costs the same as any other), and at the cap the map evicts a
+// few entries instead of scanning itself on every call.
 type rateLimiter struct {
 	mu      sync.Mutex
-	buckets map[string]*bucket
+	buckets map[[16]byte]*bucket
 	rate    float64 // tokens per second
 	burst   float64
 	lastGC  time.Time
+	max     int
 }
 
 type bucket struct {
@@ -53,16 +58,25 @@ type bucket struct {
 	last   time.Time
 }
 
+const maxBuckets = 100_000
+
 // newRateLimiter allows n requests per period with the given burst.
 func newRateLimiter(n int, period time.Duration, burst int) *rateLimiter {
-	return &rateLimiter{buckets: map[string]*bucket{}, rate: float64(n) / period.Seconds(), burst: float64(burst), lastGC: time.Now()}
+	return &rateLimiter{buckets: map[[16]byte]*bucket{}, rate: float64(n) / period.Seconds(), burst: float64(burst), lastGC: time.Now(), max: maxBuckets}
 }
 
-func (l *rateLimiter) allow(key string) bool {
+func (l *rateLimiter) allow(key string) bool { return l.allowGated(key, nil) }
+
+// allowGated is allow, except that a key the limiter has not seen yet must
+// first pass gate (for example a per-IP limit on new keys, which stops one
+// caller from filling the map with made-up secrets).
+func (l *rateLimiter) allowGated(key string, gate func() bool) bool {
+	sum := sha256.Sum256([]byte(key))
+	k := [16]byte(sum[:16])
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if now.Sub(l.lastGC) > 5*time.Minute || len(l.buckets) > 100_000 {
+	if now.Sub(l.lastGC) > 5*time.Minute {
 		for k, b := range l.buckets {
 			if now.Sub(b.last) > 10*time.Minute {
 				delete(l.buckets, k)
@@ -70,10 +84,22 @@ func (l *rateLimiter) allow(key string) bool {
 		}
 		l.lastGC = now
 	}
-	b, ok := l.buckets[key]
+	b, ok := l.buckets[k]
 	if !ok {
+		if gate != nil && !gate() {
+			return false
+		}
+		if len(l.buckets) >= l.max {
+			n := 0
+			for old := range l.buckets { // map order is random: drop a few
+				delete(l.buckets, old)
+				if n++; n >= 16 {
+					break
+				}
+			}
+		}
 		b = &bucket{tokens: l.burst, last: now}
-		l.buckets[key] = b
+		l.buckets[k] = b
 	}
 	b.tokens += now.Sub(b.last).Seconds() * l.rate
 	if b.tokens > l.burst {
@@ -85,4 +111,10 @@ func (l *rateLimiter) allow(key string) bool {
 	}
 	b.tokens--
 	return true
+}
+
+// keyAllowed applies the per-key limit to an API key (or webhook token) the
+// caller sent. Keys not seen before also count against the caller's IP.
+func (s *Server) keyAllowed(l *rateLimiter, r *http.Request, prefix, secret string) bool {
+	return l.allowGated(prefix+secret, func() bool { return s.newKeyLimit.allow("ip:" + s.clientIP(r)) })
 }

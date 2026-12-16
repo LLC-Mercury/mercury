@@ -142,3 +142,66 @@ func TestRolePermissions(t *testing.T) {
 		t.Fatalf("last owner leaving: %v", err)
 	}
 }
+
+func TestInviteDiesWithTheInvitersPower(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (*Service, string, *Session, string) {
+		s, _ := newTestService(t)
+		owner := register(t, s, "owner@b.co")
+		admin := register(t, s, "admin@b.co")
+		orbit := firstOrbit(t, s, owner.Account.ID)
+		join(t, s, orbit, owner.Account.ID, admin, RoleAdmin)
+		_ = admin
+		return s, orbit, admin, owner.Account.ID
+	}
+	invite := func(t *testing.T, s *Service, orbit string, admin *Session) (string, *Session) {
+		bob := register(t, s, "bob"+t.Name()[len(t.Name())-1:]+"@b.co")
+		_, token, err := s.CreateInvite(ctx, orbit, admin.Account.ID, bob.Account.Email, RoleEditor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token, bob
+	}
+
+	t.Run("removed", func(t *testing.T) {
+		s, orbit, admin, owner := setup(t)
+		token, bob := invite(t, s, orbit, admin)
+		if err := s.RemoveMember(ctx, orbit, owner, admin.Account.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.AcceptInvite(ctx, token, bob.Account.ID); !errors.Is(err, ErrInviteInvalid) {
+			t.Fatalf("accepted an invite from a removed admin: %v", err)
+		}
+	})
+	t.Run("demoted", func(t *testing.T) {
+		s, orbit, admin, owner := setup(t)
+		token, bob := invite(t, s, orbit, admin)
+		if err := s.ChangeRole(ctx, orbit, owner, admin.Account.ID, RoleEditor); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.AcceptInvite(ctx, token, bob.Account.ID); !errors.Is(err, ErrInviteInvalid) {
+			t.Fatalf("accepted an invite from a demoted admin: %v", err)
+		}
+		invs, _ := s.ListInvites(ctx, orbit, owner)
+		if len(invs) != 0 {
+			t.Fatalf("invites still pending: %d", len(invs))
+		}
+	})
+	t.Run("inviter's role dropped behind the service's back", func(t *testing.T) {
+		s, orbit, admin, _ := setup(t)
+		token, bob := invite(t, s, orbit, admin)
+		if _, err := s.db.W.Exec(`UPDATE orbit_members SET role = 'viewer' WHERE orbit_id = ? AND account_id = ?`, orbit, admin.Account.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.AcceptInvite(ctx, token, bob.Account.ID); !errors.Is(err, ErrInviteInvalid) {
+			t.Fatalf("accept: %v", err)
+		}
+	})
+	t.Run("still fine", func(t *testing.T) {
+		s, orbit, admin, _ := setup(t)
+		token, bob := invite(t, s, orbit, admin)
+		if _, _, err := s.AcceptInvite(ctx, token, bob.Account.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

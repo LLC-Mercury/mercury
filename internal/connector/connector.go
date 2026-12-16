@@ -341,12 +341,14 @@ func (s *Service) Create(ctx context.Context, orbitID, actor string, in Input) (
 		return nil, err
 	}
 	if err := s.check(ctx, c); err != nil {
+		s.mcp.drop(c.ID) // a failed create must not leave a client in the pool
 		return nil, err
 	}
 	now := s.now()
 	c.CreatedAt, c.UpdatedAt, c.CheckedAt = now, now, now
 	enc, err := s.seal(ctx, c)
 	if err != nil {
+		s.mcp.drop(c.ID)
 		return nil, err
 	}
 	cfg, _ := json.Marshal(c.Config)
@@ -356,6 +358,7 @@ func (s *Service) Create(ctx context.Context, orbitID, actor string, in Input) (
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, orbitID, c.Kind, c.Name, c.Description, string(cfg), c.spec, enc, c.SecretHint,
 		string(tools), string(off), now.UnixMilli(), actor, now.UnixMilli(), now.UnixMilli())
 	if err != nil {
+		s.mcp.drop(c.ID)
 		return nil, err
 	}
 	return c, nil
@@ -380,8 +383,15 @@ func (s *Service) Update(ctx context.Context, orbitID, actor, id string, in Inpu
 	if err := s.apply(c, in, false); err != nil {
 		return nil, err
 	}
+	if in.Secret == nil && c.secret != "" && (c.Config.URL != before.URL || c.Config.SpecURL != before.SpecURL ||
+		c.Config.Auth != before.Auth || c.Config.AuthName != before.AuthName || c.Config.Username != before.Username) {
+		// The stored secret must not follow a new address or a new place to put it:
+		// an admin who never saw it could point the connector at their own server.
+		return nil, validation("secret", "reenter", "the address or sign-in settings changed: enter the key or token again")
+	}
 	if c.Config != before || c.spec != beforeSpec || c.secret != beforeSecret {
 		if err := s.check(ctx, c); err != nil {
+			s.mcp.drop(c.ID)
 			return nil, err
 		}
 		c.CheckedAt = s.now()
@@ -638,7 +648,7 @@ func (s *Service) check(ctx context.Context, c *Connector) error {
 		}
 	}
 	if err != nil {
-		return err
+		return scrubErr(err, c.secret)
 	}
 	for i := range tools {
 		tools[i].Off = contains(off, tools[i].Name)

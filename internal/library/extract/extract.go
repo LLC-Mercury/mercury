@@ -5,8 +5,6 @@ package extract
 import (
 	"bytes"
 	"errors"
-	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 	"unicode/utf16"
@@ -153,15 +151,4 @@ func cp1251(b []byte) string {
 		}
 	}
 	return s.String()
-}
-
-func readAllLimited(r io.Reader, n int64) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(r, n+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(b)) > n {
-		return nil, fmt.Errorf("part of the file is larger than %d MB", n>>20)
-	}
-	return b, nil
 }

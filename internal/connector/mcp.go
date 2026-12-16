@@ -26,7 +26,10 @@ import (
 const (
 	mcpProtocol = "2025-06-18"
 	mcpIdle     = 10 * time.Minute
-	mcpMaxTools = 200
+	// mcpStreamIdle ends a legacy event stream that sends nothing at all; the
+	// next request opens it again.
+	mcpStreamIdle = 5 * time.Minute
+	mcpMaxTools   = 200
 )
 
 var (
@@ -406,7 +409,9 @@ func openLegacy(ctx context.Context, c *mcpClient) (*legacyStream, error) {
 	go func() {
 		defer close(ls.done)
 		defer resp.Body.Close()
-		err := readEvents(resp.Body, func(event, data string) bool {
+		idle := time.AfterFunc(mcpStreamIdle, cancel)
+		defer idle.Stop()
+		err := readEvents(&idleReader{resp.Body, idle, mcpStreamIdle}, func(event, data string) bool {
 			if event == "endpoint" {
 				select {
 				case endpoint <- strings.TrimSpace(data):
@@ -510,7 +515,25 @@ func (ls *legacyStream) call(ctx context.Context, msg any, id int64) (json.RawMe
 	}
 }
 
-// readEvents reads a server-sent event stream until fn returns true.
+var errEventTooLarge = errors.New("the server sent an oversized stream event")
+
+// idleReader cancels a stream that stays silent for d.
+type idleReader struct {
+	r io.Reader
+	t *time.Timer
+	d time.Duration
+}
+
+func (i *idleReader) Read(p []byte) (int, error) {
+	n, err := i.r.Read(p)
+	if n > 0 {
+		i.t.Reset(i.d)
+	}
+	return n, err
+}
+
+// readEvents reads a server-sent event stream until fn returns true. One
+// event may carry at most maxResponse bytes of data.
 func readEvents(r io.Reader, fn func(event, data string) bool) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), maxResponse)
@@ -531,6 +554,9 @@ func readEvents(r io.Reader, fn func(event, data string) bool) error {
 		case strings.HasPrefix(line, "event:"):
 			event = strings.TrimSpace(line[6:])
 		case strings.HasPrefix(line, "data:"):
+			if data.Len()+len(line) > maxResponse {
+				return errEventTooLarge
+			}
 			if data.Len() > 0 {
 				data.WriteByte('\n')
 			}
@@ -548,7 +574,7 @@ func readEvents(r io.Reader, fn func(event, data string) bool) error {
 
 // mcpTools connects to the server and lists its tools.
 func (s *Service) mcpTools(ctx context.Context, c *Connector) ([]Tool, error) {
-	cl := s.mcp.client(c, s.client)
+	cl := s.mcp.client(c, s.clientFor(c))
 	var tools []Tool
 	cursor := ""
 	for len(tools) < mcpMaxTools {
@@ -605,7 +631,7 @@ func (s *Service) mcpTools(ctx context.Context, c *Connector) ([]Tool, error) {
 
 // callMCP runs a tool on the server and flattens its content to text.
 func (s *Service) callMCP(ctx context.Context, c *Connector, name string, args json.RawMessage) (Output, error) {
-	cl := s.mcp.client(c, s.client)
+	cl := s.mcp.client(c, s.clientFor(c))
 	res, err := cl.request(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
 	if err != nil {
 		var re *rpcError

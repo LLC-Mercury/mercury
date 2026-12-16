@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/ledongthuc/pdf"
@@ -28,11 +29,12 @@ func pdfText(data []byte) (d *Doc, err error) {
 	}
 	d = &Doc{}
 	n := r.NumPage()
-	for i := 1; i <= n; i++ {
+	bud := &pdfBudget{}
+	for i := 1; i <= n && !bud.spent(); i++ {
 		p := r.Page(i)
 		text := ""
 		if !p.V.IsNull() {
-			text = pageText(p)
+			text = pageText(p, bud)
 		}
 		if len(strings.TrimSpace(text)) < emptyPage {
 			d.Empty++
@@ -42,32 +44,137 @@ func pdfText(data []byte) (d *Doc, err error) {
 	return d, nil
 }
 
+// Limits on what one PDF may cost: text runs over the whole file, and the
+// characters kept (the same cut File applies later).
+const (
+	maxPDFRuns  = 200000
+	maxPDFChars = MaxChars + 1
+)
+
+// pdfBudget is shared by all pages of one file.
+type pdfBudget struct{ runs, chars int }
+
+func (b *pdfBudget) spent() bool { return b.runs >= maxPDFRuns || b.chars >= maxPDFChars }
+
+type pdfRun struct {
+	x float64
+	s string
+}
+
+type pdfStop struct{}
+
 // pageText rebuilds lines from positioned text runs: a new line when the
-// baseline moves, a space when there is a gap between runs.
-func pageText(p pdf.Page) (s string) {
-	defer func() {
-		if recover() != nil {
-			s = ""
+// baseline moves, a space when there is a gap between runs. Runs are bucketed
+// by baseline in a map, so a page costs O(n log n) however many distinct
+// baselines it has, and reading stops when the budget is spent.
+func pageText(p pdf.Page, bud *pdfBudget) (s string) {
+	rows := map[int64][]pdfRun{}
+	var order []int64
+	walkErr := func() (err any) {
+		defer func() {
+			if r := recover(); r != nil {
+				if _, ok := r.(pdfStop); ok {
+					err = nil
+					return
+				}
+				err = r
+			}
+		}()
+		if p.V.IsNull() || p.V.Key("Contents").Kind() == pdf.Null {
+			return nil
 		}
+		fonts := map[string]*pdf.Font{}
+		var enc pdf.TextEncoding
+		var x, y float64
+		show := func(raw string) {
+			if bud.spent() {
+				panic(pdfStop{})
+			}
+			text := raw
+			if enc != nil {
+				text = enc.Decode(raw)
+			}
+			text = strings.ToValidUTF8(text, "\uFFFD")
+			bud.runs++
+			bud.chars += len(text)
+			k := int64(y)
+			if _, ok := rows[k]; !ok {
+				order = append(order, k)
+			}
+			rows[k] = append(rows[k], pdfRun{x, text})
+		}
+		pdf.Interpret(p.V.Key("Contents"), func(stk *pdf.Stack, op string) {
+			n := stk.Len()
+			args := make([]pdf.Value, n)
+			for i := n - 1; i >= 0; i-- {
+				args[i] = stk.Pop()
+			}
+			switch op {
+			case "Tf":
+				if len(args) != 2 {
+					panic("bad Tf")
+				}
+				name := args[0].Name()
+				f, ok := fonts[name]
+				if !ok {
+					v := p.Font(name)
+					f = &v
+					fonts[name] = f
+				}
+				enc = f.Encoder()
+			case "\"", "'", "Tj":
+				if len(args) < 1 {
+					panic("bad text operator")
+				}
+				show(args[len(args)-1].RawString())
+			case "TJ":
+				if len(args) < 1 {
+					panic("bad TJ")
+				}
+				v := args[0]
+				for i := 0; i < v.Len(); i++ {
+					if e := v.Index(i); e.Kind() == pdf.String {
+						show(e.RawString())
+					}
+				}
+			case "Td":
+				show("")
+			case "Tm":
+				if len(args) < 6 {
+					panic("bad Tm")
+				}
+				x, y = args[4].Float64(), args[5].Float64()
+			}
+		})
+		return nil
 	}()
-	rows, err := p.GetTextByRow()
-	if err != nil {
+	if walkErr != nil {
+		// A malformed content stream: take whatever the plain reader finds.
+		defer func() {
+			if recover() != nil {
+				s = ""
+			}
+		}()
 		t, err := p.GetPlainText(nil)
 		if err != nil {
 			return ""
 		}
+		bud.chars += len(t)
 		return t
 	}
+	sort.Slice(order, func(i, j int) bool { return order[i] > order[j] })
 	var b strings.Builder
-	for _, row := range rows {
+	for _, k := range order {
+		row := rows[k]
+		sort.SliceStable(row, func(i, j int) bool { return row[i].x < row[j].x })
 		var line strings.Builder
-		var lastEnd float64
-		for i, w := range row.Content {
-			if i > 0 && w.X-lastEnd > w.FontSize*0.15 && !strings.HasSuffix(line.String(), " ") && !strings.HasPrefix(w.S, " ") {
+		var lastX float64
+		for i, w := range row {
+			if i > 0 && w.x-lastX > 0 && !strings.HasSuffix(line.String(), " ") && !strings.HasPrefix(w.s, " ") {
 				line.WriteByte(' ')
 			}
-			line.WriteString(w.S)
-			lastEnd = w.X + w.W
+			line.WriteString(w.s)
+			lastX = w.x
 		}
 		if t := strings.TrimRight(line.String(), " "); t != "" {
 			b.WriteString(t)

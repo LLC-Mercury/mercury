@@ -86,7 +86,7 @@ func (s *Server) flowService(h func(http.ResponseWriter, *http.Request, string))
 			writeError(w, http.StatusUnauthorized, "invalid_api_key", "send the flow's API key as Authorization: Bearer mf-...")
 			return
 		}
-		if !s.keyLimit.allow("key:" + secret) {
+		if !s.keyAllowed(s.keyLimit, r, "key:", secret) {
 			w.Header().Set("Retry-After", "60")
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many requests for this key, try again in a minute")
 			return

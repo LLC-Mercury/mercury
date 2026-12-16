@@ -2,9 +2,16 @@ package llm
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"strings"
 )
+
+// maxSSEEvent bounds the data of one event; a provider that streams more
+// without ending the event is cut off instead of filling memory.
+const maxSSEEvent = 4 << 20
+
+var errSSEEventTooLarge = errors.New("the provider sent an oversized stream event")
 
 // readSSE calls fn for every Server-Sent Event in r until EOF, fn returns an error,
 // or fn returns stop=true. Multi-line data fields are joined with "\n".
@@ -35,6 +42,9 @@ func readSSE(r io.Reader, fn func(event, data string) (stop bool, err error)) er
 		case strings.HasPrefix(line, "event:"):
 			event = strings.TrimSpace(line[6:])
 		case strings.HasPrefix(line, "data:"):
+			if data.Len()+len(line) > maxSSEEvent {
+				return errSSEEventTooLarge
+			}
 			if data.Len() > 0 {
 				data.WriteByte('\n')
 			}

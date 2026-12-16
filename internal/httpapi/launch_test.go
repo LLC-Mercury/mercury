@@ -10,6 +10,7 @@ import (
 
 	"mercury/internal/flow"
 	"mercury/internal/launch"
+	"mercury/internal/store"
 )
 
 // publishedAssistant registers Ann, adds a provider and publishes an
@@ -274,9 +275,19 @@ func TestEmbedAndFraming(t *testing.T) {
 	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors *") || resp.Header.Get("X-Frame-Options") != "" {
 		t.Fatalf("public page must be framable: %q", csp)
 	}
-	resp, _ = e.client.Get(e.srv.URL + "/")
-	if resp.Header.Get("X-Frame-Options") != "DENY" {
-		t.Fatal("the console must never be framed")
+	for _, path := range []string{"/", "/c/a/b", "/c/a/b/c", "/c/", "/c/a%2Fb"} {
+		resp, _ = e.client.Get(e.srv.URL + path)
+		if resp.Header.Get("X-Frame-Options") != "DENY" || strings.Contains(resp.Header.Get("Content-Security-Policy"), "frame-ancestors *") {
+			t.Fatalf("%s must never be framed", path)
+		}
+	}
+}
+
+func TestFramablePaths(t *testing.T) {
+	for path, want := range map[string]bool{"/c/abc": true, "/c/abc/": true, "/c/A_b-9": true, "/c/a/b": false, "/c/": false, "/c": false, "/cx/abc": false, "/": false} {
+		if framable(path) != want {
+			t.Errorf("framable(%q) = %v", path, !want)
+		}
 	}
 }
 
@@ -352,3 +363,71 @@ func TestPublicFlowPage(t *testing.T) {
 }
 
 func decodeBody(r io.Reader, v any) error { return json.NewDecoder(r).Decode(v) }
+
+// The same browser is a different, unlinkable person to every app, and the id
+// the browser keeps never reaches storage.
+func TestVisitorIsPseudonymousPerApp(t *testing.T) {
+	var db *store.DB
+	e := newEnv(t, func(d *Deps) { db = d.DB })
+	tok, orbit, idA, codeA := publishedAssistant(t, e)
+
+	_, list := e.do(t, "GET", orbit+"/providers", tok, nil)
+	cred := list["data"].([]any)[0].(map[string]any)["id"]
+	_, body := e.do(t, "POST", orbit+"/assistants", tok, map[string]string{"name": "Second"})
+	idB := body["id"].(string)
+	asst := orbit + "/assistants/" + idB
+	e.do(t, "PUT", asst, tok, map[string]any{"name": "Second", "config": map[string]any{
+		"prompt": "Be kind", "greeting": "Hi", "credential_id": cred, "model": "tiny"}})
+	e.do(t, "POST", asst+"/publish", tok, map[string]string{})
+	_, body = e.do(t, "PUT", asst+"/public", tok, map[string]any{"enabled": true})
+	codeB := body["public"].(map[string]any)["code"].(string)
+
+	v := &env{srv: e.srv, client: &http.Client{}}
+	resp, _ := v.do(t, "GET", "/api/v1/public/"+codeA, "", nil)
+	raw := resp.Header.Get("X-Mercury-Visitor")
+	if raw == "" {
+		t.Fatal("no visitor id")
+	}
+	chat := func(code, q string) {
+		req, _ := http.NewRequest("POST", e.srv.URL+"/api/v1/public/"+code+"/chat", strings.NewReader(`{"query":"`+q+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Mercury-Visitor", raw)
+		resp, err := v.client.Do(req)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("chat: %v %v", err, resp)
+		}
+		readSSE(t, resp)
+	}
+	chat(codeA, "one")
+	chat(codeA, "two")
+	chat(codeB, "three")
+	users := func(id string) []string {
+		rows, err := db.R.Query(`SELECT DISTINCT end_user FROM conversations WHERE assistant_id = ?`, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var u string
+			rows.Scan(&u)
+			out = append(out, u)
+		}
+		return out
+	}
+	a, b := users(idA), users(idB)
+	if len(a) != 1 || len(b) != 1 {
+		t.Fatalf("end users: %v %v (same app must be stable)", a, b)
+	}
+	if a[0] == b[0] {
+		t.Fatalf("one visitor id is the same person in two apps: %s", a[0])
+	}
+	if strings.Contains(a[0], raw) || strings.Contains(b[0], raw) {
+		t.Fatal("the browser's visitor id is stored")
+	}
+	// The visitor still sees their own conversation in each app.
+	_, got := v.do(t, "GET", "/api/v1/public/"+codeA+"/conversations", "", nil, "X-Mercury-Visitor", raw)
+	if len(got["data"].([]any)) != 2 {
+		t.Fatalf("own conversations: %v", got)
+	}
+}
