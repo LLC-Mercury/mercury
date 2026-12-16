@@ -86,9 +86,29 @@ type Config struct {
 	MCPStdioCommands []string
 	MCPStdioMax      int
 
+	// Events is the event transport: "memory" (default, one process) or "db"
+	// (events also go through the database so several processes share them).
+	Events string
+	// Storage is where uploaded files and big step outputs live.
+	Storage Storage
+
 	// MasterKey is the 32-byte root key: it wraps per-orbit data keys and
 	// derives the JWT signing key. Never logged.
 	MasterKey []byte
+}
+
+// Storage selects the file backend: "fs" (the data directory, default) or
+// "s3" (an S3-compatible bucket). The S3 keys come from the environment only
+// and are never logged.
+type Storage struct {
+	Kind        string
+	S3Endpoint  string
+	S3Bucket    string
+	S3Region    string
+	S3AccessKey string
+	S3SecretKey string
+	S3Prefix    string
+	S3PathStyle bool
 }
 
 // Stripe is online payment for plans, from MERCURY_STRIPE_* only. Never logged.
@@ -166,6 +186,9 @@ func Load(args []string) (*Config, error) {
 		return nil, err
 	}
 	if err := c.loadStdio(); err != nil {
+		return nil, err
+	}
+	if err := c.loadScale(); err != nil {
 		return nil, err
 	}
 	c.TelegramAPIURL = strings.TrimSpace(os.Getenv("MERCURY_TELEGRAM_API_URL"))
@@ -364,5 +387,43 @@ func (c *Config) loadStdio() error {
 	if !c.MCPStdio {
 		c.MCPStdioCommands = nil
 	}
+	return nil
+}
+
+// loadScale reads MERCURY_EVENTS, MERCURY_STORAGE and MERCURY_S3_*.
+func (c *Config) loadScale() error {
+	c.Events = strings.ToLower(strings.TrimSpace(env("MERCURY_EVENTS", "memory")))
+	switch c.Events {
+	case "memory", "db":
+	default:
+		return fmt.Errorf("MERCURY_EVENTS must be memory or db, not %q", c.Events)
+	}
+	st := Storage{Kind: strings.ToLower(strings.TrimSpace(env("MERCURY_STORAGE", "fs")))}
+	switch st.Kind {
+	case "fs":
+		c.Storage = st
+		return nil
+	case "s3":
+	default:
+		return fmt.Errorf("MERCURY_STORAGE must be fs or s3, not %q", st.Kind)
+	}
+	st.S3Endpoint = strings.TrimRight(strings.TrimSpace(os.Getenv("MERCURY_S3_ENDPOINT")), "/")
+	st.S3Bucket = strings.TrimSpace(os.Getenv("MERCURY_S3_BUCKET"))
+	st.S3Region = strings.TrimSpace(env("MERCURY_S3_REGION", "us-east-1"))
+	st.S3AccessKey = strings.TrimSpace(os.Getenv("MERCURY_S3_ACCESS_KEY"))
+	st.S3SecretKey = strings.TrimSpace(os.Getenv("MERCURY_S3_SECRET_KEY"))
+	st.S3Prefix = strings.Trim(strings.TrimSpace(os.Getenv("MERCURY_S3_PREFIX")), "/")
+	if st.S3Bucket == "" || st.S3AccessKey == "" || st.S3SecretKey == "" {
+		return errors.New("MERCURY_STORAGE=s3 needs MERCURY_S3_BUCKET, MERCURY_S3_ACCESS_KEY and MERCURY_S3_SECRET_KEY")
+	}
+	if st.S3Endpoint != "" {
+		if u, err := url.Parse(st.S3Endpoint); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return fmt.Errorf("invalid MERCURY_S3_ENDPOINT %q", st.S3Endpoint)
+		}
+	}
+	// A custom endpoint (MinIO and the like) usually wants path-style
+	// addressing; AWS itself takes the bucket in the host name.
+	st.S3PathStyle = envBool("MERCURY_S3_PATH_STYLE", st.S3Endpoint != "")
+	c.Storage = st
 	return nil
 }

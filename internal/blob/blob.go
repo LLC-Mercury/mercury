@@ -163,4 +163,4 @@ func (p *prefixed) List(ctx context.Context, prefix string, fn func(string) erro
 }
 
 func (p *prefixed) Ping(ctx context.Context) error { return p.s.Ping(ctx) }
-func (p *prefixed) Kind() string                  { return p.s.Kind() }
+func (p *prefixed) Kind() string                   { return p.s.Kind() }

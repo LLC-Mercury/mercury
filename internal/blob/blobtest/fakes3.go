@@ -69,7 +69,11 @@ func (f *FakeS3) Object(key string) ([]byte, bool) {
 }
 
 // Count is the number of accepted requests with this method.
-func (f *FakeS3) Count(method string) int { f.mu.Lock(); defer f.mu.Unlock(); return f.requests[method] }
+func (f *FakeS3) Count(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests[method]
+}
 
 // BadSignatures is how many requests failed signature checks.
 func (f *FakeS3) BadSignatures() int { f.mu.Lock(); defer f.mu.Unlock(); return f.badSig }
