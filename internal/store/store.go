@@ -187,8 +187,10 @@ func (db *DB) Close() error {
 func (db *DB) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if retryDrill.Load() {
 		// The first attempt behaves as if it hit SQLSTATE 40001: it runs, then
-		// is rolled back. The real attempt below is the retry.
-		if err := db.txDrill(ctx, fn); err != nil {
+		// is rolled back. The real attempt below is the retry. A real
+		// serialization failure in the drill run goes on to the real attempts
+		// too, as it would without the drill.
+		if err := db.txDrill(ctx, fn); err != nil && !retryable(err) {
 			return err
 		}
 	}
