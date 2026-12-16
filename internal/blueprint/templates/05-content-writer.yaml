@@ -9,7 +9,7 @@ gallery:
   description:
     ru: "Заполняете короткую форму: тема, формат, аудитория, тон. Шаг «Шаблон» собирает бриф, модель пишет текст и сразу предлагает три заголовка."
     en: "Fill in a short form: topic, format, audience, tone. A Template step builds the brief, the model writes the text and offers three headlines."
-  tags: [тексты, шаблон, маркетинг]
+  tags: [{ru: "тексты", en: "copywriting"}, {ru: "шаблон", en: "template"}, {ru: "маркетинг", en: "marketing"}]
   needs: [chat_model]
 graph:
   nodes:

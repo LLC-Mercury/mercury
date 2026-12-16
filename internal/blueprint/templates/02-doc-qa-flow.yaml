@@ -9,7 +9,7 @@ gallery:
   description:
     ru: "Чат-процесс: ищет по базе знаний, а если ничего не нашёл, прямо говорит об этом, не тратя вызов модели. Удобно разбирать регламенты и договоры."
     en: "A chat flow that searches a knowledge base and, when nothing is found, says so without spending a model call. Good for policies and contracts."
-  tags: [документы, поиск, чат]
+  tags: [{ru: "документы", en: "documents"}, {ru: "поиск", en: "search"}, {ru: "чат", en: "chat"}]
   needs: [chat_model, embedding_model, knowledge_base]
   library:
     name: {ru: "Документы для вопросов", en: "Documents to ask about"}

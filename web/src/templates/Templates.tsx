@@ -48,7 +48,7 @@ export function TemplateGallery({ orbit, providers, onClose, onOpen, onCreated }
     return (list?.data ?? []).filter((c) => {
       if (category && c.category !== category) return false;
       if (!q) return true;
-      const hay = [c.title.ru, c.title.en, c.description.ru, c.description.en, ...c.tags, x.kinds[c.kind]].join(" ").toLowerCase();
+      const hay = [c.title.ru, c.title.en, c.description.ru, c.description.en, ...c.tags.flatMap((g) => [g.ru, g.en]), x.kinds[c.kind]].join(" ").toLowerCase();
       return hay.includes(q);
     });
   }, [list, category, query, x.kinds]);
@@ -210,6 +210,7 @@ function Drawer(props: {
   }, [orbit.id, providers]);
 
   const text = (v: { ru: string; en: string }) => (lang === "ru" ? v.ru : v.en) || v.ru;
+  const tags = (d?.tags ?? []).map((g) => (lang === "ru" ? g.ru || g.en : g.en)).filter(Boolean);
   const canUse = orbit.role !== "viewer";
   const needsChat = d?.needs.includes("chat_model") ?? false;
   const needsEmb = d?.needs.includes("embedding_model") ?? false;
@@ -262,9 +263,9 @@ function Drawer(props: {
         <div className="tpl-drawer-body">
           <h3>{text(d.title)}</h3>
           <p>{text(d.description)}</p>
-          {d.tags.length > 0 && (
+          {tags.length > 0 && (
             <p className="tpl-tags">
-              {d.tags.map((g) => (
+              {tags.map((g) => (
                 <span key={g}>{g}</span>
               ))}
             </p>

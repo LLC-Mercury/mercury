@@ -12,7 +12,7 @@ gallery:
   description:
     ru: "Агент сам открывает страницы по ссылкам (HTML, PDF, Office), обращается к открытым JSON-API, считает через калькулятор и отвечает со ссылками на источники. Отдельные коннекторы не нужны."
     en: "An agent that opens pages by link (HTML, PDF, Office), calls open JSON APIs, calculates with a calculator and answers with source links. No extra connectors needed."
-  tags: [агент, веб, инструменты]
+  tags: [{ru: "агент", en: "agent"}, {ru: "веб", en: "web"}, {ru: "инструменты", en: "tools"}]
   needs: [chat_model]
 config:
   prompt: |

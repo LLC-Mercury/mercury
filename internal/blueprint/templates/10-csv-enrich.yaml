@@ -9,7 +9,7 @@ gallery:
   description:
     ru: "Вставляете CSV и описываете, что нужно узнать про каждую строку (категория, тональность, отрасль компании). Процесс параллельно обрабатывает строки и возвращает CSV с новыми колонками. До 200 строк за запуск."
     en: "Paste a CSV and describe what to find out about each row (category, sentiment, a company's industry). The flow processes rows in parallel and returns a CSV with new columns. Up to 200 rows per run."
-  tags: [csv, пакетная обработка, цикл]
+  tags: [csv, {ru: "пакетная обработка", en: "batch processing"}, {ru: "цикл", en: "loop"}]
   needs: [chat_model]
 graph:
   nodes:

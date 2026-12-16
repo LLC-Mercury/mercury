@@ -11,7 +11,8 @@ export type TemplateCard = {
   category: string;
   title: Text;
   description: Text;
-  tags: string[];
+  /** Labels in both languages; a tag with no text in the UI language is left out. */
+  tags: Text[];
   needs: string[];
   setup?: { code: string; text: Text }[];
   library?: { name: Text; mode: string };

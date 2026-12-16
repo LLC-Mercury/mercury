@@ -9,7 +9,7 @@ gallery:
   description:
     ru: "Бот первой линии: отвечает только по вашим документам и честно говорит «не знаю», если ответа в них нет. Ничего не выдумывает."
     en: "A first-line bot that answers only from your documents and says so when the answer is not there. No made-up facts."
-  tags: [поддержка, база знаний, строгий режим]
+  tags: [{ru: "поддержка", en: "support"}, {ru: "база знаний", en: "knowledge base"}, {ru: "строгий режим", en: "strict mode"}]
   needs: [chat_model, embedding_model, knowledge_base]
   library:
     name: {ru: "База знаний поддержки", en: "Support knowledge base"}

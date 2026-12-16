@@ -9,7 +9,7 @@ gallery:
   description:
     ru: "База знаний в режиме «вопрос-ответ»: модель сама составляет пары вопросов и ответов по вашим документам, а ассистент отвечает по ним близко к тексту. Не нужно вручную писать FAQ."
     en: "A knowledge base in question-answer mode: the model writes question-answer pairs from your documents and the assistant answers from them close to the text. No need to write an FAQ by hand."
-  tags: [faq, вопрос-ответ, документы]
+  tags: [faq, {ru: "вопрос-ответ", en: "Q&A"}, {ru: "документы", en: "documents"}]
   needs: [chat_model, embedding_model, knowledge_base]
   library:
     name: {ru: "FAQ из документов", en: "FAQ from documents"}
