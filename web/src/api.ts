@@ -80,8 +80,8 @@ export type MetadataKey = {
 };
 export type ToolRef = { connector: string; tools?: string[] };
 export type AgentConfig = { tools: ToolRef[]; max_steps?: number };
-export type ConnectorKind = "builtin" | "openapi" | "mcp" | "web_search" | "flow";
-export type AuthKind = "none" | "bearer" | "header" | "query" | "basic";
+export type ConnectorKind = "builtin" | "openapi" | "mcp" | "mcp-stdio" | "web_search" | "flow";
+export type AuthKind = "none" | "bearer" | "header" | "query" | "basic" | "oauth";
 export type ConnectorTool = {
   name: string;
   title?: string;
@@ -101,7 +101,16 @@ export type ConnectorConfig = {
   search?: "tavily" | "brave";
   /** The published flow a flow connector runs. */
   flow_id?: string;
+  /** OAuth: a client registered by hand (empty: Mercury registers itself). */
+  oauth_client_id?: string;
+  oauth_scope?: string;
+  /** mcp-stdio: a command the instance allows, its arguments, and the names of its secret variables. */
+  command?: string;
+  args?: string[];
+  env_names?: string[];
 };
+export type OAuthStatus = { connected: boolean; needs_sign_in: boolean; issuer?: string };
+export type StdioInfo = { enabled: boolean; commands: string[] };
 export type Connector = {
   id: string;
   kind: ConnectorKind;
@@ -111,6 +120,7 @@ export type Connector = {
   has_secret: boolean;
   secret_hint?: string;
   tools: ConnectorTool[];
+  oauth?: OAuthStatus;
   error?: string;
   checked_at: string;
   created_at: string;
@@ -124,6 +134,8 @@ export type ConnectorInput = {
   spec?: string;
   /** Leave out to keep the stored secret; "" removes it. */
   secret?: string;
+  /** mcp-stdio: environment variables (secrets); leave out to keep the stored ones. */
+  env?: Record<string, string>;
   off?: string[];
 };
 export type ToolOutput = { text: string; is_error?: boolean };
@@ -613,6 +625,9 @@ export const api = {
   updateConnector: (orbitId: string, id: string, b: ConnectorInput) => call<Connector>("PATCH", conn(orbitId, id), b),
   refreshConnector: (orbitId: string, id: string) => call<Connector>("POST", `${conn(orbitId, id)}/refresh`, {}),
   deleteConnector: (orbitId: string, id: string) => call<void>("DELETE", conn(orbitId, id)),
+  /** Starts the sign-in of an MCP server; send the browser to the returned address. */
+  oauthStart: (orbitId: string, id: string) => call<{ url: string }>("POST", `${conn(orbitId, id)}/oauth/start`, {}),
+  stdioInfo: (orbitId: string) => call<StdioInfo>("GET", `${conn(orbitId)}/stdio-commands`),
   tryTool: (orbitId: string, id: string, tool: string, args: unknown) =>
     call<ToolOutput>("POST", `${conn(orbitId, id)}/tools/${encodeURIComponent(tool)}/try`, { arguments: args }),
   libraries: (orbitId: string) => call<{ data: Library[] }>("GET", `/api/v1/orbits/${orbitId}/libraries`).then((r) => r.data),

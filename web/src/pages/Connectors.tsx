@@ -8,6 +8,7 @@ import {
   type ConnectorKind,
   type ConnectorTool,
   type Flow,
+  type StdioInfo,
   type Orbit,
   type ToolOutput,
 } from "../api";
@@ -75,7 +76,7 @@ export function Connectors(props: {
 
 /** A small badge that says what kind of connection this is. */
 export function KindBadge({ kind }: { kind: ConnectorKind }) {
-  const label = { builtin: "M", openapi: "API", mcp: "MCP", web_search: "WEB", flow: "FLOW" }[kind];
+  const label = { builtin: "M", openapi: "API", mcp: "MCP", "mcp-stdio": "STDIO", web_search: "WEB", flow: "FLOW" }[kind];
   return (
     <span className="kind-badge" data-kind={kind} aria-hidden="true">
       {label}
@@ -112,7 +113,9 @@ function ConnectorRow(props: {
           <span className="muted">{summary}</span>
         </span>
         <span className="muted assistant-row-date">
-          {c.error ? (
+          {c.oauth?.needs_sign_in ? (
+            <span className="connector-broken">{t.tools.oauth.needsSignIn}</span>
+          ) : c.error ? (
             <span className="connector-broken" title={t.tools.brokenTitle}>
               {t.tools.stepFailed}
             </span>
@@ -143,12 +146,24 @@ function ConnectorRow(props: {
 function ConnectorDetail({ orbit, c, onChanged }: { orbit: Orbit; c: Connector; onChanged: () => void }) {
   const { t } = useI18n();
   const [editing, setEditing] = useState(false);
-  const [busy, setBusy] = useState<"" | "refresh" | "remove" | "toggle">("");
+  const [busy, setBusy] = useState<"" | "refresh" | "remove" | "toggle" | "signin">("");
   const [error, setError] = useState<string | null>(null);
   const [trying, setTrying] = useState<string | null>(null);
   const builtin = c.kind === "builtin";
   const manage = canManage(orbit) && !builtin;
   const canTry = orbit.role !== "viewer";
+
+  async function signIn() {
+    setBusy("signin");
+    setError(null);
+    try {
+      const { url } = await api.oauthStart(orbit.id, c.id);
+      location.assign(url); // the server's page; the callback brings people back here
+    } catch (e) {
+      setError(errorText(t, e));
+      setBusy("");
+    }
+  }
 
   async function act(kind: "refresh" | "remove" | "toggle", fn: () => Promise<unknown>) {
     setBusy(kind);
@@ -250,6 +265,11 @@ function ConnectorDetail({ orbit, c, onChanged }: { orbit: Orbit; c: Connector; 
       )}
       {manage && (
         <div className="row-actions">
+          {c.config.auth === "oauth" && (
+            <button className={c.oauth?.needs_sign_in ? "btn btn-primary" : "btn btn-quiet"} disabled={busy !== ""} onClick={signIn}>
+              {busy === "signin" ? t.tools.oauth.redirecting : c.oauth?.connected ? t.tools.oauth.signInAgain : t.tools.oauth.signIn}
+            </button>
+          )}
           <button className="btn btn-quiet" disabled={busy !== ""} onClick={() => setEditing(true)}>
             {t.tools.edit}
           </button>
@@ -358,6 +378,11 @@ type Draft = {
   secret: string;
   search: "tavily" | "brave";
   flow_id: string;
+  oauth_client_id: string;
+  oauth_scope: string;
+  command: string;
+  args: string;
+  env: string;
 };
 
 function ConnectorForm(props: {
@@ -381,13 +406,27 @@ function ConnectorForm(props: {
     secret: "",
     search: existing?.config.search ?? "tavily",
     flow_id: existing?.config.flow_id ?? "",
+    oauth_client_id: existing?.config.oauth_client_id ?? "",
+    oauth_scope: existing?.config.oauth_scope ?? "",
+    command: existing?.config.command ?? "",
+    args: (existing?.config.args ?? []).join("\n"),
+    env: "",
   }));
+  const [stdio, setStdio] = useState<StdioInfo | null>(null);
+  useEffect(() => {
+    api
+      .stdioInfo(orbit.id)
+      .then(setStdio)
+      .catch(() => setStdio({ enabled: false, commands: [] }));
+  }, [orbit.id]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = (p: Partial<Draft>) => setD((x) => ({ ...x, ...p }));
-  const kinds: Draft["kind"][] = ["mcp", "openapi", "web_search", "flow"];
+  const kinds: Draft["kind"][] = ["mcp", ...(stdio?.enabled || existing?.kind === "mcp-stdio" ? (["mcp-stdio"] as const) : []), "openapi", "web_search", "flow"];
   const isFlow = d.kind === "flow";
-  const needsSecret = d.kind === "web_search" || (!isFlow && d.auth !== "none");
+  const isStdio = d.kind === "mcp-stdio";
+  const isOAuth = d.auth === "oauth" && d.kind === "mcp";
+  const needsSecret = d.kind === "web_search" || (!isFlow && !isStdio && d.auth !== "none" && d.auth !== "oauth");
   const [flowName, setFlowName] = useState("");
 
   // Choosing a flow names the connection after it, unless people named it.
@@ -400,6 +439,20 @@ function ConnectorForm(props: {
     e.preventDefault();
     setBusy(true);
     setError(null);
+    const envLines = d.env
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const env: Record<string, string> = {};
+    for (const l of envLines) {
+      const i = l.indexOf("=");
+      if (i < 1) {
+        setError(t.tools.stdio.envHint);
+        setBusy(false);
+        return;
+      }
+      env[l.slice(0, i).trim()] = l.slice(i + 1);
+    }
     const body: ConnectorInput = {
       kind: d.kind,
       name: d.name,
@@ -411,6 +464,8 @@ function ConnectorForm(props: {
         auth_name: d.auth === "header" || d.auth === "query" ? d.auth_name : undefined,
         username: d.auth === "basic" ? d.username : undefined,
         search: d.kind === "web_search" ? d.search : undefined,
+        oauth_client_id: isOAuth && d.oauth_client_id ? d.oauth_client_id : undefined,
+        oauth_scope: isOAuth && d.oauth_scope ? d.oauth_scope : undefined,
       },
       spec: d.kind === "openapi" ? d.spec : undefined,
       // An empty field keeps the stored secret; with no auth, it is dropped.
@@ -422,8 +477,22 @@ function ConnectorForm(props: {
       body.config = { auth: "none", flow_id: d.flow_id };
       body.secret = undefined;
     }
+    if (isStdio) {
+      body.config = { auth: "none", command: d.command, args: d.args.split("\n").filter((a) => a !== "") };
+      body.secret = undefined;
+      // Empty keeps the stored variables when editing.
+      if (envLines.length > 0 || !existing) body.env = env;
+    }
+    if (isOAuth) body.secret = undefined; // tokens come from the sign-in, never from this form
     try {
-      onSaved(existing ? await api.updateConnector(orbit.id, existing.id, body) : await api.createConnector(orbit.id, body));
+      const saved = existing ? await api.updateConnector(orbit.id, existing.id, body) : await api.createConnector(orbit.id, body);
+      if (isOAuth && saved.oauth?.needs_sign_in) {
+        // Straight on to the server's sign-in page.
+        const { url } = await api.oauthStart(orbit.id, saved.id);
+        location.assign(url);
+        return;
+      }
+      onSaved(saved);
     } catch (err) {
       setError(errorText(t, err));
     } finally {
@@ -486,6 +555,57 @@ function ConnectorForm(props: {
         </label>
       )}
 
+      {isStdio && (
+        <>
+          {stdio && !stdio.enabled && existing?.kind !== "mcp-stdio" ? (
+            <p className="muted">{t.tools.stdio.off}</p>
+          ) : (
+            <>
+              <label className="field">
+                <span className="field-label">{t.tools.stdio.command}</span>
+                <select required value={d.command} onChange={(e) => set({ command: e.target.value })}>
+                  <option value="" disabled>
+                    {stdio && stdio.commands.length === 0 ? t.tools.stdio.noCommands : "—"}
+                  </option>
+                  {[...(stdio?.commands ?? []), ...(d.command && !stdio?.commands.includes(d.command) ? [d.command] : [])].map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <span className="field-hint">{t.tools.stdio.commandHint}</span>
+              </label>
+              <label className="field">
+                <span className="field-label">{t.tools.stdio.args}</span>
+                <textarea
+                  className="mono-input"
+                  rows={3}
+                  spellCheck={false}
+                  value={d.args}
+                  onChange={(e) => set({ args: e.target.value })}
+                />
+                <span className="field-hint">{t.tools.stdio.argsHint}</span>
+              </label>
+              <label className="field">
+                <span className="field-label">{t.tools.stdio.env}</span>
+                <textarea
+                  className="mono-input"
+                  rows={3}
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="API_TOKEN=..."
+                  value={d.env}
+                  onChange={(e) => set({ env: e.target.value })}
+                />
+                <span className="field-hint">
+                  {existing?.config.env_names?.length ? t.tools.stdio.envKeep(existing.config.env_names) : t.tools.stdio.envHint}
+                </span>
+              </label>
+            </>
+          )}
+        </>
+      )}
+
       {d.kind === "openapi" && (
         <>
           <label className="field">
@@ -522,7 +642,7 @@ function ConnectorForm(props: {
         </>
       )}
 
-      {isFlow ? null : d.kind === "web_search" ? (
+      {isFlow || isStdio ? null : d.kind === "web_search" ? (
         <label className="field">
           <span className="field-label">{t.tools.searchService}</span>
           <select value={d.search} onChange={(e) => set({ search: e.target.value as Draft["search"] })}>
@@ -535,7 +655,7 @@ function ConnectorForm(props: {
           <label className="field">
             <span className="field-label">{t.tools.auth}</span>
             <select value={d.auth} onChange={(e) => set({ auth: e.target.value as AuthKind })}>
-              {(["none", "bearer", "header", "query", "basic"] as AuthKind[]).map((a) => (
+              {(["none", "bearer", "header", "query", "basic", ...(d.kind === "mcp" ? ["oauth"] : [])] as AuthKind[]).map((a) => (
                 <option key={a} value={a}>
                   {t.tools.authKinds[a]}
                 </option>
@@ -561,6 +681,30 @@ function ConnectorForm(props: {
             </label>
           )}
         </div>
+      )}
+
+      {isOAuth && (
+        <>
+          <p className="field-hint">{t.tools.oauth.hint}</p>
+          <label className="field">
+            <span className="field-label">{t.tools.oauth.clientId}</span>
+            <input
+              value={d.oauth_client_id}
+              maxLength={300}
+              autoComplete="off"
+              onChange={(e) => set({ oauth_client_id: e.target.value })}
+            />
+            <span className="field-hint">
+              {t.tools.oauth.clientIdHint}
+              <code>{location.origin}/api/v1/connectors/oauth/callback</code>
+            </span>
+          </label>
+          <label className="field">
+            <span className="field-label">{t.tools.oauth.scope}</span>
+            <input value={d.oauth_scope} maxLength={500} autoComplete="off" onChange={(e) => set({ oauth_scope: e.target.value })} />
+          </label>
+          {!existing && <span className="field-hint">{t.tools.oauth.afterCreate}</span>}
+        </>
       )}
 
       {needsSecret && (
@@ -590,7 +734,7 @@ function ConnectorForm(props: {
       )}
       <div className="row-actions">
         <button className="btn btn-primary" disabled={busy}>
-          {busy ? t.tools.connecting : existing ? t.tools.saveChanges : t.tools.connect}
+          {busy ? t.tools.connecting : existing ? t.tools.saveChanges : isOAuth ? t.tools.oauth.signIn : t.tools.connect}
         </button>
         <button type="button" className="btn btn-quiet" onClick={onCancel} disabled={busy}>
           {t.cancel}

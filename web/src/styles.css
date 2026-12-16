@@ -4684,3 +4684,22 @@ button.insight-tile:hover {
     animation: none;
   }
 }
+
+.oauth-notice {
+  margin: 12px auto 0;
+  max-width: 960px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+.oauth-notice[data-bad] {
+  color: var(--danger);
+}
+.env-list {
+  display: grid;
+  gap: 6px;
+}
