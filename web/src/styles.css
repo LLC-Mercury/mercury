@@ -4083,6 +4083,11 @@ button.insight-tile:hover {
   transition: opacity 0.15s;
 }
 
+/* Days that come from the log archive's summary: the bar is a little lighter. */
+.chart-bar[data-archived="true"] {
+  fill-opacity: 0.7;
+}
+
 .day-chart-plot:hover .chart-bar:not([data-hover="true"]) {
   opacity: 0.55;
 }

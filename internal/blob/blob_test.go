@@ -244,3 +244,36 @@ func TestS3SizeCapAndConfig(t *testing.T) {
 		}
 	}
 }
+
+func deletePrefixContract(t *testing.T, s blob.Store) {
+	t.Helper()
+	ctx := context.Background()
+	for _, k := range []string{"logs/o1/a", "logs/o1/b/c", "logs/o10/a", "logs/o2/a"} {
+		if err := s.Put(ctx, k, strings.NewReader("x"), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := blob.DeletePrefix(ctx, s, "logs/o1/"); err != nil || n != 2 {
+		t.Fatalf("DeletePrefix: %d %v", n, err)
+	}
+	var left []string
+	s.List(ctx, "logs/", func(k string) error { left = append(left, k); return nil })
+	sort.Strings(left)
+	if strings.Join(left, ",") != "logs/o10/a,logs/o2/a" {
+		t.Fatalf("left: %v", left)
+	}
+	if n, err := blob.DeletePrefix(ctx, s, "logs/none/"); err != nil || n != 0 {
+		t.Fatalf("empty prefix match: %d %v", n, err)
+	}
+	if _, err := blob.DeletePrefix(ctx, s, ""); err == nil {
+		t.Fatal("an empty prefix would wipe the store")
+	}
+}
+
+func TestDeletePrefix(t *testing.T) {
+	t.Run("fs", func(t *testing.T) { deletePrefixContract(t, blob.NewFS(filepath.Join(t.TempDir(), "d"))) })
+	t.Run("s3", func(t *testing.T) {
+		s, _ := newS3(t, true, func(f *blobtest.FakeS3) string { return f.URL })
+		deletePrefixContract(t, s)
+	})
+}

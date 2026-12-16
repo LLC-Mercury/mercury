@@ -569,6 +569,13 @@ func (s *Service) Refresh(ctx context.Context, orbitID, actor, id string) (*Conn
 }
 
 // Delete removes a connector. Assistants that used it lose its tools.
+// Its plugin endpoints, debug calls and install record go with it.
+//
+// Deletion rule: nothing may keep pointing at what is deleted here. Tables
+// with one kind of parent have ON DELETE CASCADE; columns that name an app
+// (an assistant or a flow) are cleared by delete triggers (migrations 0011,
+// 0110); files in blob storage are removed by the caller after the commit.
+// storetest.Leftovers checks the whole schema for this.
 func (s *Service) Delete(ctx context.Context, orbitID, actor, id string) error {
 	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return err

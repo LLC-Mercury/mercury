@@ -15,18 +15,21 @@ import (
 
 // Day is one day of activity.
 type Day struct {
-	Day        string  `json:"day"`
-	Messages   int64   `json:"messages"`
-	Runs       int64   `json:"runs"`
-	Users      int64   `json:"users"`
-	Errors     int64   `json:"errors"`
-	TokensIn   int64   `json:"tokens_in"`
-	TokensOut  int64   `json:"tokens_out"`
-	Cost       float64 `json:"cost"`
-	LatencyMS  int64   `json:"latency_ms"`
-	Likes      int64   `json:"likes"`
-	Dislikes   int64   `json:"dislikes"`
-	Annotated  int64   `json:"annotated"`
+	Day       string  `json:"day"`
+	Messages  int64   `json:"messages"`
+	Runs      int64   `json:"runs"`
+	Users     int64   `json:"users"`
+	Errors    int64   `json:"errors"`
+	TokensIn  int64   `json:"tokens_in"`
+	TokensOut int64   `json:"tokens_out"`
+	Cost      float64 `json:"cost"`
+	LatencyMS int64   `json:"latency_ms"`
+	Likes     int64   `json:"likes"`
+	Dislikes  int64   `json:"dislikes"`
+	Annotated int64   `json:"annotated"`
+	// Archived is true when part of the day comes from the log archive's
+	// summary: its records were moved to a file and only their numbers remain.
+	Archived   bool `json:"archived,omitempty"`
 	costMicros int64
 	latSum     int64
 	latN       int64
@@ -198,6 +201,11 @@ func (s *Service) Stats(ctx context.Context, orbitID, actor, appID string, days,
 	}
 	rows.Close()
 
+	archivedApps, err := s.addArchived(ctx, orbitID, appID, first, days, shift, at, out)
+	if err != nil {
+		return nil, err
+	}
+
 	t := &out.Totals
 	t.Day = ""
 	for i := range out.Days {
@@ -227,6 +235,9 @@ func (s *Service) Stats(ctx context.Context, orbitID, actor, appID string, days,
 		if out.Apps, err = s.appStats(ctx, orbitID, since); err != nil {
 			return nil, err
 		}
+		if out.Apps, err = s.mergeApps(ctx, orbitID, since, out.Apps, archivedApps); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -241,7 +252,7 @@ func (s *Service) appStats(ctx context.Context, orbitID string, since int64) ([]
 				COALESCE(r.cost_micros, 0), CASE WHEN r.status IN ('failed', 'interrupted') THEN 1 ELSE 0 END
 			FROM flow_runs r JOIN flows f ON f.id = r.flow_id
 			WHERE r.orbit_id = ?1 AND r.created_at >= ?2 AND r.source != 'console'
-		) GROUP BY app, kind, name ORDER BY SUM(n) DESC LIMIT 50`, orbitID, since)
+		) GROUP BY app, kind, name ORDER BY SUM(n) DESC LIMIT 1000`, orbitID, since)
 	if err != nil {
 		return nil, err
 	}

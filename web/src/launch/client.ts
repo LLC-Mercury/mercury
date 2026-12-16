@@ -107,6 +107,8 @@ export type Day = {
   likes: number;
   dislikes: number;
   annotated: number;
+  /** Part of this day comes from the log archive: its records were moved to a file and only their numbers remain. */
+  archived?: boolean;
 };
 export type AppStat = {
   id: string;
@@ -146,6 +148,8 @@ export type Turn = {
   moderation_note?: string;
   created_at: string;
 };
+/** The UTC days (YYYY-MM-DD) whose records were moved to the archive. */
+export type ArchivedRange = { from: string; through: string };
 export type LogQuery = { app?: string; source?: string; rating?: string; status?: string; moderated?: string; q?: string; before?: number; before_id?: string; limit?: number };
 
 export type BlueprintWarning = { what: string; name: string; kind?: string; matched_name?: string; message?: string };
@@ -174,8 +178,7 @@ export const launchApi = {
     request<void>("POST", `${app(orbitId, appId)}/feedback`, { target_id: targetId, rating }),
   stats: (orbitId: string, days: number, appId = "") =>
     request<Stats>("GET", `${orbit(orbitId)}/insights/stats${qs({ days, app: appId, tz: -new Date().getTimezoneOffset() })}`),
-  logs: (orbitId: string, q: LogQuery) =>
-    request<{ data: Turn[] }>("GET", `${orbit(orbitId)}/insights/logs${qs(q)}`).then((r) => r.data),
+  logs: (orbitId: string, q: LogQuery) => request<{ data: Turn[]; archived?: ArchivedRange }>("GET", `${orbit(orbitId)}/insights/logs${qs(q)}`),
   conversation: (orbitId: string, convId: string) =>
     request<{ data: Turn[] }>("GET", `${orbit(orbitId)}/insights/conversations/${convId}`).then((r) => r.data),
   retention: (orbitId: string) => request<{ days: number; choices: number[] }>("GET", `${orbit(orbitId)}/insights/retention`),

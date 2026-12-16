@@ -201,7 +201,7 @@ func run(args []string) error {
 	flowSvc := flow.New(db, ids, &flowServices{studio: studioSvc, connectors: connectorSvc, box: box, py: pySidecar,
 		private: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
 		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log, PublicURL: cfg.PublicURL, Notifier: waitNotifier, Keys: keys, Moderator: moderationSvc,
-		Blobs: blob.Prefix(files, "flow-outputs/")})
+		Blobs: blob.Prefix(files, "flow-outputs/"), Origin: consoleOrigin()})
 	flowTools.flows = flowSvc
 	registerMaintenance(queue, ids, launchSvc, flowSvc, connectorSvc, log)
 	// Orbits that set a log retention have their older logs moved into archive

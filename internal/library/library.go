@@ -573,7 +573,13 @@ func requeueAll(ctx context.Context, tx *sql.Tx, libraryID string, now int64) ([
 	return ids, rows.Err()
 }
 
-// DeleteLibrary removes a library with its documents and passages.
+// DeleteLibrary removes a library with its documents, passages and pipelines.
+//
+// Deletion rule: nothing may keep pointing at what is deleted here. Tables
+// with one kind of parent have ON DELETE CASCADE; columns that name an app
+// (an assistant or a flow) are cleared by delete triggers (migrations 0011,
+// 0110); files in blob storage are removed by the caller after the commit.
+// storetest.Leftovers checks the whole schema for this.
 func (s *Service) DeleteLibrary(ctx context.Context, orbitID, id, actor string) error {
 	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return err

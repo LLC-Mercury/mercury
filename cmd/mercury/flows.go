@@ -18,6 +18,29 @@ import (
 	"sync"
 )
 
+// consoleOrigin lets a flow run remember that a signed-in person started it in
+// the console. Debug plugins bind only for a context marked with
+// connector.WithConsole; a run that goes on in the background (an answered
+// wait, a worker process) has no request, so the flow service stores the origin
+// with the run and puts the mark back. Runs of any other origin (public page,
+// API, MCP, webhook, trigger) are stored with none and never get it.
+func consoleOrigin() flow.Origin {
+	return flow.Origin{
+		Of: func(ctx context.Context) string {
+			if connector.IsConsole(ctx) {
+				return "console"
+			}
+			return ""
+		},
+		Restore: func(ctx context.Context, origin string) context.Context {
+			if origin == "console" {
+				return connector.WithConsole(ctx)
+			}
+			return ctx
+		},
+	}
+}
+
 // flowServices gives flow nodes the rest of Mercury.
 type flowServices struct {
 	studio     *studio.Service

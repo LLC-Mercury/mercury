@@ -62,6 +62,9 @@ func WithConsole(ctx context.Context) context.Context {
 	return context.WithValue(ctx, consoleKey{}, true)
 }
 
+// IsConsole reports whether ctx was marked with WithConsole.
+func IsConsole(ctx context.Context) bool { return isConsole(ctx) }
+
 func isConsole(ctx context.Context) bool {
 	v, _ := ctx.Value(consoleKey{}).(bool)
 	return v
