@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -41,6 +42,10 @@ type DB struct {
 	Dialect Dialect
 	// Path is the SQLite file; Schema the PostgreSQL schema pinned by Options.Schema.
 	Path, Schema string
+
+	// TxRetries counts Tx runs repeated after a serialization failure or a
+	// deadlock (PostgreSQL); TxGaveUp counts those that ran out of attempts.
+	TxRetries, TxGaveUp atomic.Int64
 
 	pg        *pgx.ConnConfig // PostgreSQL only: used for LISTEN
 	isolation sql.IsolationLevel
@@ -177,8 +182,12 @@ func (db *DB) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	for attempt := 0; ; attempt++ {
 		err = db.txOnce(ctx, &sql.TxOptions{Isolation: db.isolation}, fn)
 		if err == nil || !retryable(err) || attempt >= 9 || ctx.Err() != nil {
+			if err != nil && retryable(err) && attempt >= 9 {
+				db.TxGaveUp.Add(1)
+			}
 			return err
 		}
+		db.TxRetries.Add(1)
 		wait := time.Duration(1<<min(attempt, 6)) * time.Millisecond
 		select {
 		case <-ctx.Done():

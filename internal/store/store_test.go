@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"mercury/internal/store/pgschema"
 )
@@ -309,5 +312,35 @@ func TestSchemasDeclareTheSameTablesAndColumns(t *testing.T) {
 		if want[tbl] == nil {
 			t.Errorf("table %s exists only in PostgreSQL", tbl)
 		}
+	}
+}
+
+// A transaction the database rejects with a serialization failure runs again,
+// and the repeats are counted (PostgreSQL only: SQLite has no such failures).
+func TestTxCountsRetries(t *testing.T) {
+	db := openTest(t)
+	if db.Dialect != Postgres {
+		if err := db.Tx(context.Background(), func(tx *sql.Tx) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if db.TxRetries.Load() != 0 {
+			t.Fatalf("SQLite counted %d retries", db.TxRetries.Load())
+		}
+		return
+	}
+	runs := 0
+	err := db.Tx(context.Background(), func(tx *sql.Tx) error {
+		runs++
+		if runs < 3 {
+			return &pgconn.PgError{Code: "40001"}
+		}
+		return nil
+	})
+	if err != nil || runs != 3 || db.TxRetries.Load() != 2 || db.TxGaveUp.Load() != 0 {
+		t.Fatalf("err %v, runs %d, retries %d, gave up %d", err, runs, db.TxRetries.Load(), db.TxGaveUp.Load())
+	}
+	err = db.Tx(context.Background(), func(tx *sql.Tx) error { return &pgconn.PgError{Code: "40P01"} })
+	if err == nil || db.TxGaveUp.Load() != 1 || db.TxRetries.Load() != 2+9 {
+		t.Fatalf("err %v, retries %d, gave up %d", err, db.TxRetries.Load(), db.TxGaveUp.Load())
 	}
 }
