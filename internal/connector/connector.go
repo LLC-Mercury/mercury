@@ -381,6 +381,7 @@ func (s *Service) Create(ctx context.Context, orbitID, actor string, in Input) (
 		// Nothing to reach before the sign-in; the console sends the admin
 		// there right after creating.
 		c.Error = signInFailure().Error()
+		c.Tools = []Tool{}
 	} else if err := s.check(ctx, c); err != nil {
 		s.dropClient(c.ID) // a failed create must not leave a client in the pool
 		return nil, err
