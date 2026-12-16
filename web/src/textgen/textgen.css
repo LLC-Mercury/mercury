@@ -61,3 +61,15 @@
 .textgen-try-tabs {
   margin: 4px 0 12px;
 }
+
+/* The try-it side of the studio: padded like the form beside it, and it scrolls on its own. */
+.textgen-preview {
+  overflow-y: auto;
+  padding: 24px clamp(16px, 3vw, 32px) 40px;
+  gap: 16px;
+}
+
+.textgen-preview-title {
+  margin: 0;
+  font-size: 1.125rem;
+}

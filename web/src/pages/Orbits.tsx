@@ -466,7 +466,7 @@ function OrbitWorkspace(props: {
       crumb={orbit.name}
       live={live}
       itemMode={isItem}
-      aside={orbit.role !== "viewer" ? <GettingStarted orbit={orbit} refreshKey={`${assistants.length}.${flows.length}.${libraries.length}`} /> : undefined}
+      aside={orbit.role !== "viewer" ? <GettingStarted orbit={orbit} refreshKey={`${assistants.length}.${flows.length}.${libraries.length}.${providers.length}`} /> : undefined}
     >
       {notice}
       {/* Editors set their own page titles; the sections set theirs here. */}
