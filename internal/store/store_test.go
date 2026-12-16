@@ -2,23 +2,47 @@ package store
 
 import (
 	"context"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"mercury/internal/store/pgschema"
 )
 
-// OpenTest opens a fresh migrated database in a temp dir.
+// openTest opens a fresh migrated database: a SQLite file in a temp dir, or a
+// private schema when MERCURY_TEST_PG is set.
 func openTest(t *testing.T) *DB {
 	t.Helper()
-	db, err := Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db := openUnmigrated(t, "test.db")
 	if _, err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	return db
+}
+
+func openUnmigrated(t *testing.T, name string) *DB {
+	t.Helper()
+	var db *DB
+	var err error
+	if dsn := pgschema.DSN(); dsn != "" {
+		db, err = OpenWith(context.Background(), dsn, Options{Schema: pgschema.New(t)})
+	} else {
+		db, err = Open(context.Background(), filepath.Join(t.TempDir(), name))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// sqliteOnly skips a test about SQLite's own behavior (pragmas, table rebuilds).
+func sqliteOnly(t *testing.T) {
+	t.Helper()
+	if pgschema.DSN() != "" {
+		t.Skip("SQLite-specific")
+	}
 }
 
 func TestMigrateIsIdempotent(t *testing.T) {
@@ -30,6 +54,7 @@ func TestMigrateIsIdempotent(t *testing.T) {
 }
 
 func TestPragmasApplied(t *testing.T) {
+	sqliteOnly(t)
 	db := openTest(t)
 	var mode string
 	var fk int
@@ -45,6 +70,7 @@ func TestPragmasApplied(t *testing.T) {
 }
 
 func TestReaderIsReadOnly(t *testing.T) {
+	sqliteOnly(t)
 	db := openTest(t)
 	if _, err := db.R.Exec(`INSERT INTO orbits(id, name, created_at) VALUES ('x', 'x', 0)`); err == nil {
 		t.Fatal("reader pool must reject writes")
@@ -66,6 +92,7 @@ func TestUniqueViolation(t *testing.T) {
 // 0013 rebuilds the connectors table to allow the kind 'flow'; running it
 // again over stored rows must keep every column and the index.
 func TestFlowToolsMigrationKeepsConnectors(t *testing.T) {
+	sqliteOnly(t)
 	db := openTest(t)
 	ctx := context.Background()
 	if _, err := db.W.Exec(`INSERT INTO orbits(id, name, created_at) VALUES ('o1', 'Orbit', 0)`); err != nil {
@@ -119,6 +146,7 @@ func TestFlowToolsMigrationKeepsConnectors(t *testing.T) {
 // Running it again over stored rows must keep the rows, the indexes and the
 // cascade from runs to node runs.
 func TestFlowWaitsMigrationKeepsRuns(t *testing.T) {
+	sqliteOnly(t)
 	db := openTest(t)
 	ctx := context.Background()
 	for _, q := range []string{
@@ -184,5 +212,102 @@ func TestFlowWaitsMigrationKeepsRuns(t *testing.T) {
 	db.R.QueryRow(`SELECT (SELECT COUNT(*) FROM flow_runs) + (SELECT COUNT(*) FROM node_runs)`).Scan(&left)
 	if left != 0 {
 		t.Fatalf("rows left after the flow was deleted: %d", left)
+	}
+}
+
+// The PostgreSQL migrations have the same versions as the SQLite ones.
+func TestMigrationVersionsMatch(t *testing.T) {
+	versions := func(set fs.FS, dir string) []string {
+		files, err := fs.Glob(set, dir+"/*.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, f := range files {
+			files[i] = filepath.Base(f)[:4]
+		}
+		return files
+	}
+	a, b := versions(sqliteMigrations, "migrations/sqlite"), versions(postgresMigrations, "migrations/postgres")
+	if strings.Join(a, ",") != strings.Join(b, ",") {
+		t.Fatalf("sqlite %v, postgres %v", a, b)
+	}
+}
+
+// Both migration sets declare the same tables and columns. It needs a
+// PostgreSQL server (MERCURY_TEST_PG) as well as SQLite.
+func TestSchemasDeclareTheSameTablesAndColumns(t *testing.T) {
+	if pgschema.DSN() == "" {
+		t.Skip("set MERCURY_TEST_PG to compare with PostgreSQL")
+	}
+	ctx := context.Background()
+	lite, err := Open(ctx, filepath.Join(t.TempDir(), "cmp.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lite.Close()
+	if _, err := lite.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pg := openTest(t)
+
+	// table -> "column:affinity" set. SQLite's FTS5 shadow tables are skipped, and
+	// its implicit rowid is listed for passages_fts as PostgreSQL has it as a column.
+	affinity := func(typ string) string {
+		typ = strings.ToLower(typ)
+		switch {
+		case strings.Contains(typ, "int"):
+			return "integer"
+		case strings.Contains(typ, "double"), typ == "real":
+			return "real"
+		case strings.Contains(typ, "bytea"), strings.Contains(typ, "blob"):
+			return "blob"
+		}
+		return "text"
+	}
+	read := func(db *DB, q string) map[string]map[string]bool {
+		rows, err := db.R.Query(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		out := map[string]map[string]bool{}
+		for rows.Next() {
+			var tbl, col, typ string
+			if err := rows.Scan(&tbl, &col, &typ); err != nil {
+				t.Fatal(err)
+			}
+			if tbl == "schema_migrations" || strings.HasPrefix(tbl, "passages_fts_") || strings.HasPrefix(tbl, "sqlite_") {
+				continue
+			}
+			if out[tbl] == nil {
+				out[tbl] = map[string]bool{}
+			}
+			out[tbl][col+":"+affinity(typ)] = true
+		}
+		return out
+	}
+	want := read(lite, `SELECT m.name, p.name, p.type FROM sqlite_master m, pragma_table_info(m.name) p WHERE m.type = 'table'`)
+	want["passages_fts"]["rowid:integer"] = true
+	got := read(pg, `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema()`)
+	for tbl, cols := range want {
+		if got[tbl] == nil {
+			t.Errorf("table %s is missing in PostgreSQL", tbl)
+			continue
+		}
+		for c := range cols {
+			if !got[tbl][c] {
+				t.Errorf("%s: column %s is missing in PostgreSQL", tbl, c)
+			}
+		}
+		for c := range got[tbl] {
+			if !cols[c] {
+				t.Errorf("%s: column %s exists only in PostgreSQL", tbl, c)
+			}
+		}
+	}
+	for tbl := range got {
+		if want[tbl] == nil {
+			t.Errorf("table %s exists only in PostgreSQL", tbl)
+		}
 	}
 }

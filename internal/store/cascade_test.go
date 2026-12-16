@@ -13,40 +13,76 @@ func TestEveryOrbitTableCascadesFromOrbits(t *testing.T) {
 	type fk struct{ parent, onDelete string }
 	tables := map[string][]fk{}
 	hasOrbitCol := map[string]bool{}
-	rows, err := db.R.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var names []string
-	for rows.Next() {
-		var n string
-		rows.Scan(&n)
-		names = append(names, n)
-	}
-	rows.Close()
-	for _, n := range names {
-		cols, err := db.R.Query(`SELECT name FROM pragma_table_info('` + n + `')`)
+	if db.PG() {
+		rows, err := db.R.Query(`SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var n string
+			rows.Scan(&n)
+			names = append(names, n)
+		}
+		rows.Close()
+		cols, err := db.R.Query(`SELECT table_name FROM information_schema.columns WHERE table_schema = current_schema() AND column_name = 'orbit_id'`)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for cols.Next() {
-			var c string
-			cols.Scan(&c)
-			if c == "orbit_id" {
-				hasOrbitCol[n] = true
-			}
+			var n string
+			cols.Scan(&n)
+			hasOrbitCol[n] = true
 		}
 		cols.Close()
-		fks, err := db.R.Query(`SELECT "table", on_delete FROM pragma_foreign_key_list('` + n + `')`)
+		fks, err := db.R.Query(`SELECT c.conrelid::regclass::text, c.confrelid::regclass::text,
+				CASE c.confdeltype WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' ELSE 'NO ACTION' END
+			FROM pg_constraint c WHERE c.contype = 'f' AND c.connamespace = current_schema()::regnamespace`)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for fks.Next() {
+			var child string
 			var f fk
-			fks.Scan(&f.parent, &f.onDelete)
-			tables[n] = append(tables[n], f)
+			fks.Scan(&child, &f.parent, &f.onDelete)
+			tables[child] = append(tables[child], f)
 		}
 		fks.Close()
+	} else {
+		rows, err := db.R.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var n string
+			rows.Scan(&n)
+			names = append(names, n)
+		}
+		rows.Close()
+		for _, n := range names {
+			cols, err := db.R.Query(`SELECT name FROM pragma_table_info('` + n + `')`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for cols.Next() {
+				var c string
+				cols.Scan(&c)
+				if c == "orbit_id" {
+					hasOrbitCol[n] = true
+				}
+			}
+			cols.Close()
+			fks, err := db.R.Query(`SELECT "table", on_delete FROM pragma_foreign_key_list('` + n + `')`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for fks.Next() {
+				var f fk
+				fks.Scan(&f.parent, &f.onDelete)
+				tables[n] = append(tables[n], f)
+			}
+			fks.Close()
+		}
 	}
 	// DeleteOrbit clears these by hand (identity.orbitOwnedTables).
 	clearedByHand := map[string]bool{"audit_log": true, "embedding_cache": true, "qa_cache": true}

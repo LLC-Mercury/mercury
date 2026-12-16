@@ -17,6 +17,7 @@ import (
 // library_sources must not cascade to the documents, and 'gdrive' must be a
 // valid kind afterwards.
 func TestSourcesKindMigrationKeepsDocuments(t *testing.T) {
+	sqliteOnly(t)
 	ctx := context.Background()
 	db, err := Open(ctx, filepath.Join(t.TempDir(), "old.db"))
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 // fills a library, then migrates: documents and passages must survive (the
 // migration must not rebuild documents, which would cascade to passages).
 func TestPassageParentsMigrationKeepsRows(t *testing.T) {
+	sqliteOnly(t)
 	ctx := context.Background()
 	db, err := Open(ctx, filepath.Join(t.TempDir(), "old.db"))
 	if err != nil {

@@ -1,0 +1,63 @@
+// Package storetest opens a fresh, migrated database for a test: a SQLite
+// file in a temp directory, or, when MERCURY_TEST_PG is set to a PostgreSQL
+// address, a private schema in that server (dropped when the test ends).
+package storetest
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"mercury/internal/store"
+	"mercury/internal/store/pgschema"
+)
+
+// PG is the PostgreSQL address tests run against, or "" for SQLite.
+func PG() string { return pgschema.DSN() }
+
+// Open returns a database that is NOT migrated; name is the SQLite file name.
+// The returned DB is closed, and the PostgreSQL schema dropped, with the test.
+func Open(ctx context.Context, t testing.TB, name string) *store.DB {
+	t.Helper()
+	if PG() == "" {
+		db, err := store.Open(ctx, filepath.Join(t.TempDir(), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	schema := pgschema.New(t)
+	db, err := store.OpenWith(ctx, PG(), store.Options{Schema: schema, MaxConns: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// Second opens another connection pool on the database of db, standing for a
+// second process on the same database.
+func Second(ctx context.Context, t testing.TB, db *store.DB) *store.DB {
+	t.Helper()
+	dsn := PG()
+	if !db.PG() {
+		dsn = db.Path
+	}
+	db2, err := store.OpenWith(ctx, dsn, store.Options{Schema: db.Schema, MaxConns: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db2.Close() })
+	return db2
+}
+
+// Migrated is Open followed by Migrate.
+func Migrated(ctx context.Context, t testing.TB, name string) *store.DB {
+	t.Helper()
+	db := Open(ctx, t, name)
+	if _, err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}

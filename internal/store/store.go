@@ -1,7 +1,11 @@
 // Package store opens the database and applies migrations.
 //
-// SQLite allows one writer at a time, so Mercury keeps two pools:
-// W has a single connection for writes and transactions, R serves reads in parallel.
+// Two databases are supported. SQLite (the default) allows one writer at a
+// time, so Mercury keeps two pools: W has a single connection for writes and
+// transactions, R serves reads in parallel. PostgreSQL (MERCURY_DB=postgres://…)
+// has one pool that W and R share. All SQL in Mercury is written once with ?
+// placeholders in the common subset of both; see Rebind for what is translated
+// and Pick for the few queries that differ.
 package store
 
 import (
@@ -11,28 +15,121 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite" // pure-Go SQLite driver, no CGO
 )
 
 //go:embed migrations/sqlite/*.sql
 var sqliteMigrations embed.FS
 
-// DB bundles the writer and reader pools.
+//go:embed migrations/postgres/*.sql
+var postgresMigrations embed.FS
+
+// DB bundles the writer and reader pools. On PostgreSQL both are the same pool.
 type DB struct {
-	W *sql.DB
-	R *sql.DB
+	W       *sql.DB
+	R       *sql.DB
+	Dialect Dialect
+	// Path is the SQLite file; Schema the PostgreSQL schema pinned by Options.Schema.
+	Path, Schema string
+
+	pg        *pgx.ConnConfig // PostgreSQL only: used for LISTEN
+	isolation sql.IsolationLevel
+}
+
+// Options tune a PostgreSQL pool; SQLite ignores them.
+type Options struct {
+	MaxConns        int           // open connections (default 20)
+	MaxIdle         int           // idle connections kept (default 10)
+	ConnMaxLifetime time.Duration // a connection is replaced after this (default 30 min)
+	// Isolation is the level of Tx: "serializable" (default; transactions behave
+	// as they do on SQLite's single writer, retried on conflict), "repeatable"
+	// or "committed".
+	Isolation string
+	// Schema pins search_path to a schema (tests give every test its own).
+	Schema string
 }
 
 const pragmas = "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
 
-// Open opens (or creates) the SQLite database at path.
-func Open(ctx context.Context, path string) (*DB, error) {
+// Open opens the database named by dsn: "postgres://…" or a SQLite file
+// ("sqlite://path" or a bare path, created if missing).
+func Open(ctx context.Context, dsn string) (*DB, error) { return OpenWith(ctx, dsn, Options{}) }
+
+// OpenWith is Open with pool options.
+func OpenWith(ctx context.Context, dsn string, o Options) (*DB, error) {
+	d, target := ParseDSN(dsn)
+	if d == Postgres {
+		return openPostgres(ctx, target, o)
+	}
+	return openSQLite(ctx, target)
+}
+
+func openPostgres(ctx context.Context, dsn string, o Options) (*DB, error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse postgres address: %w", errors.New(redact(err.Error(), dsn)))
+	}
+	if cfg.RuntimeParams == nil {
+		cfg.RuntimeParams = map[string]string{}
+	}
+	if o.Schema != "" {
+		cfg.RuntimeParams["search_path"] = o.Schema + ", public"
+	}
+	if cfg.RuntimeParams["application_name"] == "" {
+		cfg.RuntimeParams["application_name"] = "mercury"
+	}
+	if o.MaxConns <= 0 {
+		o.MaxConns = 20
+	}
+	if o.MaxIdle <= 0 {
+		o.MaxIdle = min(10, o.MaxConns)
+	}
+	if o.ConnMaxLifetime <= 0 {
+		o.ConnMaxLifetime = 30 * time.Minute
+	}
+	pool := sql.OpenDB(rebindConnector{stdlib.GetConnector(*cfg)})
+	pool.SetMaxOpenConns(o.MaxConns)
+	pool.SetMaxIdleConns(o.MaxIdle)
+	pool.SetConnMaxLifetime(o.ConnMaxLifetime)
+	pool.SetConnMaxIdleTime(5 * time.Minute)
+	db := &DB{W: pool, R: pool, Dialect: Postgres, pg: cfg, Schema: o.Schema}
+	switch strings.ToLower(o.Isolation) {
+	case "", "serializable":
+		db.isolation = sql.LevelSerializable
+	case "repeatable", "repeatable read":
+		db.isolation = sql.LevelRepeatableRead
+	case "committed", "read committed":
+		db.isolation = sql.LevelReadCommitted
+	default:
+		pool.Close()
+		return nil, fmt.Errorf("unknown transaction isolation %q", o.Isolation)
+	}
+	if err := pool.PingContext(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("open database: %w", errors.New(redact(err.Error(), dsn)))
+	}
+	return db, nil
+}
+
+// redact keeps the password of a DSN out of an error message.
+func redact(msg, dsn string) string {
+	if cfg, err := pgx.ParseConfig(dsn); err == nil && cfg.Password != "" {
+		msg = strings.ReplaceAll(msg, cfg.Password, "xxxxx")
+	}
+	return msg
+}
+
+func openSQLite(ctx context.Context, path string) (*DB, error) {
 	path = filepath.ToSlash(path)
 	w, err := sql.Open("sqlite", path+"?"+pragmas+"&_txlock=immediate")
 	if err != nil {
@@ -51,7 +148,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	r.SetMaxIdleConns(1)
 	r.SetConnMaxIdleTime(5 * time.Minute)
 
-	db := &DB{W: w, R: r}
+	db := &DB{W: w, R: r, Dialect: SQLite, Path: path}
 	if err := w.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open database: %w", err)
@@ -61,12 +158,38 @@ func Open(ctx context.Context, path string) (*DB, error) {
 
 // Close closes both pools.
 func (db *DB) Close() error {
+	if db.R == db.W {
+		return db.W.Close()
+	}
 	return errors.Join(db.R.Close(), db.W.Close())
 }
 
-// Tx runs fn inside a write transaction (BEGIN IMMEDIATE).
+// Tx runs fn inside a write transaction. On SQLite it is BEGIN IMMEDIATE on
+// the single writer connection. On PostgreSQL it is a SERIALIZABLE transaction
+// (unless Options.Isolation says otherwise) that is run again from the start
+// when the database reports a serialization failure or a deadlock, so fn must
+// be safe to repeat: do the database work in it and nothing that cannot be undone.
 func (db *DB) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	tx, err := db.W.BeginTx(ctx, nil)
+	if db.Dialect != Postgres {
+		return db.txOnce(ctx, nil, fn)
+	}
+	var err error
+	for attempt := 0; ; attempt++ {
+		err = db.txOnce(ctx, &sql.TxOptions{Isolation: db.isolation}, fn)
+		if err == nil || !retryable(err) || attempt >= 9 || ctx.Err() != nil {
+			return err
+		}
+		wait := time.Duration(1<<min(attempt, 6)) * time.Millisecond
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait + time.Duration(rand.Int64N(int64(wait)+1))):
+		}
+	}
+}
+
+func (db *DB) txOnce(ctx context.Context, opts *sql.TxOptions, fn func(tx *sql.Tx) error) error {
+	tx, err := db.W.BeginTx(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -77,12 +200,39 @@ func (db *DB) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return tx.Commit()
 }
 
+// retryable: SQLSTATE 40001 (serialization failure) and 40P01 (deadlock).
+func retryable(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && (pe.Code == "40001" || pe.Code == "40P01")
+}
+
+// migrationLock is the PostgreSQL advisory lock that makes processes started
+// together migrate one at a time.
+const migrationLock = 7264329101
+
 // Migrate applies pending migrations in version order, each in its own transaction.
+// The SQLite and PostgreSQL sets have the same versions and the same tables.
 func (db *DB) Migrate(ctx context.Context) (applied int, err error) {
+	set, dir, raw := sqliteMigrations, "migrations/sqlite", ""
+	if db.PG() {
+		set, dir, raw = postgresMigrations, "migrations/postgres", rawMarker
+		// One process migrates at a time; the others wait, then find nothing to do.
+		lock, err := db.W.Conn(ctx)
+		if err != nil {
+			return 0, err
+		}
+		defer lock.Close()
+		if _, err := lock.ExecContext(ctx, `SELECT pg_advisory_lock(?)`, migrationLock); err != nil {
+			return 0, err
+		}
+		defer func() {
+			_, _ = lock.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(?)`, migrationLock)
+		}()
+	}
 	if _, err := db.W.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
-		version INTEGER PRIMARY KEY,
+		version BIGINT PRIMARY KEY,
 		name TEXT NOT NULL,
-		applied_at INTEGER NOT NULL)`); err != nil {
+		applied_at BIGINT NOT NULL)`); err != nil {
 		return 0, err
 	}
 	done := map[int]bool{}
@@ -100,7 +250,7 @@ func (db *DB) Migrate(ctx context.Context) (applied int, err error) {
 	}
 	rows.Close()
 
-	files, err := fs.Glob(sqliteMigrations, "migrations/sqlite/*.sql")
+	files, err := fs.Glob(set, dir+"/*.sql")
 	if err != nil {
 		return 0, err
 	}
@@ -114,12 +264,12 @@ func (db *DB) Migrate(ctx context.Context) (applied int, err error) {
 		if done[version] {
 			continue
 		}
-		body, err := sqliteMigrations.ReadFile(f)
+		body, err := set.ReadFile(f)
 		if err != nil {
 			return applied, err
 		}
 		err = db.Tx(ctx, func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, string(body)); err != nil {
+			if _, err := tx.ExecContext(ctx, raw+string(body)); err != nil {
 				return err
 			}
 			_, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)`,
@@ -134,7 +284,14 @@ func (db *DB) Migrate(ctx context.Context) (applied int, err error) {
 	return applied, nil
 }
 
-// IsUniqueViolation reports whether err is a UNIQUE constraint failure.
+// IsUniqueViolation reports whether err is a unique-constraint failure.
 func IsUniqueViolation(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+	if err == nil {
+		return false
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		return pe.Code == "23505"
+	}
+	return strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
