@@ -84,3 +84,16 @@ func TestPublishLiveSkipsTheRing(t *testing.T) {
 		t.Fatal("subscriber got nothing")
 	}
 }
+
+func TestResumeWithUnknownIDAsksForRefetch(t *testing.T) {
+	b := NewBus(8)
+	b.Publish("t", "1", nil)
+	s := b.Subscribe("t", 500)
+	defer s.Close()
+	if !s.Gap || len(s.Replay) != 0 {
+		t.Fatalf("gap %v replay %v", s.Gap, s.Replay)
+	}
+	if b.Transport() != "memory" || b.Health() != nil {
+		t.Fatal("a plain bus is memory and healthy")
+	}
+}

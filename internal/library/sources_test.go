@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"mercury/internal/blob"
 	"mercury/internal/egress"
 	"mercury/internal/identity"
 	"mercury/internal/jobs"
@@ -125,7 +125,7 @@ func (e *srcEnv) sync(t *testing.T, lib, id string) *Source {
 
 func (e *srcEnv) text(t *testing.T, d Document) string {
 	t.Helper()
-	b, err := os.ReadFile(e.s.filePath(d.sha))
+	b, err := e.s.readFile(d.sha)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +354,7 @@ func TestWebSourceCrawl(t *testing.T) {
 	}
 
 	// Deleting the source deletes its documents and their files.
-	file := e.s.filePath(b.sha)
+	file := fileKey(b.sha)
 	n, err := e.s.DeleteSource(ctx, e.orbit, lib, src.ID, "editor")
 	if err != nil || n != 4 {
 		t.Fatalf("delete: %d %v", n, err)
@@ -363,7 +363,7 @@ func TestWebSourceCrawl(t *testing.T) {
 	if len(docs) != 0 {
 		t.Fatalf("%d documents left", len(docs))
 	}
-	if _, err := os.Stat(file); !os.IsNotExist(err) {
+	if _, err := e.s.blobs.Stat(ctx, file); !errors.Is(err, blob.ErrNotFound) {
 		t.Fatal("file of a removed document kept")
 	}
 	if _, err := e.s.DeleteSource(ctx, e.orbit, lib, src.ID, "editor"); !errors.Is(err, identity.ErrNotFound) {

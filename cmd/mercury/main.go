@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"mercury/internal/billing"
+	"mercury/internal/blob"
 	"mercury/internal/config"
 	"mercury/internal/connector"
 	"mercury/internal/egress"
@@ -110,10 +111,24 @@ func run(args []string) error {
 		log.Info("single sign-on enabled", "issuer", cfg.OIDC.Issuer, "name", cfg.OIDC.Name, "password_login", cfg.OIDC.PasswordLogin)
 	}
 	bus := events.NewBus(1024)
+	if cfg.Events == "db" {
+		// Several processes on one database share their events through it.
+		if err := bus.UseDB(ctx, db, events.DBOptions{Log: log}); err != nil {
+			return err
+		}
+		defer bus.Close()
+		log.Info("events shared through the database; live co-editing needs all editors of a flow on one process (sticky sessions)")
+	}
+	files, err := openStorage(cfg)
+	if err != nil {
+		return err
+	}
+	log.Info("file storage", "backend", files.Kind())
 	reg := metrics.New()
 	queue := jobs.NewQueue(db, log)
 	librarySvc := library.New(db, ids, studioSvc, queue, library.Options{
-		FilesDir:  filepath.Join(cfg.DataDir, "files"),
+		Blobs:     blob.Prefix(files, "files/"),
+		TmpDir:    filepath.Join(cfg.DataDir, "tmp"),
 		MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20,
 		Log:       log,
 		Notify: func(orbitID, typ string, data any) {
@@ -169,7 +184,7 @@ func run(args []string) error {
 	flowSvc := flow.New(db, ids, &flowServices{studio: studioSvc, connectors: connectorSvc, box: box, py: pySidecar,
 		private: egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
 		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log, PublicURL: cfg.PublicURL, Notifier: waitNotifier,
-		OutputsDir: filepath.Join(cfg.DataDir, "flow-outputs")})
+		Blobs: blob.Prefix(files, "flow-outputs/")})
 	flowTools.flows = flowSvc
 	registerMaintenance(queue, ids, launchSvc, flowSvc, log)
 	triggerSvc := trigger.New(db, keys, ids, flowSvc, queue, trigger.Options{Log: log})
@@ -217,7 +232,7 @@ func run(args []string) error {
 	var srv *http.Server
 	if cfg.RunsHTTP() {
 		handler := httpapi.New(httpapi.Deps{
-			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, Triggers: triggerSvc, Launch: launchSvc, Billing: billingSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(), EmbedJS: web.EmbedScript(),
+			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, Triggers: triggerSvc, Launch: launchSvc, Billing: billingSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Storage: files, Mode: string(cfg.Mode), Metrics: reg, SPA: web.Handler(), EmbedJS: web.EmbedScript(),
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup, PythonEnabled: pySidecar != nil,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken, VisitorKey: keys.DeriveKey("visitor-pseudonym-v1"),
 			Notify: notifySvc, SSO: sso,
@@ -366,4 +381,15 @@ func libraryRetriever(lib *library.Service) studio.Retriever {
 		}
 		return out, nil
 	}
+}
+
+// openStorage opens the file backend: the data directory (default; existing
+// files keep their paths) or an S3-compatible bucket.
+func openStorage(cfg *config.Config) (blob.Store, error) {
+	st := cfg.Storage
+	if st.Kind != "s3" {
+		return blob.NewFS(cfg.DataDir), nil
+	}
+	return blob.NewS3(blob.S3Config{Endpoint: st.S3Endpoint, Bucket: st.S3Bucket, Region: st.S3Region,
+		AccessKey: st.S3AccessKey, SecretKey: st.S3SecretKey, Prefix: st.S3Prefix, PathStyle: st.S3PathStyle})
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"mercury/internal/blob"
 	"mercury/internal/identity"
 	"mercury/internal/llm"
 	"mercury/internal/store"
@@ -93,8 +94,8 @@ type Service struct {
 
 	notifier  Notifier
 	publicURL string
-	// outDir holds the full outputs of big steps; empty keeps previews only.
-	outDir   string
+	// blobs holds the full outputs of big steps; nil keeps previews only.
+	blobs    blob.Store
 	waitTick time.Duration
 	onFinish []func(RunEnd)
 	// bg tracks resumed runs and notifications in the background.
@@ -160,8 +161,11 @@ type Options struct {
 	// WaitTick is how often waits are checked for timeouts and for answers
 	// not yet fed into their run (5 s by default).
 	WaitTick time.Duration
-	// OutputsDir is where step outputs over 64 KB are kept, one folder per
-	// run. Empty keeps only a preview in the trace.
+	// Blobs is where step outputs over 64 KB are kept, under <run>/. Nil
+	// uses OutputsDir.
+	Blobs blob.Store
+	// OutputsDir is the local directory used when Blobs is nil. Both empty
+	// keeps only a preview in the trace.
 	OutputsDir string
 }
 
@@ -183,7 +187,10 @@ func New(db *store.DB, roles Roles, svc Services, o Options) *Service {
 	}
 	s := &Service{db: db, roles: roles, svc: svc, log: o.Log, now: o.Now,
 		sem: make(chan struct{}, o.MaxRuns), active: map[string]*activeRun{}, leaseEvery: runLeaseRenew,
-		notifier: o.Notifier, publicURL: strings.TrimRight(o.PublicURL, "/"), waitTick: o.WaitTick, outDir: o.OutputsDir}
+		notifier: o.Notifier, publicURL: strings.TrimRight(o.PublicURL, "/"), waitTick: o.WaitTick, blobs: o.Blobs}
+	if s.blobs == nil && o.OutputsDir != "" {
+		s.blobs = blob.NewFS(o.OutputsDir)
+	}
 	s.interruptLost(context.Background())
 	return s
 }
@@ -569,7 +576,7 @@ func (s *Service) Delete(ctx context.Context, orbitID, actor, id string) error {
 		return err
 	}
 	var runIDs []string
-	if s.outDir != "" {
+	if s.blobs != nil {
 		if rows, err := s.db.R.QueryContext(ctx, `SELECT id FROM flow_runs WHERE flow_id = ? AND orbit_id = ?`, id, orbitID); err == nil {
 			for rows.Next() {
 				var rid string

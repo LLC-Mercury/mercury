@@ -1,12 +1,12 @@
 package flow
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
-	"os"
-	"path/filepath"
+	"errors"
+	"io"
 	"regexp"
 	"strings"
 
@@ -14,7 +14,7 @@ import (
 )
 
 // A step's outputs up to traceLimit stay in the run's trace in the database.
-// Bigger ones go to a file in the data directory, up to maxOutputFile; the
+// Bigger ones go to a stored file (the data directory or object storage), up to maxOutputFile; the
 // trace keeps a preview of the start. Past maxOutputFile the output is not
 // kept at all (the preview says so); the step itself is not affected, later
 // steps still get the whole value.
@@ -44,48 +44,31 @@ func clipOut(m map[string]any) (preview map[string]any, full []byte) {
 	return p, b
 }
 
-// storeOutput writes one step's full outputs and returns the file's path
-// under the outputs directory. It reports false when files are off or the
-// write failed (the trace then has the preview only).
+// storeOutput writes one step's full outputs and returns the file's ref:
+// <run>/<node run>.json. It reports false when files are off or the write
+// failed (the trace then has the preview only).
 func (s *Service) storeOutput(runID, nodeRunID string, data []byte) (ref string, ok bool) {
-	if s.outDir == "" || !fileIDRe.MatchString(runID) || !fileIDRe.MatchString(nodeRunID) {
+	if s.blobs == nil || !fileIDRe.MatchString(runID) || !fileIDRe.MatchString(nodeRunID) {
 		return "", false
 	}
-	dir := filepath.Join(s.outDir, runID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		s.log.Warn("flows: output directory", "err", err)
+	ref = runID + "/" + nodeRunID + ".json"
+	if err := s.blobs.Put(context.Background(), ref, bytes.NewReader(data), int64(len(data))); err != nil {
+		s.log.Warn("flows: saving a step output", "run", runID, "err", err)
 		return "", false
 	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		s.log.Warn("flows: saving a step output", "err", err)
-		return "", false
-	}
-	_, werr := tmp.Write(data)
-	cerr := tmp.Close()
-	final := filepath.Join(dir, nodeRunID+".json")
-	if werr != nil || cerr != nil || os.Rename(tmp.Name(), final) != nil {
-		_ = os.Remove(tmp.Name())
-		s.log.Warn("flows: saving a step output", "run", runID, "err", fmt.Sprint(werr, cerr))
-		return "", false
-	}
-	return runID + "/" + nodeRunID + ".json", true
+	return ref, true
 }
 
-// outputPath turns a stored ref into a path, refusing anything that is not
-// <run>/<node run>.json.
-func (s *Service) outputPath(ref string) (string, bool) {
+// validRef refuses anything that is not <run>/<node run>.json.
+func validRef(ref string) bool {
 	run, name, ok := strings.Cut(ref, "/")
 	id, isJSON := strings.CutSuffix(name, ".json")
-	if s.outDir == "" || !ok || !isJSON || !fileIDRe.MatchString(run) || !fileIDRe.MatchString(id) {
-		return "", false
-	}
-	return filepath.Join(s.outDir, run, id+".json"), true
+	return ok && isJSON && fileIDRe.MatchString(run) && fileIDRe.MatchString(id)
 }
 
 // OutputFile is a step's full outputs, open for reading.
 type OutputFile struct {
-	*os.File
+	io.ReadCloser
 	Size int64
 }
 
@@ -102,65 +85,77 @@ func (s *Service) OpenOutput(ctx context.Context, orbitID, actor, flowID, runID,
 	if err != nil {
 		return nil, notFound(err)
 	}
-	path, ok := s.outputPath(ref)
-	if !ok {
+	if s.blobs == nil || !validRef(ref) {
 		return nil, identity.ErrNotFound
 	}
-	f, err := os.Open(path)
+	info, err := s.blobs.Stat(ctx, ref)
 	if err != nil {
 		return nil, identity.ErrNotFound
 	}
-	st, err := f.Stat()
+	r, err := s.blobs.Get(ctx, ref)
 	if err != nil {
-		f.Close()
 		return nil, identity.ErrNotFound
 	}
-	return &OutputFile{File: f, Size: st.Size()}, nil
+	return &OutputFile{ReadCloser: r, Size: info.Size}, nil
 }
 
 // removeRunOutputs deletes the output files of the given runs.
 func (s *Service) removeRunOutputs(runIDs []string) {
-	if s.outDir == "" {
+	if s.blobs == nil {
 		return
 	}
+	ctx := context.Background()
 	for _, id := range runIDs {
 		if fileIDRe.MatchString(id) {
-			_ = os.RemoveAll(filepath.Join(s.outDir, id))
+			_ = s.removeRunFiles(ctx, id)
 		}
 	}
 }
 
+func (s *Service) removeRunFiles(ctx context.Context, runID string) error {
+	var keys []string
+	if err := s.blobs.List(ctx, runID+"/", func(k string) error { keys = append(keys, k); return nil }); err != nil {
+		return err
+	}
+	var first error
+	for _, k := range keys {
+		if err := s.blobs.Delete(ctx, k); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
 // SweepOutputs deletes the output files of runs that no longer exist (the
 // retention deleted them, or their flow or orbit went). It returns how many
-// runs' folders it removed.
+// runs' files it removed. Keys that are not <run>/<file> are left alone.
 func (s *Service) SweepOutputs(ctx context.Context) (int, error) {
-	if s.outDir == "" {
+	if s.blobs == nil {
 		return 0, nil
 	}
-	entries, err := os.ReadDir(s.outDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
+	runs := map[string]bool{}
+	if err := s.blobs.List(ctx, "", func(k string) error {
+		if run, _, ok := strings.Cut(k, "/"); ok && fileIDRe.MatchString(run) {
+			runs[run] = true
 		}
+		return ctx.Err()
+	}); err != nil {
 		return 0, err
 	}
 	removed := 0
-	for _, e := range entries {
+	for run := range runs {
 		if err := ctx.Err(); err != nil {
 			return removed, err
 		}
-		if !e.IsDir() || !fileIDRe.MatchString(e.Name()) {
-			continue
-		}
 		var one int
-		err := s.db.R.QueryRowContext(ctx, `SELECT 1 FROM flow_runs WHERE id = ?`, e.Name()).Scan(&one)
+		err := s.db.R.QueryRowContext(ctx, `SELECT 1 FROM flow_runs WHERE id = ?`, run).Scan(&one)
 		if err == nil {
 			continue
 		}
-		if err != sql.ErrNoRows {
+		if !errors.Is(err, sql.ErrNoRows) {
 			return removed, err
 		}
-		if os.RemoveAll(filepath.Join(s.outDir, e.Name())) == nil {
+		if s.removeRunFiles(ctx, run) == nil {
 			removed++
 		}
 	}
