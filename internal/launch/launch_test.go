@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
-	"strings"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
