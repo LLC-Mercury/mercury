@@ -802,6 +802,14 @@ func (l *loopNode) check(c *checker, n *cnode, cg *compiled) {
 		if m == nil || (m.Parent != n.ID && r.Node != n.ID) {
 			c.issues = append(c.issues, Issue{Severity: "error", Code: "loop_output", Node: n.ID, Field: "output", Ref: r.String(),
 				Message: "the loop result must come from a node inside the loop"})
+			continue
+		}
+		// A typo in the output name would make every item null without a word.
+		if m.Parent == n.ID {
+			if outs := m.spec.outputs(m); outs != nil && !hasOutput(outs, r.Path[0]) && !errorOutput(m, r.Path[0]) {
+				c.issues = append(c.issues, Issue{Severity: "warning", Code: "unknown_ref", Node: n.ID, Field: "output", Ref: r.String(),
+					Message: "the node has no output " + r.Path[0]})
+			}
 		}
 	}
 }

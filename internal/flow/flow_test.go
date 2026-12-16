@@ -1066,3 +1066,31 @@ func TestRefsDottedBracketKeys(t *testing.T) {
 		}
 	}
 }
+
+// A loop result that reads an output its inner step does not have used to
+// pass the check and then silently fill the result with nulls.
+func TestLoopOutputUnknownRef(t *testing.T) {
+	start := node("start", "start", startNode{Inputs: []InputField{{Name: "l", Type: "json"}}})
+	mk := func(out string) Graph {
+		inner := node("inner", "template", templateNode{Template: "{{ lp.item }}"})
+		inner.Parent = "lp"
+		return Graph{Nodes: []Node{start, node("lp", "loop", loopNode{Items: "{{start.l}}", Output: out}), inner},
+			Edges: []Edge{edge("start", "", "lp")}}
+	}
+	unknown := func(out string) int {
+		g := mk(out)
+		n := 0
+		for _, i := range Check(&g, "flow") {
+			if i.Code == "unknown_ref" && i.Node == "lp" {
+				n++
+			}
+		}
+		return n
+	}
+	if n := unknown("{{inner.text}}"); n != 0 {
+		t.Errorf("a real output warned: %d", n)
+	}
+	if n := unknown("{{inner.label}}"); n != 1 {
+		t.Errorf("a misspelt output should warn once, got %d", n)
+	}
+}
