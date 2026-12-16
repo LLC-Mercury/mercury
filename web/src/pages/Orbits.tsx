@@ -40,6 +40,7 @@ import { Droplet } from "../components/Droplet";
 import { ImportBlueprint } from "../launch/ImportBlueprint";
 import { useLaunchText } from "../launch/strings";
 import { TemplatesEntry } from "../templates/TemplatesEntry";
+import { TemplateGallery } from "../templates/Templates";
 import { navigate, orbitPath, useRoute, useTitle, type OrbitRoute, type Tab } from "../router";
 import { NotFound } from "../router/NotFound";
 
@@ -152,6 +153,8 @@ function ItemPage({ orbit, perms, route }: { orbit: Orbit; perms: OrbitPermissio
   }, [orbit.id]);
   const back = orbitPath(orbit.id, tab);
   const close = () => navigate(back);
+  // Logs and metrics of an app follow the same area as the orbit's Insights page.
+  const insights = perms.can("launch") ? perms.orbitFor(orbit, "launch") : undefined;
 
   if (!perms.can(tab)) {
     return (
@@ -167,11 +170,11 @@ function ItemPage({ orbit, perms, route }: { orbit: Orbit; perms: OrbitPermissio
   );
   if (!providers) return splash;
   const o = perms.orbitFor(orbit, tab);
-  if (tab === "libraries") return <LibraryPage orbit={o} libraryId={item} providers={providers} onClose={close} />;
+  if (tab === "libraries") return <LibraryPage orbit={o} libraryId={item} providers={providers} view={route.view} onClose={close} />;
   if (tab === "flows") {
     return (
       <Suspense fallback={splash}>
-        <FlowEditor orbit={o} flowId={item} providers={providers} onClose={close} />
+        <FlowEditor orbit={o} flowId={item} providers={providers} view={route.view} insights={insights} onClose={close} />
       </Suspense>
     );
   }
@@ -180,8 +183,8 @@ function ItemPage({ orbit, perms, route }: { orbit: Orbit; perms: OrbitPermissio
       orbit={o}
       assistantId={item}
       providers={providers}
-      pane={route.view === "access" || route.view === "site" ? route.view : "setup"}
-      onPane={(p) => navigate(orbitPath(orbit.id, "assistants", item) + (p === "setup" ? "" : `/${p}`))}
+      view={route.view}
+      insights={insights}
       onClose={close}
     />
   );
@@ -307,8 +310,10 @@ function OrbitWorkspace(props: {
 
   // Sections, in sidebar order. A custom role may take whole areas away (`area`);
   // the server refuses them too, this only decides what is shown.
-  type Section = { id: Tab; label: string; icon: IconName; count: number; area: Area; group: "workshop" | "observe" | "orbit"; adminOnly?: boolean };
+  type Section = { id: Tab; label: string; icon: IconName; count: number; area: Area; group: "workshop" | "observe" | "orbit"; adminOnly?: boolean; areas?: Area[] };
   const sections: Section[] = [
+    // Templates create assistants and flows, so either area opens them.
+    { id: "templates", label: st.templates, icon: "templates", count: 0, area: "assistants", areas: ["assistants", "flows"], group: "workshop" },
     { id: "assistants", label: t.tabAssistants, icon: "assistants", count: assistants.length, area: "assistants", group: "workshop" },
     { id: "flows", label: t.tabFlows, icon: "flows", count: flows.length, area: "flows", group: "workshop" },
     { id: "libraries", label: t.tabLibraries, icon: "libraries", count: libraries.length, area: "libraries", group: "workshop" },
@@ -323,7 +328,7 @@ function OrbitWorkspace(props: {
     { id: "plan", label: bt.tab, icon: "plan", count: 0, area: "settings", group: "orbit" },
     { id: "settings", label: at.settingsTab, icon: "settings", count: 0, area: "settings", group: "orbit", adminOnly: true },
   ];
-  const visible = sections.filter((s) => (!s.adminOnly || canSeeInvites) && perms.can(s.area));
+  const visible = sections.filter((s) => (!s.adminOnly || canSeeInvites) && (s.areas ?? [s.area]).some((a) => perms.can(a)));
   const groupName = { workshop: st.groupWorkshop, observe: st.groupObserve, orbit: st.groupOrbit };
   // A group with nothing the person may open is not shown.
   const groups: NavGroup[] = (["workshop", "observe", "orbit"] as const)
@@ -335,7 +340,9 @@ function OrbitWorkspace(props: {
     .filter((g) => g.items.length > 0);
 
   // /o/{orbit} opens the first section the person may see; one they may not see says so.
-  const tab: Tab = route?.tab ?? visible[0]?.id ?? "assistants";
+  // Templates are a helper, not the home of an orbit: the default is the first of the others.
+  const home = visible.find((s) => s.id !== "templates") ?? visible[0];
+  const tab: Tab = route?.tab ?? home?.id ?? "assistants";
   const tabAllowed = visible.some((s) => s.id === tab);
   const tabLabel = sections.find((s) => s.id === tab)?.label;
   const isItem = !!route?.item;
@@ -358,10 +365,20 @@ function OrbitWorkspace(props: {
       {isItem ? (
         <ItemPage orbit={orbit} perms={perms} route={route!} />
       ) : (
-        <main className="shell-page" aria-live="polite">
-        {!tabAllowed && <NotFound what="tab" back={visible[0] ? orbitPath(orbit.id, visible[0].id) : undefined} />}
+        <main className={tab === "templates" ? "shell-page is-wide" : "shell-page"} aria-live="polite">
+        {!tabAllowed && <NotFound what="tab" back={home ? orbitPath(orbit.id, home.id) : undefined} />}
         {tabAllowed && (
           <>
+        {tab === "templates" && (
+          <TemplateGallery
+            inline
+            orbit={panel(perms.can("assistants") ? "assistants" : "flows")}
+            providers={providers}
+            onClose={() => undefined}
+            onOpen={(kind, id) => openItem(kind === "assistant" ? "assistants" : "flows", id)}
+            onCreated={() => (loadAssistants(), loadFlows(), loadLibraries())}
+          />
+        )}
         {(tab === "assistants" || tab === "flows") && (
         <TemplatesEntry
           orbit={panel("assistants")}
