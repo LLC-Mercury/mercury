@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mercury/internal/apptag"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,6 +70,10 @@ type Flow struct {
 	CreatedAt   time.Time    `json:"created_at"`
 	UpdatedAt   time.Time    `json:"updated_at"`
 	UpdatedBy   string       `json:"updated_by"`
+	// CreatedBy is the account that made the flow; empty for a flow whose maker is unknown.
+	CreatedBy string `json:"created_by"`
+	// TagIDs are the ids of the orbit's tags the flow carries.
+	TagIDs []string `json:"tag_ids"`
 }
 
 // VersionInfo summarises a published version.
@@ -354,19 +359,19 @@ func cleanName(v string) (string, error) {
 
 const flowColumns = `f.id, f.orbit_id, f.kind, f.name, f.description, f.graph_json, f.revision, f.created_at, f.updated_at, f.updated_by,
 	COALESCE(f.public_code, ''), f.public_enabled,
-	v.id, v.number, v.notes, v.published_at, v.published_by, v.graph_json
+	v.id, v.number, v.notes, v.published_at, v.published_by, v.graph_json, f.created_by
 	FROM flows f LEFT JOIN flow_versions v ON v.id = f.live_version_id`
 
 type scanner interface{ Scan(...any) error }
 
 func scanFlow(r scanner, withGraph bool) (*Flow, error) {
-	var f Flow
+	f := Flow{TagIDs: []string{}}
 	var graph string
 	var created, updated int64
 	var vID, vNotes, vBy, vGraph sql.NullString
 	var vNum, vAt sql.NullInt64
 	if err := r.Scan(&f.ID, &f.OrbitID, &f.Kind, &f.Name, &f.Description, &graph, &f.Revision, &created, &updated, &f.UpdatedBy,
-		&f.Public.Code, &f.Public.Enabled, &vID, &vNum, &vNotes, &vAt, &vBy, &vGraph); err != nil {
+		&f.Public.Code, &f.Public.Enabled, &vID, &vNum, &vNotes, &vAt, &vBy, &vGraph, &f.CreatedBy); err != nil {
 		return nil, err
 	}
 	f.CreatedAt, f.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
@@ -438,7 +443,20 @@ func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Flow, erro
 		}
 		out = append(out, *f)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	tags, err := apptag.IDs(ctx, s.db.R, orbitID, apptag.Flow)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if t := tags[out[i].ID]; t != nil {
+			out[i].TagIDs = t
+		}
+	}
+	return out, nil
 }
 
 // Get returns a flow with its draft graph and the graph's issues.
@@ -453,6 +471,9 @@ func (s *Service) Get(ctx context.Context, orbitID, actor, id string) (*Flow, er
 func (s *Service) pub(ctx context.Context, orbitID, id string) (*Flow, error) {
 	f, err := s.get(ctx, orbitID, id)
 	if err != nil {
+		return nil, err
+	}
+	if f.TagIDs, err = apptag.IDsOf(ctx, s.db.R, apptag.Flow, f.ID); err != nil {
 		return nil, err
 	}
 	return masked(f), nil

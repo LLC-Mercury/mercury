@@ -84,7 +84,7 @@ func (s *Server) publishTemplate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "validation", "scope is orbit or instance")
 		return
 	}
-	x, err := s.exportApp(r, orbitID, appID)
+	x, err := s.exportApp(r, orbitID, appID, false)
 	if err != nil {
 		s.launchError(w, r, err)
 		return

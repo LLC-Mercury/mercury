@@ -5,6 +5,8 @@ import { Link, appPath, orbitPath } from "../router";
 import { textGenPath } from "../textgen/textGenApi";
 import { useShellText } from "../shell/shellStrings";
 import { TemplateGallery } from "../templates/Templates";
+import { TagChips, useOrbitTags } from "../tags/TagUi";
+import { tagsOf } from "../tags/tagModel";
 import { FlowMark } from "./Studio";
 import "./console.css";
 
@@ -30,12 +32,13 @@ export function Home(props: {
   const hour = new Date().getHours();
   const hello = hour < 5 ? st.greetNight : hour < 12 ? st.greetMorning : hour < 18 ? st.greetDay : st.greetEvening;
   const when = new Intl.DateTimeFormat(lang, { day: "numeric", month: "short" });
+  const { tags } = useOrbitTags(orbit.id);
 
   const recent = useMemo(
     () =>
       [
-        ...assistants.filter((a) => (a.config as { kind?: string }).kind !== "agent").map((a) => ({ id: a.id, name: a.name, kind: "assistant" as const, text: (a.config as { kind?: string }).kind === "completion", sub: (a.config as { kind?: string }).kind === "completion" ? st.kindTextGen : st.kindAssistant, updated: a.updated_at })),
-        ...flows.map((f) => ({ id: f.id, name: f.name, kind: f.kind, text: false, sub: f.kind === "chat" ? st.kindChatFlow : st.kindFlow, updated: f.updated_at })),
+        ...assistants.filter((a) => (a.config as { kind?: string }).kind !== "agent").map((a) => ({ id: a.id, name: a.name, kind: "assistant" as const, text: (a.config as { kind?: string }).kind === "completion", sub: (a.config as { kind?: string }).kind === "completion" ? st.kindTextGen : st.kindAssistant, updated: a.updated_at, tag_ids: a.tag_ids ?? [] })),
+        ...flows.map((f) => ({ id: f.id, name: f.name, kind: f.kind, text: false, sub: f.kind === "chat" ? st.kindChatFlow : st.kindFlow, updated: f.updated_at, tag_ids: f.tag_ids ?? [] })),
       ]
         .sort((a, b) => b.updated.localeCompare(a.updated))
         .slice(0, 6),
@@ -72,6 +75,7 @@ export function Home(props: {
                   <span className="muted recent-sub">
                     {r.sub}, {when.format(new Date(r.updated))}
                   </span>
+                  <TagChips tags={tagsOf({ tag_ids: r.tag_ids }, tags)} max={3} />
                 </Link>
               </li>
             ))}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"mercury/internal/apptag"
 	"regexp"
 	"time"
 
@@ -77,6 +78,8 @@ type Assistant struct {
 	Live *VersionInfo `json:"live,omitempty"`
 	// CreatedBy is the account that made it.
 	CreatedBy string `json:"created_by,omitempty"`
+	// TagIDs are the ids of the orbit's tags the assistant carries.
+	TagIDs []string `json:"tag_ids"`
 	// Changed reports draft edits that are not published yet.
 	Changed bool       `json:"changed"`
 	Public  PublicLink `json:"public"`
@@ -146,13 +149,26 @@ func (s *Service) ListAssistants(ctx context.Context, orbitID, actor string) ([]
 		}
 		out = append(out, *a)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	tags, err := apptag.IDs(ctx, s.db.R, orbitID, apptag.Assistant)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if t := tags[out[i].ID]; t != nil {
+			out[i].TagIDs = t
+		}
+	}
+	return out, nil
 }
 
 type scanner interface{ Scan(...any) error }
 
 func scanAssistant(r scanner) (*Assistant, error) {
-	var a Assistant
+	a := Assistant{TagIDs: []string{}}
 	var cfg string
 	var created, updated int64
 	var code, vID, vName, vCfg sql.NullString
@@ -190,6 +206,9 @@ func (s *Service) assistant(ctx context.Context, orbitID, id string) (*Assistant
 	if err != nil {
 		return nil, notFound(err)
 	}
+	if a.TagIDs, err = apptag.IDsOf(ctx, s.db.R, apptag.Assistant, a.ID); err != nil {
+		return nil, err
+	}
 	return a, nil
 }
 
@@ -224,7 +243,7 @@ func (s *Service) createAssistant(ctx context.Context, orbitID, actor, name stri
 		shape(&cfg)
 	}
 	now := s.now()
-	a := &Assistant{ID: newID(), OrbitID: orbitID, Name: name, Config: cfg, CreatedBy: actor, Variables: []string{}, VariableSpecs: []varspec.Spec{}, CreatedAt: now, UpdatedAt: now, Changed: true}
+	a := &Assistant{ID: newID(), OrbitID: orbitID, Name: name, Config: cfg, CreatedBy: actor, TagIDs: []string{}, Variables: []string{}, VariableSpecs: []varspec.Spec{}, CreatedAt: now, UpdatedAt: now, Changed: true}
 	body, _ := json.Marshal(cfg)
 	_, err = s.db.W.ExecContext(ctx, `INSERT INTO assistants(id, orbit_id, name, config_json, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, a.ID, orbitID, a.Name, string(body), actor, now.UnixMilli(), now.UnixMilli())

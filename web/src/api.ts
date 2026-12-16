@@ -358,8 +358,12 @@ export type Assistant = {
   live?: { id: string; number: number; published_at: string };
   changed: boolean;
   public: { enabled: boolean; code?: string };
+  /** The account that made it; absent for apps from before the server kept it. */
+  created_by?: string;
+  /** Ids of the orbit's tags the app carries. */
+  tag_ids?: string[];
 };
-export type Version = { id: string; number: number; name: string; notes: string; published_by: string; published_at: string; live: boolean };
+export type Version ={ id: string; number: number; name: string; notes: string; published_by: string; published_at: string; live: boolean };
 export type APIKey = { id: string; name: string; prefix: string; created_at: string; last_used_at?: string };
 export type Conversation = { id: string; title: string; inputs: Record<string, string>; created_at: string; updated_at: string };
 export type ChatMessage = {
@@ -463,6 +467,10 @@ export type Flow = {
   created_at: string;
   updated_at: string;
   updated_by: string;
+  /** The account that made the flow; empty for a flow whose maker is unknown. */
+  created_by?: string;
+  /** Ids of the orbit's tags the flow carries. */
+  tag_ids?: string[];
 };
 export type NodeRun = {
   id: string;
