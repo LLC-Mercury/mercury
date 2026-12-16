@@ -150,7 +150,10 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		s.identityError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, acc)
+	writeJSON(w, http.StatusOK, struct {
+		*identity.Account
+		Operator bool `json:"operator,omitempty"`
+	}{acc, s.d.Billing != nil && s.d.Billing.IsOperator(r.Context(), acc.ID)})
 }
 
 func (s *Server) listOrbits(w http.ResponseWriter, r *http.Request) {

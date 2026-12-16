@@ -10,6 +10,7 @@ import (
 	"os"
 	"sync"
 
+	"mercury/internal/billing"
 	"mercury/internal/blueprint"
 	"mercury/internal/egress"
 	"mercury/internal/flow"
@@ -227,6 +228,9 @@ func (s *Server) useTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	if role == identity.RoleViewer {
 		s.identityError(w, r, identity.ErrForbidden)
+		return
+	}
+	if !s.planGate(w, r, orbitID, billing.LimitAssistants, 1) {
 		return
 	}
 	var in useBody

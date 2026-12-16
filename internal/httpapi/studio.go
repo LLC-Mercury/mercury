@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"mercury/internal/billing"
 	"mercury/internal/llm"
 	"mercury/internal/studio"
 )
@@ -38,6 +39,7 @@ func (s *Server) registerStudio(api *http.ServeMux) {
 func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) {
 	var pf *studio.ProviderFailure
 	switch {
+	case s.writePlanLimit(w, err):
 	case errors.As(err, &pf):
 		status := http.StatusBadGateway
 		switch pf.Code {
@@ -149,6 +151,9 @@ func (s *Server) createAssistant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orbitID := r.PathValue("orbitID")
+	if !s.planGate(w, r, orbitID, billing.LimitAssistants, 1) {
+		return
+	}
 	a, err := s.d.Studio.CreateAssistant(r.Context(), orbitID, accountID(r), in.Name)
 	if err != nil {
 		s.studioError(w, r, err)
@@ -364,7 +369,10 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, run chatRunn
 	}
 	if err != nil {
 		var pf *studio.ProviderFailure
+		pl, isPlan := planLimitEvent(err)
 		switch {
+		case isPlan:
+			send("error", pl)
 		case errors.As(err, &pf):
 			send("error", map[string]string{"code": pf.Code, "message": pf.Detail})
 		case errors.Is(err, studio.ErrStepLimit):

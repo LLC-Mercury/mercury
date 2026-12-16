@@ -13,14 +13,34 @@ import (
 	"mercury/internal/library"
 )
 
-func newLibraryEnv(t *testing.T) *env {
+func newLibraryEnv(t *testing.T) *env { return newLibraryEnvWith(t) }
+
+// newLibraryEnvWith is newLibraryEnv with more changes to the deps.
+func newLibraryEnvWith(t *testing.T, more ...func(*Deps)) *env {
 	t.Helper()
 	dir := t.TempDir()
 	return newEnv(t, func(d *Deps) {
+		for _, m := range more {
+			m(d)
+		}
 		q := jobs.NewQueue(d.DB, slog.New(slog.DiscardHandler)) // not run: documents stay queued
 		d.Library = library.New(d.DB, d.Identity, d.Studio, q, library.Options{FilesDir: filepath.Join(dir, "files"),
 			Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	})
+}
+
+// uploadRequest builds a document upload without sending it.
+func uploadRequest(t *testing.T, e *env, path, token, name, text string) *http.Request {
+	t.Helper()
+	var b bytes.Buffer
+	mw := multipart.NewWriter(&b)
+	fw, _ := mw.CreateFormFile("file", name)
+	fw.Write([]byte(text))
+	mw.Close()
+	req, _ := http.NewRequest("POST", e.srv.URL+path, &b)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+token)
+	return req
 }
 
 func (e *env) uploadFile(t *testing.T, path, token, name, text string) map[string]any {

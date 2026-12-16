@@ -7,6 +7,7 @@ import (
 	"math"
 	"time"
 
+	"mercury/internal/billing"
 	"mercury/internal/identity"
 	"mercury/internal/llm"
 )
@@ -59,9 +60,25 @@ func (s *Service) costOf(ctx context.Context, credID, model string, u llm.Usage)
 	return int64(math.Round(float64(u.InputTokens)*in + float64(u.OutputTokens)*out)), true
 }
 
-// checkBudget refuses new answers once the month's spend reaches the limit.
+// planLimitError is a plan's monthly cap being reached. It counts as a spend
+// limit for callers that only know ErrSpendLimit, and carries the details for
+// the API's plan_limit answer.
+type planLimitError struct{ limit *billing.LimitError }
+
+func (e planLimitError) Error() string   { return e.limit.Error() }
+func (e planLimitError) Unwrap() []error { return []error{ErrSpendLimit, e.limit} }
+
+// checkBudget refuses new answers once the month's spend reaches the orbit's
+// own limit, or the plan's monthly caps on spend and on answers and runs.
 // Answers already streaming finish, so the limit can be passed by their cost.
 func (s *Service) checkBudget(ctx context.Context, orbitID string) error {
+	if err := billing.CheckMonthly(ctx, s.db.R, orbitID, s.now()); err != nil {
+		var le *billing.LimitError
+		if errors.As(err, &le) {
+			return planLimitError{le}
+		}
+		return err
+	}
 	var limit, spent int64
 	err := s.db.R.QueryRowContext(ctx, `SELECT b.monthly_limit_micros,
 		COALESCE((SELECT SUM(cost_micros) FROM orbit_usage WHERE orbit_id = b.orbit_id AND month = ?), 0)

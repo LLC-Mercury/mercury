@@ -319,3 +319,13 @@ func rolesTx(ctx context.Context, tx *sql.Tx, orbitID, actorID, targetID string)
 	}
 	return actor, target, err
 }
+
+// InviteOrbit returns the orbit a pending invite leads to, so a plan's seat
+// limit can be checked before the invite is accepted.
+func (s *Service) InviteOrbit(ctx context.Context, token string) (string, error) {
+	r, err := s.pendingInvite(ctx, s.db.R, token)
+	if err != nil {
+		return "", err
+	}
+	return r.orbitID, nil
+}

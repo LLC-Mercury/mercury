@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"mercury/internal/billing"
 	"mercury/internal/config"
 	"mercury/internal/connector"
 	"mercury/internal/egress"
@@ -138,6 +139,22 @@ func run(args []string) error {
 	}
 	launchSvc := launch.New(db, ids, log)
 	studioSvc.SetAnnotator(launchSvc)
+	billingSvc := billing.New(db, egress.NewClient(egress.Options{RootCAs: roots}), billing.Options{
+		OperatorEmails: cfg.OperatorEmails,
+		Stripe: billing.StripeOptions{SecretKey: cfg.Stripe.SecretKey, WebhookSecret: cfg.Stripe.WebhookSecret,
+			APIURL: cfg.Stripe.APIURL, PublicURL: cfg.PublicURL},
+	})
+	if len(cfg.OperatorEmails) > 0 {
+		log.Info("operator area on", "operators", len(cfg.OperatorEmails), "stripe", billingSvc.StripeEnabled())
+		// Emails are not verified at sign-up: an operator address nobody has
+		// registered yet could be taken by anyone while sign-up is open.
+		for _, e := range cfg.OperatorEmails {
+			var n int
+			if db.R.QueryRow(`SELECT COUNT(*) FROM accounts WHERE email = ?`, e).Scan(&n) == nil && n == 0 && cfg.AllowSignup {
+				log.Warn("operator email has no account yet and sign-up is open: register it now or close sign-up", "email", e)
+			}
+		}
+	}
 	waitNotifier := newFlowNotifier() // the channels are set up below
 	var pySidecar *pysidecar.Client
 	if cfg.PythonSidecarURL != "" {
@@ -195,7 +212,7 @@ func run(args []string) error {
 	var srv *http.Server
 	if cfg.RunsHTTP() {
 		handler := httpapi.New(httpapi.Deps{
-			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, Triggers: triggerSvc, Launch: launchSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(), EmbedJS: web.EmbedScript(),
+			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, Triggers: triggerSvc, Launch: launchSvc, Billing: billingSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Metrics: reg, SPA: web.Handler(), EmbedJS: web.EmbedScript(),
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup, PythonEnabled: pySidecar != nil,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken, VisitorKey: keys.DeriveKey("visitor-pseudonym-v1"),
 			Notify: notifySvc, SSO: sso,

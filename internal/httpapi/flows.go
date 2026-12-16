@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"mercury/internal/billing"
 	"mercury/internal/flow"
 )
 
@@ -60,6 +61,9 @@ func (s *Server) createFlowKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	if !s.planGate(w, r, r.PathValue("orbitID"), billing.LimitAPIKeys, 1) {
 		return
 	}
 	k, secret, err := s.d.Flows.CreateKey(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("flowID"), in.Name)
@@ -171,6 +175,9 @@ func (s *Server) createFlow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orbitID := r.PathValue("orbitID")
+	if !s.planGate(w, r, orbitID, billing.LimitAssistants, 1) {
+		return
+	}
 	f, err := s.d.Flows.Create(r.Context(), orbitID, accountID(r), in)
 	if err != nil {
 		s.flowError(w, r, err)

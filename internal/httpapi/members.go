@@ -3,6 +3,8 @@ package httpapi
 import (
 	"net/http"
 	"strings"
+
+	"mercury/internal/billing"
 )
 
 // Membership changes are published on the orbit's topic, so every open console
@@ -56,6 +58,9 @@ func (s *Server) createInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orbitID := r.PathValue("orbitID")
+	if !s.planGate(w, r, orbitID, billing.LimitMembers, 1) {
+		return
+	}
 	inv, token, err := s.d.Identity.CreateInvite(r.Context(), orbitID, accountID(r), in.Email, in.Role)
 	if err != nil {
 		s.identityError(w, r, err)
@@ -89,6 +94,9 @@ func (s *Server) previewInvite(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) acceptInvite(w http.ResponseWriter, r *http.Request) {
+	if !s.inviteSeat(w, r) {
+		return
+	}
 	o, m, err := s.d.Identity.AcceptInvite(r.Context(), r.PathValue("token"), accountID(r))
 	if err != nil {
 		s.identityError(w, r, err)

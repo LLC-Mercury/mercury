@@ -2,7 +2,7 @@
 // The access token lives only in memory. The refresh token is an HttpOnly cookie;
 // refresh and logout echo the readable CSRF cookie in X-CSRF-Token.
 
-export type Account = { id: string; email: string; name: string; locale: "ru" | "en"; created_at: string };
+export type Account = { id: string; email: string; name: string; locale: "ru" | "en"; created_at: string; operator?: boolean };
 export type Orbit = { id: string; name: string; plan: string; role: Role; created_at: string };
 export type Member = { account_id: string; email: string; name: string; role: Role; joined_at: string };
 export type Role = "owner" | "admin" | "editor" | "viewer";

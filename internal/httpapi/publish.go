@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"mercury/internal/billing"
 	"mercury/internal/studio"
 )
 
@@ -79,6 +80,9 @@ func (s *Server) setPublic(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
+	if in.Enabled && !s.planGate(w, r, r.PathValue("orbitID"), billing.LimitPublicPages, 1) {
+		return
+	}
 	a, err := s.d.Studio.SetPublicLink(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"), in.Enabled, in.NewLink)
 	if err != nil {
 		s.studioError(w, r, err)
@@ -108,6 +112,9 @@ func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	if !s.planGate(w, r, r.PathValue("orbitID"), billing.LimitAPIKeys, 1) {
 		return
 	}
 	k, secret, err := s.d.Studio.CreateAPIKey(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"), in.Name)
