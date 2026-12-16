@@ -100,7 +100,6 @@ export function Libraries(props: {
           </div>
         ))}
       <section className="lib-external-apis" aria-label={st.libExternalApis}>
-        <h2 className="section-title">{st.libExternalApis}</h2>
         {canManage || canEdit ? <ExternalKnowledgeApis orbit={orbit} /> : null}
       </section>
     </>
