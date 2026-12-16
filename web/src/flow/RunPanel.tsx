@@ -613,7 +613,13 @@ function History(props: {
   }, [orbitId, flowId, current]);
   if (error) return <p className="form-error">{error}</p>;
   if (!runs) return <p className="muted" aria-busy="true" />;
-  if (runs.length === 0) return <p className="muted">{ft.historyEmpty}</p>;
+  if (runs.length === 0)
+    return (
+      <>
+        {openError && <p className="form-error">{openError}</p>}
+        <p className="muted">{ft.historyEmpty}</p>
+      </>
+    );
   return (
     <>
       <ul className="history">
