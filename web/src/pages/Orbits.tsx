@@ -22,6 +22,8 @@ import { LibraryPage } from "./LibraryPage";
 import { Providers } from "./Providers";
 import { Spend } from "./Spend";
 import { Audit } from "./Audit";
+import { PlanTab } from "../billing/PlanTab";
+import { useBillingText } from "../billing/strings";
 import { useAuditText } from "./auditStrings";
 import { Members } from "./Members";
 import { Notifications } from "./Notifications";
@@ -277,7 +279,7 @@ function CreateOrbit({
   );
 }
 
-type Tab = "assistants" | "flows" | "libraries" | "tools" | "notify" | "providers" | "spend" | "insights" | "members" | "audit";
+type Tab = "assistants" | "flows" | "libraries" | "tools" | "notify" | "providers" | "spend" | "insights" | "members" | "audit" | "plan";
 
 function OrbitDetail(props: {
   orbit: Orbit;
@@ -316,6 +318,7 @@ function OrbitDetail(props: {
   const [live, setLive] = useState(false);
   const canSeeInvites = orbit.role === "owner" || orbit.role === "admin";
   const auditText = useAuditText();
+  const bt = useBillingText();
 
   const loadMembers = () => {
     api
@@ -409,6 +412,7 @@ function OrbitDetail(props: {
     ["spend", t.tabSpend, 0],
     ["insights", lt.tab, 0],
     ["members", t.tabMembers, members.length],
+    ["plan", bt.tab, 0],
     ...(canSeeInvites ? [["audit", auditText.tab, 0] as [Tab, string, number]] : []),
   ];
 
@@ -519,6 +523,7 @@ function OrbitDetail(props: {
           <ImportBlueprint orbitId={orbit.id} onDone={() => (loadAssistants(), loadFlows())} />
         )}
         {tab === "audit" && canSeeInvites && <Audit orbit={orbit} />}
+        {tab === "plan" && <PlanTab orbit={orbit} />}
         {tab === "members" && (
           <Members
             orbit={orbit}

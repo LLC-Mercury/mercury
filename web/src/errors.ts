@@ -18,7 +18,16 @@ export function errorText(t: Strings, err: unknown): string {
     const reason = (t.reasons as Record<string, string>)[err.reason ?? ""] ?? err.message;
     return `${t.errors.validation} «${field}»: ${reason}.`;
   }
+  if (err.code === "plan_limit") return planLimitText(t, err.extra);
   return codeText(t, err.code, err.message);
+}
+
+/** The plan_limit error says which limit and how far the orbit is: name both, and that a higher plan is needed. */
+export function planLimitText(t: Strings, extra?: Record<string, unknown>): string {
+  const e = t.errors as Record<string, string>;
+  const text = e[`plan_limit_${String(extra?.limit ?? "")}`] ?? e.plan_limit;
+  const num = (v: unknown) => (typeof v === "number" ? String(Math.round(v * 100) / 100) : "");
+  return text.replace("{used}", num(extra?.used)).replace("{max}", num(extra?.max));
 }
 
 /** Text for an error code, with the provider's own words where they help. */

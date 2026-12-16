@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { api, refresh, setSignedOutHandler, type Account } from "./api";
 import { Droplet } from "./components/Droplet";
+import { useBillingText } from "./billing/strings";
 import { useI18n } from "./i18n";
 import { Auth } from "./pages/Auth";
 import { InvitePage } from "./pages/InvitePage";
@@ -9,6 +10,7 @@ import { loadMeta } from "./signin";
 import { useTheme } from "./theme";
 
 // The console loads apart, so a public app page or the widget stays light.
+const Operator = lazy(() => import("./billing/Operator").then((x) => ({ default: x.Operator })));
 const Orbits = lazy(() => import("./pages/Orbits").then((x) => ({ default: x.Orbits })));
 // The form a «Ждать человека» step sends people to: rare, so it loads only when opened.
 const WaitPage = lazy(() => import("./launch/WaitPage").then((x) => ({ default: x.WaitPage })));
@@ -63,6 +65,7 @@ function Console() {
   const [invite, setInvite] = useState<string | null>(inviteToken);
   const [focus, setFocus] = useState<string | undefined>();
   const [allowSignup, setAllowSignup] = useState(true);
+  const [operatorView, setOperatorView] = useState(false);
 
   const leaveInvite = (orbitId?: string) => {
     history.replaceState(null, "", "/");
@@ -121,6 +124,7 @@ function Console() {
     <>
       <TopBar
         account={state.account}
+        onOperator={state.account.operator ? () => setOperatorView((v) => !v) : undefined}
         onSignOut={async () => {
           await api.logout();
           setState({ phase: "out", allowSignup: true });
@@ -133,15 +137,20 @@ function Console() {
           </div>
         }
       >
-        <Orbits key={focus ?? "home"} account={state.account} focus={focus} />
+        {operatorView && state.account.operator ? (
+          <Operator onClose={() => setOperatorView(false)} />
+        ) : (
+          <Orbits key={focus ?? "home"} account={state.account} focus={focus} />
+        )}
       </Suspense>
     </>
   );
 }
 
-function TopBar({ account, onSignOut }: { account?: Account; onSignOut?: () => void }) {
+function TopBar({ account, onSignOut, onOperator }: { account?: Account; onSignOut?: () => void; onOperator?: () => void }) {
   const { t, lang, setLang } = useI18n();
   const { choice, cycle } = useTheme();
+  const bt = useBillingText();
   const themeLabel = { system: t.themeSystem, light: t.themeLight, dark: t.themeDark }[choice];
   return (
     <header className="topbar">
@@ -155,6 +164,11 @@ function TopBar({ account, onSignOut }: { account?: Account; onSignOut?: () => v
         </button>
         {account && (
           <>
+            {onOperator && (
+              <button className="btn-text" onClick={onOperator}>
+                {bt.opTab}
+              </button>
+            )}
             <span className="topbar-user">{account.name}</span>
             <button className="btn-text" onClick={onSignOut}>
               {t.signOut}
