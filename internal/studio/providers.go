@@ -2,6 +2,7 @@ package studio
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/url"
 	"slices"
@@ -194,12 +195,28 @@ func (s *Service) DeleteCredential(ctx context.Context, orbitID, actor, credID s
 	if _, err := s.require(ctx, orbitID, actor, identity.RoleAdmin); err != nil {
 		return err
 	}
-	res, err := s.db.W.ExecContext(ctx, `DELETE FROM provider_credentials WHERE id = ? AND orbit_id = ?`, credID, orbitID)
+	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM provider_credentials WHERE id = ? AND orbit_id = ?`, credID, orbitID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return identity.ErrNotFound
+		}
+		// A library keeps its provider in its own settings too: a rerank model
+		// and an embedding fallback. They go with the provider, so that saving
+		// the library again does not fail on an id that no longer exists.
+		if _, err := tx.ExecContext(ctx, `UPDATE libraries SET search_json = json_remove(search_json, '$.rerank')
+			WHERE orbit_id = ? AND json_valid(search_json) AND json_extract(search_json, '$.rerank.credential_id') = ?`, orbitID, credID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE libraries SET embedding_fallback_json = ''
+			WHERE orbit_id = ? AND embedding_fallback_json != '' AND json_valid(embedding_fallback_json)
+			AND json_extract(embedding_fallback_json, '$.credential_id') = ?`, orbitID, credID)
+		return err
+	})
 	if err != nil {
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return identity.ErrNotFound
 	}
 	s.models.Delete(credID)
 	return nil

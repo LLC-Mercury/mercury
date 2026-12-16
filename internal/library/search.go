@@ -153,6 +153,18 @@ func (s *Service) Search(ctx context.Context, orbitID, actor string, libraryIDs 
 	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
 		return nil, err
 	}
+	switch q.Mode {
+	case "", "hybrid", "vector", "keyword":
+	default:
+		return nil, validation("mode", "invalid", "search mode is hybrid, vector or keyword")
+	}
+	// The sandbox names its libraries: one that is not in the orbit is an
+	// error here, unlike for an assistant whose library was deleted.
+	for _, id := range libraryIDs {
+		if _, err := s.library(ctx, orbitID, id); err != nil {
+			return nil, err
+		}
+	}
 	return s.Retrieve(ctx, orbitID, libraryIDs, q)
 }
 

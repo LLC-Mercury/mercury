@@ -156,6 +156,24 @@ type SearchSettings struct {
 // DefaultSearch is what new libraries start with.
 var DefaultSearch = SearchSettings{Mode: "hybrid", Weight: 0.7, TopK: 5, MinScore: 0.3}
 
+// check rejects settings that are plainly wrong: a person saving them should
+// hear so, not find them reset. A zero weight or top_k means "the default" and
+// a top_k above the maximum is cut to it (normalized).
+func (s SearchSettings) check() error {
+	switch s.Mode {
+	case "", "hybrid", "vector", "keyword":
+	default:
+		return validation("search.mode", "invalid", "search mode is hybrid, vector or keyword")
+	}
+	if s.Weight < 0 || s.Weight > 1 {
+		return validation("search.weight", "invalid", "weight is between 0 and 1")
+	}
+	if s.TopK < 0 {
+		return validation("search.top_k", "invalid", "top_k cannot be negative")
+	}
+	return nil
+}
+
 func (s SearchSettings) normalized() SearchSettings {
 	switch s.Mode {
 	case "hybrid", "vector", "keyword":
@@ -328,6 +346,9 @@ func (s *Service) checkInput(ctx context.Context, orbitID string, in *LibraryInp
 		return validation("separator", "too_long", "separator is longer than 20 characters")
 	}
 	if in.Search != nil {
+		if err := in.Search.check(); err != nil {
+			return err
+		}
 		if err := s.checkRerank(ctx, orbitID, in.Search.Rerank); err != nil {
 			return err
 		}
@@ -385,11 +406,8 @@ func (s *Service) UpdateLibrary(ctx context.Context, orbitID, id, actor string, 
 		chunks = in.Chunks.normalized()
 	}
 	if in.Search != nil {
-		keep := search.Rerank // clients that do not know reranking leave it as it was
+		// The search object replaces the old one whole: a missing rerank is off.
 		search = in.Search.normalized()
-		if in.Search.Rerank == nil {
-			search.Rerank = keep
-		}
 	}
 	modelChanged := in.CredentialID != old.CredentialID || in.EmbeddingModel != old.EmbeddingModel
 	// The compatibility of a fallback was declared against the old primary
