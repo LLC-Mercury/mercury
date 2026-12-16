@@ -582,3 +582,6 @@ func (s *Service) callPlugin(ctx context.Context, c *Connector, tool string, arg
 	}
 	return out, nil
 }
+
+// PluginsEnabled reports whether this server runs plugins (a plugin directory is set).
+func (s *Service) PluginsEnabled() bool { return s.pluginsOn() }

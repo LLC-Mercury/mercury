@@ -233,6 +233,14 @@ var orbitRules = map[string]rule{
 	"GET /apps/{appID}/blueprint": byVerb(aAssistants, aFlows),
 	"POST /blueprints":            asEdit(aAssistants, aFlows).creating(aAssistants, aFlows, aLibraries),
 	"POST /templates/{id}/use":    asEdit(aAssistants, aFlows, aLibraries, aTools).creating(aAssistants, aFlows, aLibraries),
+
+	// The marketplace: the catalog is for every member; installing makes
+	// connectors and apps, so it needs what both need. Publications are the
+	// orbit's own templates (the author and admins export them).
+	"GET /marketplace":                          open,
+	"GET /marketplace/{id}":                     open,
+	"POST /marketplace/{id}/install":            asEdit(aAssistants, aFlows, aLibraries, aTools).creating(aAssistants, aFlows, aLibraries),
+	"GET /marketplace/publications/{id}/export": asView(aAssistants, aFlows),
 	// Templates people publish: seeing and using them is for members; publishing
 	// and deleting change what the gallery offers (the base role and the
 	// server's operator list decide who).

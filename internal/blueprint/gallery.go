@@ -701,3 +701,16 @@ func BindLibraries(body json.RawMessage, ids []string) (json.RawMessage, error) 
 	walk(v)
 	return json.Marshal(v)
 }
+
+// File writes the template as a template file: the blueprint plus its
+// gallery section, in the language-neutral form (ru/en pairs stay pairs). It
+// reads back with ParseTemplate; this is what a person shares to publish a
+// template outside the server.
+func (t *Template) File() ([]byte, error) {
+	doc, err := clone(t.doc)
+	if err != nil {
+		return nil, err
+	}
+	doc["gallery"] = t.Gallery
+	return yaml.Marshal(doc)
+}

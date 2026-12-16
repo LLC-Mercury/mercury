@@ -279,3 +279,26 @@ gallery:
 		t.Fatalf("tags %+v", tpl.Tags)
 	}
 }
+
+// A template written out as a file reads back as the same template.
+func TestTemplateFileRoundTrip(t *testing.T) {
+	list, err := blueprint.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range list {
+		file, err := src.File()
+		if err != nil {
+			t.Fatalf("%s: %v", src.ID, err)
+		}
+		back, err := blueprint.ParseTemplate(file, "remote")
+		if err != nil {
+			t.Fatalf("%s does not read back: %v", src.ID, err)
+		}
+		a, _ := src.Render("en")
+		b, _ := back.Render("en")
+		if back.ID != src.ID || back.Kind != src.Kind || string(a) != string(b) || len(back.Tags) != len(src.Tags) {
+			t.Fatalf("%s changed on the way", src.ID)
+		}
+	}
+}

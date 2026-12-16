@@ -157,7 +157,15 @@ func (s *Server) findTemplateIn(ctx context.Context, orbitID, id string) (*bluep
 		}
 		return t, err
 	}
-	return findTemplate(ctx, id)
+	t, err := findTemplate(ctx, id)
+	if t == nil && err == nil && s.d.Market != nil {
+		// A template an extra marketplace index offers (downloaded, checked against its sha256).
+		if t, err = s.d.Market.RemoteTemplate(ctx, id); err != nil {
+			s.d.Log.Warn("marketplace template unavailable", "template", id, "err", err)
+			return nil, nil
+		}
+	}
+	return t, err
 }
 
 func (s *Server) listTemplates(w http.ResponseWriter, r *http.Request) {
@@ -404,6 +412,9 @@ func (s *Server) useTemplate(w http.ResponseWriter, r *http.Request) {
 		}
 		s.appFailure(w, r, err)
 		return
+	}
+	if s.d.Market != nil {
+		s.d.Market.RecordTemplateUse(r.Context(), orbitID, actor, t.ID, id, p.Name) // "installed" in the marketplace
 	}
 	if createdLibrary != nil {
 		s.publishOrbit(orbitID, "library.created", createdLibrary)
