@@ -136,7 +136,7 @@ func (s *Server) service(h appHandler) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "invalid_api_key", "send the assistant's API key as Authorization: Bearer mk-...")
 			return
 		}
-		if !s.keyLimit.allow("key:" + secret) {
+		if !s.keyAllowed(s.keyLimit, r, "key:", secret) {
 			w.Header().Set("Retry-After", "60")
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many requests for this key, try again in a minute")
 			return
