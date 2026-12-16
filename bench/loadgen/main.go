@@ -20,12 +20,14 @@ func main() {
 		mockMain(os.Args[2:])
 	case "bench":
 		benchMain(os.Args[2:])
+	case "kb":
+		kbMain(os.Args[2:])
 	default:
 		usage()
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: loadgen mock [flags] | loadgen bench [flags]   (-h after the command lists flags)")
+	fmt.Fprintln(os.Stderr, "usage: loadgen mock [flags] | loadgen bench [flags] | loadgen kb build|search [flags]   (-h after the command lists flags)")
 	os.Exit(2)
 }
