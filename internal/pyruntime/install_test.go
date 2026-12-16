@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -226,5 +227,40 @@ func TestRelativeDataDirGivesAbsolutePaths(t *testing.T) {
 		if !filepath.IsAbs(p) {
 			t.Fatalf("%s is relative", p)
 		}
+	}
+}
+
+func TestStaleRunFoldersOfAKilledServerAreCleaned(t *testing.T) {
+	for _, installed := range []bool{false, true} {
+		t.Run(fmt.Sprint("installed=", installed), func(t *testing.T) { staleRuns(t, installed) })
+	}
+}
+
+func staleRuns(t *testing.T, installed bool) {
+	dir := t.TempDir()
+	if installed { // the usual case: a restart of a server that has Python
+		exe := newTestManager(t, Options{DataDir: dir}).baseInterpreter()
+		if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(exe, []byte("x"), 0o755)
+	}
+	tmp := filepath.Join(dir, "python", "tmp")
+	old, fresh := filepath.Join(tmp, "run-111", "work"), filepath.Join(tmp, "run-222", "work")
+	for _, p := range []string{old, fresh} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(filepath.Dir(old), past, past); err != nil {
+		t.Fatal(err)
+	}
+	newTestManager(t, Options{DataDir: dir})
+	if _, err := os.Stat(filepath.Dir(old)); err == nil {
+		t.Fatal("a folder from a killed server was kept")
+	}
+	if _, err := os.Stat(filepath.Dir(fresh)); err != nil {
+		t.Fatal("a folder that may belong to a live process was removed")
 	}
 }

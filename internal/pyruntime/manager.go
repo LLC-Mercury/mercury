@@ -149,6 +149,7 @@ func New(opt Options) (*Manager, error) {
 		} else {
 			m.cleanLeftovers()
 		}
+		m.cleanStaleRuns(time.Hour) // also when installed: a killed server leaves run folders
 	}
 	if m.state == StateReady {
 		m.becameReady(false)
@@ -194,6 +195,26 @@ func (m *Manager) cleanLeftovers() {
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".tmp-") || e.Name() == "download" {
 			_ = os.RemoveAll(filepath.Join(m.dir, e.Name()))
+		}
+	}
+}
+
+// cleanStaleRuns removes the folders of runs and spares that a killed server
+// (SIGKILL, power loss) could not remove. Other Mercury processes may share
+// the data folder, so only folders older than any live run or spare are taken
+// (a run lasts under a minute, a spare retires after IdleRetire).
+func (m *Manager) cleanStaleRuns(older time.Duration) {
+	dir := filepath.Join(m.dir, "tmp")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "run-") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > older {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
 		}
 	}
 }
