@@ -9,6 +9,7 @@ import { AgentPicker } from "../agents/AgentPicker";
 import { RefField, VarsContext } from "./RefField";
 import type { RunView } from "./RunPanel";
 import { StepRun } from "./StepRun";
+import type { Overrides } from "./varModel";
 import { fieldLabel, useFlowText, type FlowText } from "./strings";
 
 type D = Record<string, unknown>;
@@ -36,8 +37,10 @@ export function NodePanel(props: {
   beforeRun: () => Promise<boolean>;
   /** The flow's environment variables, offered as {{env.NAME}} in every field. */
   env?: { name: string; type: string }[];
+  /** Values changed in the variable inspector, used as the inputs of a single-step run. */
+  overrides?: Overrides;
 }) {
-  const { orbitId, providers, graph, kind, node, issues, readOnly, onChange, onRename, onDelete, onDuplicate, flowId, view, beforeRun, env } = props;
+  const { orbitId, providers, graph, kind, node, issues, readOnly, onChange, onRename, onDelete, onDuplicate, flowId, view, beforeRun, env, overrides } = props;
   const ft = useFlowText();
   const vars = useMemo(
     () => variablesFor(graph, kind, node.id, ft.sys, [ft.loopItem, ft.loopIndex], env),
@@ -99,7 +102,7 @@ export function NodePanel(props: {
           <ErrorPolicy node={node} onChange={onChange} ft={ft} />
         )}
 
-        {!readOnly && <StepRun orbitId={orbitId} flowId={flowId} kind={kind} graph={graph} node={node} view={view} beforeRun={beforeRun} />}
+        {!readOnly && <StepRun orbitId={orbitId} flowId={flowId} kind={kind} graph={graph} node={node} view={view} beforeRun={beforeRun} overrides={overrides} />}
 
         {!readOnly && node.type !== "start" && (
           <div className="panel-actions">

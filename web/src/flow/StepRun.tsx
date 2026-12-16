@@ -6,6 +6,7 @@ import { useI18n } from "../i18n";
 import { fmtMs } from "./NodeCard";
 import { JsonView, type RunView } from "./RunPanel";
 import { useFlowText } from "./strings";
+import type { Overrides } from "./varModel";
 
 /** Steps that only mean something inside a whole run. */
 export const NOT_RUNNABLE = new Set(["start", "end", "human", "loop"]);
@@ -47,8 +48,10 @@ export function StepRun(props: {
   node: FlowNode;
   view: RunView;
   beforeRun: () => Promise<boolean>;
+  /** Values changed in the variable inspector; they replace the run's values here. */
+  overrides?: Overrides;
 }) {
-  const { orbitId, flowId, kind, graph, node, view, beforeRun } = props;
+  const { orbitId, flowId, kind, graph, node, view, beforeRun, overrides } = props;
   const ft = useFlowText();
   const { t } = useI18n();
   const ids = useMemo(() => referencedIds(node), [node]);
@@ -92,18 +95,20 @@ export function StepRun(props: {
           let v: Record<string, unknown> | undefined = source ? outputsIn(source, id) : undefined;
           if (id === "sys") v = source?.query && kind === "chat" ? { query: source.query } : {};
           if (!v && graph.nodes.find((n) => n.id === id)?.type === "loop") v = { item: null, index: 0 };
+          const changed = overrides?.[id];
+          if (changed) v = { ...(v ?? {}), ...changed };
           next[id] = JSON.stringify(v ?? {}, null, 2);
         }
         return next;
       });
       if (all) setTouched(new Set());
     },
-    [ids, source, touched, kind, graph.nodes],
+    [ids, source, touched, kind, graph.nodes, overrides],
   );
   useEffect(() => {
     if (source !== undefined) fill(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, ids.join(",")]);
+  }, [source, ids.join(","), JSON.stringify(overrides ?? {})]);
 
   if (NOT_RUNNABLE.has(node.type)) return <p className="muted step-run-note">{ft.stepCantRun}</p>;
 

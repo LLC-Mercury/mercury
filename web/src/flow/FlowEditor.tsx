@@ -26,6 +26,7 @@ import { Glyph, nodeTypes, type NoteData, type RunMark, type StepData } from "./
 import { NodePanel } from "./NodePanel";
 import { VersionCompare } from "./VersionCompare";
 import { RunPanel, type RunView } from "./RunPanel";
+import type { Overrides } from "./varModel";
 import { fieldLabel, useFlowText } from "./strings";
 import { AccessPoint } from "../launch/AccessPoint";
 import { AnnotationsPage } from "../launch/Annotations";
@@ -139,6 +140,22 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
     }
   }, [search]);
   const [view, setView] = useState<RunView>({ nodes: [], live: false });
+  // Values changed in the variable inspector: inputs for single-step runs only, never saved.
+  const [overrides, setOverrides] = useState<Overrides>({});
+  // Reopening the editor shows the values of the latest console test run of the draft.
+  useEffect(() => {
+    let live = true;
+    api
+      .flowDraftRun(orbit.id, flowId)
+      .then((d) => {
+        if (!live || !d) return;
+        setView((v) => (v.live || v.result || v.nodes.length > 0 ? v : { nodes: d.nodes, result: d, live: false }));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [orbit.id, flowId]);
   const [publishing, setPublishing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const dragStart = useRef<FlowGraph | null>(null);
@@ -860,6 +877,11 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
     return !(f.issues ?? []).some((i) => i.severity === "error");
   };
 
+  const clearVars = () => {
+    setView({ nodes: [], live: false });
+    setOverrides({});
+  };
+
   const focusNode = (id: string) => {
     const n = rf.getInternalNode(id);
     if (!n) return;
@@ -1308,6 +1330,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
                 view={view}
                 beforeRun={beforeRun}
                 env={env}
+                overrides={overrides}
               />
             ) : (
               <RunPanel
@@ -1320,6 +1343,9 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
                 onView={setView}
                 onFocusNode={focusNode}
                 canRespond={canEdit}
+                overrides={overrides}
+                onOverrides={setOverrides}
+                onClearVars={clearVars}
               />
             )}
           </div>

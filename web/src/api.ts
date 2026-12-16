@@ -875,6 +875,9 @@ export const api = {
   /** The whole outputs of a step whose trace holds only a preview. */
   flowNodeOutputs: (orbitId: string, id: string, runId: string, nodeRunId: string) =>
     call<unknown>("GET", `${flowPath(orbitId, id)}/runs/${runId}/nodes/${nodeRunId}/outputs`),
+  /** The caller's latest console test run of the draft, or null: the variable inspector shows its values after a reload. */
+  flowDraftRun: (orbitId: string, id: string) =>
+    call<{ run: FlowRunDetail | null }>("GET", `${flowPath(orbitId, id)}/draft-run`).then((r) => r.run),
   flowRun: (orbitId: string, id: string, runId: string) => call<FlowRunDetail>("GET", `${flowPath(orbitId, id)}/runs/${runId}`),
   stopFlowRun: (orbitId: string, id: string, runId: string) => call<void>("POST", `${flowPath(orbitId, id)}/runs/${runId}/stop`, {}),
   flowWaits: (orbitId: string, id: string, status = "waiting") =>
