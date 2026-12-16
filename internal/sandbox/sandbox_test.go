@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -87,7 +88,9 @@ func TestNoFilesOrNetwork(t *testing.T) {
 	s := newBox(t)
 	secret := filepath.Join(t.TempDir(), "secret.txt")
 	os.WriteFile(secret, []byte("top secret"), 0o600)
-	res, err := s.Run(context.Background(), `async function main() {
+	// Defense in depth: the prelude is skipped, so the engine's modules are
+	// reachable, and the empty WASI root and environment must still hold.
+	raw, err := s.eval(context.Background(), `JSON.stringify(await (async function main() {
 		const std = await import('qjs:std');
 		const os = await import('qjs:os');
 		const out = {};
@@ -97,11 +100,14 @@ func TestNoFilesOrNetwork(t *testing.T) {
 		out.env = std.getenv('PATH') ?? null;
 		out.fetch = typeof fetch;
 		return out;
-	}`, nil, 0)
+	})())`, &capped{max: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := res.Output
+	var o map[string]any
+	if err := json.Unmarshal([]byte(raw), &o); err != nil {
+		t.Fatal(err)
+	}
 	if o["read"] != nil && o["read"] != "error" || o["write"] == "opened" || o["list"] != 0.0 || o["env"] != nil || o["fetch"] != "undefined" {
 		t.Fatalf("sandbox leaks: %#v", o)
 	}
@@ -203,5 +209,133 @@ func TestTimersStopAtTheRunTimeout(t *testing.T) {
 	res, err := s.Run(context.Background(), `async function main(){ await new Promise(r=>setTimeout(r, 20)); return {ok: 1} }`, nil, 0)
 	if err != nil || res.Output["ok"] != 1.0 {
 		t.Fatalf("%v %v", res, err)
+	}
+}
+
+func TestHostModulesUnreachable(t *testing.T) {
+	s := newBox(t)
+	cases := map[string]string{
+		"os global":     `function main() { os.sleep(60000); return {} }`,
+		"globalThis.os": `function main() { globalThis.os.sleep(60000); return {} }`,
+		"std global":    `function main() { return { v: std.getenv("PATH") } }`,
+		"std.loadFile":  `function main() { return { v: std.loadFile("/etc/passwd") } }`,
+		"bjson":         `function main() { return { v: typeof bjson.read } }`,
+		"os.setTimeout": `function main() { os.setTimeout(() => {}, 1); return {} }`,
+		"import os":     `async function main() { const m = await import('os'); m.sleep(60000); return {} }`,
+		"import qjs:os": `async function main() { const m = await import('qjs:os'); m.sleep(60000); return {} }`,
+		"import spaced": `async function main() { const m = await import /* x */ ('qjs:std'); return {} }`,
+		"eval import":   `async function main() { const m = await eval("imp" + "ort('qjs:os')"); m.sleep(60000); return {} }`,
+		"Function":      `async function main() { const m = await new Function("return imp" + "ort('qjs:os')")(); return {} }`,
+		"ctor":          `async function main() { const m = await (function(){}).constructor("return imp" + "ort('qjs:os')")(); return {} }`,
+		"async ctor":    `async function main() { const C = Object.getPrototypeOf(async function(){}).constructor; await C("await imp" + "ort('qjs:os')")(); return {} }`,
+		"string timer":  `function main() { setTimeout("os.sleep(60000)", 1); return {} }`,
+	}
+	for name, code := range cases {
+		start := time.Now()
+		_, err := s.Run(context.Background(), code, nil, 300*time.Millisecond)
+		if err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+		if k := kindOf(err); k == "timeout" || time.Since(start) > 2*time.Second {
+			t.Errorf("%s: reached a blocking call: %v after %v", name, err, time.Since(start))
+		}
+	}
+	// The host globals are plain undefined for feature checks.
+	res, err := s.Run(context.Background(), `function main() { return { os: typeof os, std: typeof std, bjson: typeof bjson, st: typeof setTimeout } }`, nil, 0)
+	if err != nil || res.Output["os"] != "undefined" || res.Output["std"] != "undefined" || res.Output["bjson"] != "undefined" || res.Output["st"] != "function" {
+		t.Fatalf("%v %#v", err, res.Output)
+	}
+}
+
+func TestTimersAndConsoleStillWork(t *testing.T) {
+	s := newBox(t)
+	res, err := s.Run(context.Background(), `async function main() {
+		console.log("before");
+		await new Promise(r => setTimeout(r, 50));
+		let n = 0;
+		await new Promise(r => { const id = setInterval(() => { if (++n == 3) { clearInterval(id); r(); } }, 10); });
+		console.log("after");
+		return { n };
+	}`, nil, 2*time.Second)
+	if err != nil || res.Output["n"] != 3.0 || !strings.Contains(res.Logs, "before") || !strings.Contains(res.Logs, "after") {
+		t.Fatalf("%v %#v %q", err, res.Output, res.Logs)
+	}
+}
+
+// A blocking host call that is still reachable (the prelude is skipped here
+// on purpose) must not hold the caller or the pool slot past the deadline.
+func TestHardDeadline(t *testing.T) {
+	s := newBox(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := s.eval(ctx, `os.sleep(5000); 'done'`, &capped{max: 100})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > time.Second {
+		t.Fatalf("%v after %v", err, time.Since(start))
+	}
+	if n := s.stuck.Load(); n != 1 {
+		t.Fatalf("stuck = %d", n)
+	}
+	// The abandoned goroutine returns once the sleep ends and the counter drops.
+	deadline := time.Now().Add(8 * time.Second)
+	for s.stuck.Load() != 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := s.stuck.Load(); n != 0 {
+		t.Fatalf("stuck = %d after the sleep ended", n)
+	}
+}
+
+func TestPoolSurvivesBlockedRuns(t *testing.T) {
+	s := newBox(t) // 4 slots
+	s.Warm()
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			_, err := s.eval(ctx, `os.sleep(3000)`, &capped{max: 100})
+			if err == nil {
+				t.Error("expected a deadline error")
+			}
+		}()
+	}
+	wg.Wait()
+	start := time.Now()
+	res, err := s.Run(context.Background(), `function main() { return { ok: true } }`, nil, 0)
+	if err != nil || res.Output["ok"] != true || time.Since(start) > time.Second {
+		t.Fatalf("%v %#v after %v", err, res.Output, time.Since(start))
+	}
+}
+
+func TestSleepScriptsDoNotFillThePool(t *testing.T) {
+	s := newBox(t) // 4 slots
+	s.Warm()
+	var wg sync.WaitGroup
+	start := time.Now()
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := s.Run(context.Background(), `function main() { os.sleep(3600000); return {v:1} }`, nil, 300*time.Millisecond)
+			if err == nil {
+				t.Error("expected an error")
+			}
+		}()
+	}
+	wg.Wait()
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("sleepers took %v", d)
+	}
+	start = time.Now()
+	if _, err := s.Run(context.Background(), `function main() { return {} }`, nil, 0); err != nil || time.Since(start) > time.Second {
+		t.Fatalf("%v after %v", err, time.Since(start))
+	}
+	// The same through async sleep and a long timer.
+	_, err := s.Run(context.Background(), `async function main() { await new Promise(r => setTimeout(r, 3600000)); return {} }`, nil, 300*time.Millisecond)
+	if kindOf(err) != "timeout" {
+		t.Fatalf("%v", err)
 	}
 }

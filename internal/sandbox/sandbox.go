@@ -5,7 +5,13 @@
 //   - memory: the module's linear memory gets a hard maximum written into its
 //     memory section, so a script that allocates too much gets "out of memory"
 //     instead of growing the server;
-//   - time: wazero closes the module when the run's context ends;
+//   - time: wazero closes the module when the run's context ends, and the host
+//     side stops waiting for the module at the deadline anyway (see eval), so a
+//     blocking host call cannot hold a slot of the pool;
+//   - host access: QuickJS's std, os and bjson modules are removed from the
+//     global scope, eval and the Function constructors are disabled and the
+//     word "import" is refused in the code, so the modules that stay registered
+//     inside the engine (qjs:os and others) cannot be reached;
 //   - files: the WASI root is mounted on an empty regular file, so every file
 //     operation fails; there is no network and no environment.
 //
@@ -22,8 +28,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 	"unsafe"
@@ -47,7 +55,15 @@ const (
 	MaxOutput = 4 << 20
 	// MaxLogs bounds what console.log keeps.
 	MaxLogs = 8 << 10
+	// MaxStuck bounds the abandoned runs (a goroutine still inside a host call
+	// that cannot be interrupted); beyond it new runs are refused.
+	MaxStuck = 8
+	// abandonGrace is how long eval waits for the module to wind down after the
+	// deadline before it gives up on it.
+	abandonGrace = 20 * time.Millisecond
 )
+
+var importWord = regexp.MustCompile(`\bimport\b`)
 
 // CodeError is a problem in the script itself: a syntax error, an exception,
 // running out of memory or time, or a result that is not an object.
@@ -69,6 +85,10 @@ type Sandbox struct {
 	root string
 	wasm []byte
 	sem  chan struct{}
+
+	// stuck counts runs abandoned at their deadline whose goroutine has not
+	// returned from the module yet.
+	stuck atomic.Int32
 
 	warm sync.Once
 }
@@ -111,6 +131,9 @@ func (s *Sandbox) Run(ctx context.Context, code string, input map[string]any, ti
 	if len(code) > MaxCode {
 		return Result{}, &CodeError{Kind: "syntax", Message: fmt.Sprintf("the code is longer than %d characters", MaxCode)}
 	}
+	if importWord.MatchString(code) {
+		return Result{}, &CodeError{Kind: "syntax", Message: "import is not available in Code nodes"}
+	}
 	if input == nil {
 		input = map[string]any{}
 	}
@@ -126,6 +149,9 @@ func (s *Sandbox) Run(ctx context.Context, code string, input map[string]any, ti
 		timeout = DefaultTimeout
 	case timeout > MaxTimeout:
 		timeout = MaxTimeout
+	}
+	if int(s.stuck.Load()) >= MaxStuck {
+		return Result{}, errors.New("sandbox: too many runs are stuck, try again later")
 	}
 	select {
 	case s.sem <- struct{}{}:
@@ -168,18 +194,86 @@ func (s *Sandbox) Run(ctx context.Context, code string, input map[string]any, ti
 	return res, nil
 }
 
-// timerPrelude is one line (so line numbers of the script stay right) that
-// wraps setTimeout and setInterval: QuickJS sleeps in the host for a timer,
-// and the host cannot be interrupted, so no delay may outlast the run.
+// timerPrelude is one line (so line numbers of the script stay right). It
+//   - wraps setTimeout and setInterval: QuickJS sleeps in the host for a timer
+//     and no delay may outlast the run (the wrappers keep the originals);
+//   - removes os, std, bjson and the other host globals: os.sleep blocks the
+//     host, std and os reach the environment and files;
+//   - disables eval and the Function constructors, which could build an
+//     import() of the engine's still registered qjs:os and qjs:std modules.
 func timerPrelude(timeout time.Duration) string {
 	return fmt.Sprintf(`(function(g,end){for(const n of ['setTimeout','setInterval']){const o=g[n];if(typeof o!=='function')continue;`+
-		`g[n]=function(f,d,...a){d=Number(d);if(!(d>0))d=0;return o.call(g,f,Math.min(d,Math.max(end-Date.now(),0)),...a)}}})(globalThis,Date.now()+%d);`,
+		`g[n]=function(f,d,...a){if(typeof f!=='function')throw new TypeError('the timer callback must be a function');d=Number(d);if(!(d>0))d=0;return o.call(g,f,Math.min(d,Math.max(end-Date.now(),0)),...a)}}`+
+		`for(const n of ['os','std','bjson','scriptArgs','print','gc','QJS_PROXY_VALUE'])delete g[n];`+
+		`const T=function(){throw new TypeError('code generation from strings is disabled')};g.eval=T;g.Function=T;`+
+		`for(const f of [function(){},async function(){},function*(){},async function*(){}])Object.defineProperty(Object.getPrototypeOf(f),'constructor',{value:T,writable:false,configurable:false})`+
+		`})(globalThis,Date.now()+%d);`,
 		timeout.Milliseconds())
 }
 
 // eval runs one script in a fresh runtime. The qjs package panics when the
 // module is closed under it (the deadline), so panics become errors here.
-func (s *Sandbox) eval(ctx context.Context, script string, logs *capped) (out string, err error) {
+//
+// The module runs in its own goroutine. When ctx ends, eval closes the wazero
+// runtime from outside and returns after a short grace even if the module has
+// not come back: a host call that cannot be interrupted (a sleep inside WASI)
+// then leaves only that goroutine behind, counted in s.stuck, and not a held
+// slot of the pool.
+func (s *Sandbox) eval(ctx context.Context, script string, logs *capped) (string, error) {
+	type outcome struct {
+		out string
+		err error
+	}
+	var mu sync.Mutex
+	var rt *qjs.Runtime
+	done := make(chan outcome, 1)
+	var abandoned atomic.Bool
+	go func() {
+		defer func() {
+			if abandoned.CompareAndSwap(true, false) {
+				s.stuck.Add(-1)
+			}
+		}()
+		out, err := s.evalIn(ctx, script, logs, func(r *qjs.Runtime) {
+			mu.Lock()
+			rt = r
+			mu.Unlock()
+		})
+		done <- outcome{out, err}
+	}()
+
+	select {
+	case o := <-done:
+		return o.out, o.err
+	case <-ctx.Done():
+	}
+	mu.Lock()
+	r := rt
+	mu.Unlock()
+	if r != nil {
+		go closeWazero(r)
+	}
+	select {
+	case o := <-done:
+		if o.err == nil {
+			return o.out, ctx.Err()
+		}
+		return o.out, o.err
+	case <-time.After(abandonGrace):
+		s.stuck.Add(1)
+		abandoned.Store(true)
+		select { // it may have returned in between
+		case <-done:
+			if abandoned.CompareAndSwap(true, false) {
+				s.stuck.Add(-1)
+			}
+		default:
+		}
+		return "", ctx.Err()
+	}
+}
+
+func (s *Sandbox) evalIn(ctx context.Context, script string, logs *capped, publish func(*qjs.Runtime)) (out string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			if ctx.Err() != nil {
@@ -209,6 +303,7 @@ func (s *Sandbox) eval(ctx context.Context, script string, logs *capped) (out st
 		}
 		return "", fmt.Errorf("sandbox: %w", err)
 	}
+	publish(rt)
 	defer func() {
 		func() {
 			defer func() { _ = recover() }()
