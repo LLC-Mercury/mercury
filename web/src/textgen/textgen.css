@@ -1,0 +1,59 @@
+/* Text generators: the studio's try-it pane, the results and the batch tab. */
+.textgen-runner {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.textgen-results {
+  min-height: 160px;
+}
+
+.textgen-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.textgen-card:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.textgen-card .chat-answer {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.textgen-past ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.textgen-past button[aria-current="true"] {
+  font-weight: 600;
+}
+
+.batch-table td[data-status="done"] {
+  color: var(--accent);
+}
+
+.textgen-add {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.textgen-add .field {
+  flex: 1;
+}
+
+.textgen-form-lead {
+  margin: 0 0 8px;
+}

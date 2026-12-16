@@ -12,6 +12,8 @@ import { FormField as Field, inputValue } from "./FormFields";
 import { parseCSV, saveText, toCSV, toRecords } from "./csv";
 import { useLaunchText } from "./strings";
 import { useReadAloud } from "./voice";
+import { PublicCompletion } from "../textgen/PublicCompletion";
+import "../textgen/textgen.css";
 
 type State = { kind: "loading" } | { kind: "gone" } | { kind: "members" } | { kind: "ready"; page: PageInfo };
 
@@ -66,6 +68,7 @@ export function PublicApp({ code, embed }: { code: string; embed: boolean }) {
   const site = page.site;
   const title = site.title || page.name;
   const writer = page.kind === "assistant" && site.interface === "writer";
+  const completion = page.kind === "assistant" && page.mode === "completion";
   const extras: Extras = {
     starters: site.starters,
     rate: site.feedback ? (id, r) => client.rate(id, r) : undefined,
@@ -77,7 +80,7 @@ export function PublicApp({ code, embed }: { code: string; embed: boolean }) {
   const tts = !!page.voice?.tts;
 
   return (
-    <main className={`public-page ${embed ? "is-embed" : ""} ${page.kind === "flow" || writer ? "is-form" : ""}`} data-accent={site.accent}>
+    <main className={`public-page ${embed ? "is-embed" : ""} ${page.kind === "flow" || writer || completion ? "is-form" : ""}`} data-accent={site.accent}>
       <header className="public-head">
         {site.icon && (
           <span className="public-icon" aria-hidden="true">
@@ -96,6 +99,8 @@ export function PublicApp({ code, embed }: { code: string; embed: boolean }) {
       </header>
       {page.kind === "flow" ? (
         <FlowForm client={client} fields={page.inputs ?? []} site={site} tts={tts} />
+      ) : completion ? (
+        <PublicCompletion client={client} page={page} />
       ) : writer ? (
         <Writer client={client} specs={page.variable_specs ?? plainSpecs(page.variables ?? [])} site={site} tts={tts} />
       ) : (

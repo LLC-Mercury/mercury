@@ -34,6 +34,8 @@ type fakeLLM struct {
 	*httptest.Server
 	mu   sync.Mutex
 	last map[string]any
+	// hold, when set, makes every completion wait until it is closed (or the caller leaves).
+	hold chan struct{}
 }
 
 func newFakeLLM(t *testing.T) *fakeLLM {
@@ -52,7 +54,15 @@ func newFakeLLM(t *testing.T) *fakeLLM {
 		json.NewDecoder(r.Body).Decode(&body)
 		f.mu.Lock()
 		f.last = body
+		hold := f.hold
 		f.mu.Unlock()
+		if hold != nil {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		msgs := body["messages"].([]any)
 		q := msgs[len(msgs)-1].(map[string]any)["content"].(string)
 		for _, part := range []string{"echo: ", q} {

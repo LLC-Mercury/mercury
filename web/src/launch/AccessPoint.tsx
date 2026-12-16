@@ -10,11 +10,12 @@ import { FlowShare } from "./FlowShare";
 import { launchApi, type AppKind, type Site } from "./client";
 import { Mcp, SitePanel } from "./SitePanel";
 import { setQuery } from "../router";
+import { textGenKeys } from "../textgen/textGenApi";
 import { AppIpPolicyCard } from "../security/AppIpPolicyCard";
 import "../pages/console.css";
 
 type Props = { orbit: Orbit; canEdit: boolean } & (
-  | { kind: "assistant"; assistant: Assistant; onAssistant: (a: Assistant) => void }
+  | { kind: "assistant"; assistant: Assistant; onAssistant: (a: Assistant) => void; /** A text generator: a form page and the completion API instead of chat. */ textGen?: boolean }
   | { kind: "flow"; flow: Flow; graph: FlowGraph; onFlowPublic: (p: Flow["public"]) => void }
 );
 
@@ -66,7 +67,7 @@ export function AccessPoint(props: Props) {
         {props.kind === "assistant" ? (
           <>
             <PublicLink assistant={props.assistant} canEdit={canEdit} run={run} orbitId={orbit.id} />
-            <SitePanel orbitId={orbit.id} appId={app.id} kind="assistant" canEdit={canEdit} code={code} appName={app.name} omit={["annotations", "mcp"]} />
+            <SitePanel orbitId={orbit.id} appId={app.id} kind="assistant" canEdit={canEdit} code={code} appName={app.name} omit={["annotations", "mcp"]} textGen={props.textGen} />
           </>
         ) : (
           <FlowShare orbitId={orbit.id} flow={props.flow} canEdit={canEdit} onChange={props.onFlowPublic} omit={["mcp"]} />
@@ -75,7 +76,7 @@ export function AccessPoint(props: Props) {
 
       <Card id="api" title={st.apApi}>
         {props.kind === "assistant" ? (
-          <ApiKeys ops={assistantKeys(orbit.id, props.assistant, t.apiExampleQuery)} canEdit={canEdit} onError={setError} />
+          <ApiKeys ops={props.textGen ? textGenKeys(orbit.id, props.assistant) : assistantKeys(orbit.id, props.assistant, t.apiExampleQuery)} canEdit={canEdit} onError={setError} />
         ) : (
           <FlowApi orbitId={orbit.id} flow={props.flow} graph={props.graph} canEdit={canEdit} onError={setError} />
         )}

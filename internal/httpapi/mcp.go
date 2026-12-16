@@ -190,6 +190,9 @@ func (s *Server) mcpTool(r *http.Request, secret string) (*mcpTool, error) {
 }
 
 func assistantTool(app *studio.App) *mcpTool {
+	if app.Mode == "completion" {
+		return completionTool(app)
+	}
 	props := map[string]any{
 		"query":           map[string]any{"type": "string", "description": "The message to the assistant."},
 		"conversation_id": map[string]any{"type": "string", "description": "Continue an earlier conversation: the conversation_id from a previous answer."},
@@ -278,6 +281,9 @@ func (s *Server) mcpCall(r *http.Request, secret string, args map[string]any) ma
 }
 
 func (s *Server) mcpAsk(r *http.Request, v studio.Visitor, args map[string]any) map[string]any {
+	if app, err := s.d.Studio.AppInfo(r.Context(), v); err == nil && app.Mode == "completion" {
+		return s.mcpGenerate(r, v, args)
+	}
 	inputs := map[string]string{}
 	if m, ok := args["inputs"].(map[string]any); ok {
 		for k, v := range m {

@@ -18,13 +18,15 @@ type Props = {
   appName: string;
   /** Parts shown elsewhere: the ready answers have their own section, the MCP server its own card. */
   omit?: ("annotations" | "mcp")[];
+  /** A text generator: no chat starters, interface choice, follow-ups or microphone. */
+  textGen?: boolean;
 };
 
 /**
  * SitePanel sets how an app's public page looks and who may open it, and
  * hands out the ways to reach it: the website widget, MCP and a blueprint.
  */
-export function SitePanel({ orbitId, appId, kind, canEdit, code, appName, omit = [] }: Props) {
+export function SitePanel({ orbitId, appId, kind, canEdit, code, appName, omit = [], textGen }: Props) {
   const lt = useLaunchText();
   const { t } = useI18n();
   const [site, setSite] = useState<Site | null>(null);
@@ -57,7 +59,7 @@ export function SitePanel({ orbitId, appId, kind, canEdit, code, appName, omit =
   }
   const set = (patch: Partial<Site>) => setSite({ ...site, ...patch });
   const dirty = JSON.stringify(site) !== JSON.stringify(saved);
-  const chat = kind !== "flow";
+  const chat = kind !== "flow" && !textGen;
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -149,7 +151,7 @@ export function SitePanel({ orbitId, appId, kind, canEdit, code, appName, omit =
             </div>
           )}
 
-          {kind === "assistant" && (
+          {kind === "assistant" && !textGen && (
             <Choice
               label={lt.interface}
               value={site.interface}
@@ -174,7 +176,7 @@ export function SitePanel({ orbitId, appId, kind, canEdit, code, appName, omit =
             <span className="field-label">{lt.options}</span>
             <div className="site-checks">
               <Check checked={site.feedback} onChange={(v) => set({ feedback: v })} label={lt.feedback} />
-              {kind === "assistant" && site.interface === "chat" && (
+              {kind === "assistant" && !textGen && site.interface === "chat" && (
                 <Check checked={site.follow_ups} onChange={(v) => set({ follow_ups: v })} label={lt.followUps} hint={lt.followUpsHint} />
               )}
               <Check checked={site.read_aloud} onChange={(v) => set({ read_aloud: v })} label={lt.readAloud} hint={lt.readAloudHint} />

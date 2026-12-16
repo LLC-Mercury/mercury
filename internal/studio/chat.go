@@ -51,6 +51,9 @@ type ChatInput struct {
 	ConversationID string
 	Query          string
 	Inputs         map[string]string
+	// VariationOf is the message whose answer a text generator is asked to
+	// write another version of ("more like this").
+	VariationOf string
 	// OnStep receives an agent's steps as they happen: a thought (the text
 	// streamed since the last step was not the answer), or a tool call,
 	// first as running and again, with the same ID, when it finishes.
@@ -302,8 +305,19 @@ func (s *Service) Chat(ctx context.Context, orbitID, actor, assistantID string, 
 
 func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	onStart func(conversationID, messageID string) error, onDelta func(string) error) (*ChatResult, error) {
-	query, err := cleanText("query", in.Query, 1, 20000)
-	if err != nil {
+	// A text generator answers one request with no memory: its question is the
+	// form, and every run starts a conversation of its own.
+	completion := rt.config.Kind == KindCompletion
+	var turn *completionTurn
+	var query string
+	var err error
+	if completion {
+		in.ConversationID = ""
+		if turn, err = s.completionTurn(ctx, rt, o, in); err != nil {
+			return nil, err
+		}
+		query = turn.query
+	} else if query, err = cleanText("query", in.Query, 1, 20000); err != nil {
 		return nil, err
 	}
 	if rt.config.CredentialID == "" || rt.config.Model == "" {
@@ -335,7 +349,7 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	}
 	// A ready answer, when one matches, is given without calling the model.
 	var ready *readyAnswer
-	if s.annotator != nil {
+	if s.annotator != nil && !completion {
 		if id, answer, ok := s.annotator.Annotated(ctx, rt.assistantID, query); ok {
 			ready = &readyAnswer{id: id, answer: answer}
 		}
@@ -383,22 +397,35 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	var kb *knowledgeTool
 	var extra string
 	var cites []Citation
-	if rt.config.Knowledge.AsTool && len(rt.config.Knowledge.Libraries) > 0 {
-		kb = &knowledgeTool{s: s, orbitID: rt.orbitID, k: rt.config.Knowledge}
-		extra = kb.note()
+	var system, userText string
+	params := rt.config.Params
+	if completion {
+		// The template is the user's message; the system text only carries knowledge.
+		if strings.TrimSpace(turn.search) != "" {
+			extra, cites = s.knowledge(ctx, rt.orbitID, rt.config.Knowledge, turn.search, nil)
+		}
+		system, userText = strings.TrimSpace(extra), turn.user
+		if in.VariationOf != "" {
+			params = variationParams(params)
+		}
 	} else {
-		extra, cites = s.knowledge(ctx, rt.orbitID, rt.config.Knowledge, query, hist)
+		if rt.config.Knowledge.AsTool && len(rt.config.Knowledge.Libraries) > 0 {
+			kb = &knowledgeTool{s: s, orbitID: rt.orbitID, k: rt.config.Knowledge}
+			extra = kb.note()
+		} else {
+			extra, cites = s.knowledge(ctx, rt.orbitID, rt.config.Knowledge, query, hist)
+		}
+		system, userText = render(rt.config.Prompt, conv.Inputs)+extra+rt.extraNote(), query
 	}
-	system := render(rt.config.Prompt, conv.Inputs) + extra + rt.extraNote()
 	var answer strings.Builder
 	req := llm.Request{
 		System:   system,
-		Messages: append(hist, llm.Message{Role: "user", Content: query}),
-		Params:   rt.config.Params,
+		Messages: append(hist, llm.Message{Role: "user", Content: userText}),
+		Params:   params,
 	}
 	var tools []AgentTool
 	var toolErr error
-	if rt.config.agentic() {
+	if rt.config.agentic() && !completion {
 		tools, toolErr = s.agentTools(ctx, rt, kb)
 	}
 	var steps []Step
@@ -410,7 +437,7 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 				answer.WriteString(delta)
 				return onDelta(delta)
 			})
-			return fillUsage(usage, answer.String(), system, query, hist), err
+			return fillUsage(usage, answer.String(), system, userText, hist), err
 		}
 		var kind llm.Kind
 		if c, err := s.credential(ctx, rt.orbitID, credID); err == nil {

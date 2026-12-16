@@ -37,11 +37,15 @@ type Config struct {
 	Knowledge Knowledge `json:"knowledge"`
 	// Agent is the tools the assistant may use.
 	Agent Agent `json:"agent"`
-	// Kind is "agent" for an assistant made in the Agents section, empty for
-	// an ordinary assistant. It is set when the agent is created and never changes.
+	// Kind is "agent" for an assistant made in the Agents section, "completion"
+	// for a text generator, empty for an ordinary assistant. It is set when the agent is created and never changes.
 	Kind string `json:"kind,omitempty"`
-	// Profile describes an agent (role, description, icon); nil for assistants.
+	// Profile describes an agent or a text generator (role, description, icon);
+	// nil for assistants.
 	Profile *Profile `json:"profile,omitempty"`
+	// Completion holds what only a text generator (Kind "completion") has; nil
+	// for every other kind. See completion.go.
+	Completion *Completion `json:"completion,omitempty"`
 }
 
 // KindAgent is Config.Kind of an agent.
@@ -251,6 +255,9 @@ func (s *Service) UpdateAssistant(ctx context.Context, orbitID, actor, id, name 
 	if cfg.Profile == nil {
 		cfg.Profile = old.Profile
 	}
+	if cfg.Completion == nil {
+		cfg.Completion = old.Completion
+	}
 	if err := s.validateConfig(ctx, orbitID, &cfg); err != nil {
 		return nil, err
 	}
@@ -311,6 +318,9 @@ func (s *Service) validateConfig(ctx context.Context, orbitID string, c *Config)
 		return err
 	}
 	if err := s.validateProfile(c); err != nil {
+		return err
+	}
+	if err := validateCompletion(c); err != nil {
 		return err
 	}
 	return s.validateAgent(ctx, orbitID, &c.Agent)

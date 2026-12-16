@@ -29,7 +29,7 @@ func (s *Service) validateProfile(c *Config) error {
 			return validation("profile", "invalid", "only agents have a profile")
 		}
 		return nil
-	case KindAgent:
+	case KindAgent, KindCompletion:
 	default:
 		return validation("kind", "invalid", "unknown kind")
 	}
@@ -70,12 +70,15 @@ func (s *Service) ListAgents(ctx context.Context, orbitID, actor string) ([]Assi
 	return FilterKind(all, KindAgent), nil
 }
 
-// FilterKind keeps the assistants of one kind: "agent", or "assistant" for the
-// ordinary ones.
+// FilterKind keeps the assistants of one kind: "agent", "completion" (a text
+// generator), or "assistant" for the ordinary chat ones.
 func FilterKind(list []Assistant, kind string) []Assistant {
+	if kind == "assistant" {
+		kind = ""
+	}
 	out := make([]Assistant, 0, len(list))
 	for _, a := range list {
-		if (kind == KindAgent) == (a.Config.Kind == KindAgent) {
+		if a.Config.Kind == kind {
 			out = append(out, a)
 		}
 	}

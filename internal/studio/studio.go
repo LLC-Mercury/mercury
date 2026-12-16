@@ -64,6 +64,9 @@ type Service struct {
 
 	// Active counts generations in progress (exported as a metric).
 	Active atomic.Int64
+
+	// batches tracks the text generators' batch runs that are going on in this process.
+	batches batchRegistry
 }
 
 type cachedModels struct {
