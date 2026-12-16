@@ -144,7 +144,7 @@ func Export(kind, name, description string, raw json.RawMessage, site any, o Orb
 	b := &Blueprint{Format: Format, Kind: kind, Name: name, Description: description, Site: site}
 	index := map[string]map[string]Item{provider: byID(o.Providers), library: byID(o.Libraries), connector: byID(o.Connectors)}
 	refs := map[string]string{}
-	body = rewrite(body, func(what, id string) string {
+	toRef := func(what, id string) string {
 		key := what + ":" + id
 		if r, ok := refs[key]; ok {
 			return r
@@ -158,7 +158,10 @@ func Export(kind, name, description string, raw json.RawMessage, site any, o Orb
 		*list = append(*list, Ref{Ref: r, Kind: item.Kind, Name: item.Name})
 		refs[key] = r
 		return r
-	})
+	}
+	body = rewrite(body, toRef)
+	// The page's speech models name providers too.
+	b.Site = rewrite(b.Site, toRef)
 	if kind == "assistant" {
 		b.Config = body
 	} else {
@@ -190,6 +193,10 @@ type Warning struct {
 	Kind string `json:"kind,omitempty"`
 	// MatchedName is set when another item of the same kind was used instead.
 	MatchedName string `json:"matched_name,omitempty"`
+	// What "site" is about the page settings: Name "voice" means the speech
+	// models were left out, "settings" that they could not be saved (Message
+	// says why).
+	Message string `json:"message,omitempty"`
 }
 
 // ErrFormat means the file is not a Mercury blueprint.
@@ -268,7 +275,27 @@ func Import(data []byte, o Orbit) (*Parsed, error) {
 		return nil, ErrFormat
 	}
 	if b.Site != nil {
-		p.Site, _ = json.Marshal(jsonable(b.Site))
+		site := rewrite(jsonable(b.Site), func(what, ref string) string { return match[what+":"+ref] })
+		dropped := false
+		if m, ok := site.(map[string]any); ok {
+			// A speech model whose provider is missing is dropped alone; the
+			// rest of the page settings stay. The missing provider is already
+			// among the warnings.
+			if voice, ok := m["voice"].(map[string]any); ok {
+				for _, k := range []string{"tts", "stt"} {
+					if a, ok := voice[k].(map[string]any); ok {
+						if id, _ := a["credential_id"].(string); id == "" {
+							voice[k] = nil
+							dropped = true
+						}
+					}
+				}
+			}
+		}
+		if dropped {
+			p.Warnings = append(p.Warnings, Warning{What: "site", Name: "voice"})
+		}
+		p.Site, _ = json.Marshal(site)
 	}
 	return p, nil
 }

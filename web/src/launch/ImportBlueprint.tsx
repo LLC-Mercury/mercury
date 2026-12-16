@@ -45,9 +45,13 @@ export function ImportBlueprint({ orbitId, onDone }: { orbitId: string; onDone: 
                 <ul>
                   {result.warnings.map((w, i) => (
                     <li key={i}>
-                      {w.matched_name
-                        ? lt.warnMatched(lt.what[w.what] ?? w.what, w.name, w.matched_name)
-                        : lt.warnMissing(lt.what[w.what] ?? w.what, w.name)}
+                      {w.what === "site"
+                        ? w.name === "voice"
+                          ? lt.warnVoice
+                          : lt.warnSite(w.message ?? "")
+                        : w.matched_name
+                          ? lt.warnMatched(lt.what[w.what] ?? w.what, w.name, w.matched_name)
+                          : lt.warnMissing(lt.what[w.what] ?? w.what, w.name)}
                     </li>
                   ))}
                 </ul>
