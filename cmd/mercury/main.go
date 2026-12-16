@@ -128,6 +128,7 @@ func run(args []string) error {
 		return err
 	}
 	log.Info("file storage", "backend", files.Kind())
+	studioSvc.SetBlobs(files) // agents' attached files (keys start with agent-files/)
 	reg := metrics.New()
 	queue := jobs.NewQueue(db, log)
 	librarySvc := library.New(db, ids, studioSvc, queue, library.Options{

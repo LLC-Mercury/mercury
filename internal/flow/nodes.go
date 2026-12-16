@@ -37,6 +37,7 @@ var kinds = map[string]func() spec{
 	"loop":       func() spec { return &loopNode{} },
 	"tool":       func() spec { return &toolNode{} },
 	"agent":      func() spec { return &agentNode{} },
+	"agent_app":  func() spec { return &agentAppNode{} },
 	"human":      func() spec { return &humanNode{} },
 }
 

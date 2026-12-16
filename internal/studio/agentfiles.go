@@ -215,3 +215,23 @@ func filesNote(files []fileText) string {
 	}
 	return b.String()
 }
+
+// agentFileKeys lists the stored originals of an agent's files.
+func (s *Service) agentFileKeys(ctx context.Context, assistantID string) []string {
+	if s.blobs == nil {
+		return nil
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT blob_key FROM agent_files WHERE assistant_id = ?`, assistantID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var k string
+		if rows.Scan(&k) == nil {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}

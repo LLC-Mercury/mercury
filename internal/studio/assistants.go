@@ -321,12 +321,16 @@ func (s *Service) DeleteAssistant(ctx context.Context, orbitID, actor, id string
 	if _, err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return err
 	}
+	keys := s.agentFileKeys(ctx, id)
 	res, err := s.db.W.ExecContext(ctx, `DELETE FROM assistants WHERE id = ? AND orbit_id = ?`, id, orbitID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return identity.ErrNotFound
+	}
+	for _, k := range keys {
+		_ = s.blobs.Delete(ctx, k) // the rows went with the assistant
 	}
 	return nil
 }

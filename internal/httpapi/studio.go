@@ -33,6 +33,7 @@ func (s *Server) registerStudio(api routeMux) {
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/settings", s.authed(s.getSettings))
 	api.HandleFunc("PUT /api/v1/orbits/{orbitID}/settings", s.authed(s.putSettings))
 	s.registerPublish(api)
+	s.registerAgents(api)
 	s.registerSpend(api)
 }
 
@@ -142,6 +143,10 @@ func (s *Server) listAssistants(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.studioError(w, r, err)
 		return
+	}
+	// ?kind=assistant or ?kind=agent narrows the list; without it, both come back.
+	if k := r.URL.Query().Get("kind"); k == "assistant" || k == studio.KindAgent {
+		list = studio.FilterKind(list, k)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": list})
 }
