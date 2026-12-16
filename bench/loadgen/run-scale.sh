@@ -12,11 +12,12 @@ cd "$(dirname "$0")/../.."
 OUT=${1:-bench-out}; shift || true
 CONFIGS=${*:-A B C D}
 mkdir -p "$OUT"
-go build -o "$OUT/mercury" ./cmd/mercury
-go build -o "$OUT/loadgen" ./bench/loadgen
+EXE=$(go env GOEXE) # .exe on Windows, where exec needs the extension
+go build -o "$OUT/mercury$EXE" ./cmd/mercury
+go build -o "$OUT/loadgen$EXE" ./bench/loadgen
 for c in $CONFIGS; do
   extra=()
   [ "$c" = D ] && extra+=(-kill)
-  "$OUT/loadgen" bench -mercury "$OUT/mercury" -out "$OUT" -config "$c" "${extra[@]}" > "$OUT/$c.md" 2> "$OUT/$c.log"
+  "$OUT/loadgen$EXE" bench -mercury "$OUT/mercury$EXE" -out "$OUT" -config "$c" "${extra[@]}" > "$OUT/$c.md" 2> "$OUT/$c.log"
   echo "configuration $c done: $OUT/$c.md"
 done
