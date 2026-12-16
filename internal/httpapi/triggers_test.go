@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,7 +23,7 @@ import (
 	"mercury/internal/jobs"
 	"mercury/internal/metrics"
 	"mercury/internal/secrets"
-	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 	"mercury/internal/studio"
 	"mercury/internal/trigger"
 )
@@ -34,7 +33,7 @@ import (
 func newTriggerEnv(t *testing.T) *env {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "api.db"))
+	db, err := storetest.Open(ctx, t, "api.db")
 	if err != nil {
 		t.Fatal(err)
 	}

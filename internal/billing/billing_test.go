@@ -2,18 +2,18 @@ package billing
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 )
 
 func newService(t *testing.T, now time.Time) (*Service, *store.DB) {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "b.db"))
+	db, err := storetest.Open(ctx, t, "b.db")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +17,7 @@ import (
 	"mercury/internal/llm"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 )
 
 type env struct {
@@ -68,7 +68,7 @@ func newFakeLLM(t *testing.T) *fakeLLM {
 func setup(t *testing.T) *env {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "s.db"))
+	db, err := storetest.Open(ctx, t, "s.db")
 	if err != nil {
 		t.Fatal(err)
 	}

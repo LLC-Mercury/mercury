@@ -35,3 +35,13 @@ func Pick[T any](db *DB, sqlite, pg T) T {
 	}
 	return sqlite
 }
+
+// SkipLocked is appended to a SELECT that picks a row to claim: on PostgreSQL
+// concurrent workers skip rows another worker is taking instead of waiting
+// for them. SQLite has one writer, so it needs nothing.
+func (db *DB) SkipLocked() string {
+	if db.PG() {
+		return " FOR UPDATE SKIP LOCKED"
+	}
+	return ""
+}

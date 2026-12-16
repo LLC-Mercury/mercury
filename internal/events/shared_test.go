@@ -2,17 +2,16 @@ package events
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 )
 
 func sharedDB(t *testing.T) (*store.DB, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "m.db")
-	db, err := store.Open(context.Background(), path)
+	db, err := storetest.Open(context.Background(), t, "m.db")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +19,7 @@ func sharedDB(t *testing.T) (*store.DB, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	return db, path
+	return db, ""
 }
 
 func newShared(t *testing.T, db *store.DB, o DBOptions) *Bus {
@@ -49,13 +48,9 @@ func recv(t *testing.T, s *Subscription, d time.Duration) (Event, bool) {
 // Two buses on one database: one process's events reach the other, once, and
 // are not handed back to the process that published them.
 func TestTwoBusesSeeEachOthersEventsOnce(t *testing.T) {
-	db, path := sharedDB(t)
+	db, _ := sharedDB(t)
 	// The second process has its own connections to the same file.
-	db2, err := store.Open(context.Background(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db2.Close()
+	db2 := storetest.Second(context.Background(), t, db)
 	a := newShared(t, db, DBOptions{})
 	b := newShared(t, db2, DBOptions{})
 	if a.Transport() != "db" {
@@ -228,5 +223,24 @@ func TestHealthReportsBrokenTable(t *testing.T) {
 			t.Fatal("never reported")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// On PostgreSQL the tail loop is woken by NOTIFY: with polling set to an hour,
+// the other process still gets the event at once.
+func TestNotifyWakesTheTailLoop(t *testing.T) {
+	db, _ := sharedDB(t)
+	if !db.PG() {
+		t.Skip("LISTEN/NOTIFY needs PostgreSQL")
+	}
+	db2 := storetest.Second(context.Background(), t, db)
+	a := newShared(t, db, DBOptions{Poll: time.Hour})
+	b := newShared(t, db2, DBOptions{Poll: time.Hour})
+	sub := b.Subscribe("t", 0)
+	defer sub.Close()
+	time.Sleep(200 * time.Millisecond) // LISTEN is in place
+	a.Publish("t", "ping", nil)
+	if ev, ok := recv(t, sub, 3*time.Second); !ok || ev.Type != "ping" {
+		t.Fatalf("event not delivered by notification: %v %v", ev, ok)
 	}
 }

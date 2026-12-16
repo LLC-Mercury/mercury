@@ -21,7 +21,7 @@ import (
 	"mercury/internal/library"
 	"mercury/internal/metrics"
 	"mercury/internal/secrets"
-	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 	"mercury/internal/studio"
 )
 
@@ -32,7 +32,7 @@ const sourcesTestToken = "ntn_abcdefghijklmnopqrstuvwxyz0123456789"
 func newSourcesEnv(t *testing.T) (*env, string) {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "api.db"))
+	db, err := storetest.Open(ctx, t, "api.db")
 	if err != nil {
 		t.Fatal(err)
 	}

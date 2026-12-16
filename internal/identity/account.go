@@ -102,7 +102,7 @@ func (s *Service) Sessions(ctx context.Context, accountID, current string) ([]Se
 		FROM (SELECT family_id, MIN(created_at) AS first, MAX(created_at) AS last FROM refresh_tokens WHERE account_id = ? GROUP BY family_id) f
 		JOIN refresh_tokens t ON t.family_id = f.family_id AND t.created_at = f.last AND t.account_id = ?
 		WHERE t.used_at IS NULL AND t.revoked_at IS NULL AND t.expires_at > ?
-		GROUP BY f.family_id ORDER BY t.created_at DESC`, accountID, accountID, now)
+		GROUP BY f.family_id, f.first, t.created_at, t.user_agent, t.ip ORDER BY t.created_at DESC`, accountID, accountID, now)
 	if err != nil {
 		return nil, err
 	}

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +18,7 @@ import (
 	"mercury/internal/identity"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 )
 
 type roles map[string]string
@@ -33,7 +33,7 @@ func (r roles) Role(_ context.Context, _, account string) (string, error) {
 func setup(t *testing.T, allowPrivate bool) (*Service, *store.DB) {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "c.db"))
+	db, err := storetest.Open(ctx, t, "c.db")
 	if err != nil {
 		t.Fatal(err)
 	}

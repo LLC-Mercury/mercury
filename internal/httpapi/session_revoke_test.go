@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,7 +16,7 @@ import (
 	"mercury/internal/identity"
 	"mercury/internal/metrics"
 	"mercury/internal/secrets"
-	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 	"mercury/internal/studio"
 )
 
@@ -133,7 +132,7 @@ func TestDisabledAccountTokensAreRefused(t *testing.T) {
 // one is seen by the other once its short cache lapses.
 func TestRevocationReachesAnotherProcess(t *testing.T) {
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "api.db"))
+	db, err := storetest.Open(ctx, t, "api.db")
 	if err != nil {
 		t.Fatal(err)
 	}

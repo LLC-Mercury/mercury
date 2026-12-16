@@ -15,7 +15,9 @@ import (
 
 // DBOptions tune the shared transport.
 type DBOptions struct {
-	// Poll is how often a process looks for new rows (default 250 ms).
+	// Poll is how often a process looks for new rows (default 250 ms). On
+	// PostgreSQL the tail loop is woken by LISTEN/NOTIFY instead, and Poll is
+	// only the safety net for a missed notification (default 5 s).
 	Poll time.Duration
 	// Keep is how long rows stay in the table (default 10 minutes).
 	Keep time.Duration
@@ -70,6 +72,17 @@ func (b *Bus) UseDB(ctx context.Context, db *store.DB, o DBOptions) error {
 	if b.shared != nil {
 		return errors.New("events: the shared transport is already on")
 	}
+	var wake <-chan struct{}
+	if db.PG() {
+		ch, err := db.Listen(ctx, "mercury_events")
+		if err != nil {
+			return err
+		}
+		wake = ch
+		if o.Poll <= 0 {
+			o.Poll = 5 * time.Second
+		}
+	}
 	if o.Poll <= 0 {
 		o.Poll = 250 * time.Millisecond
 	}
@@ -94,7 +107,7 @@ func (b *Bus) UseDB(ctx context.Context, db *store.DB, o DBOptions) error {
 	s.wg.Add(1)
 	s.writerWG.Add(1)
 	go func() { defer s.writerWG.Done(); s.write(ctx) }()
-	go func() { defer s.wg.Done(); s.tail(ctx, last) }()
+	go func() { defer s.wg.Done(); s.tail(ctx, last, wake) }()
 	return nil
 }
 
@@ -230,7 +243,7 @@ func (s *shared) write(ctx context.Context) {
 	}
 }
 
-func (s *shared) tail(ctx context.Context, last int64) {
+func (s *shared) tail(ctx context.Context, last int64, notified <-chan struct{}) {
 	tick := time.NewTicker(s.opt.Poll)
 	defer tick.Stop()
 	var lastTrim time.Time
@@ -239,6 +252,7 @@ func (s *shared) tail(ctx context.Context, last int64) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		case <-notified:
 		}
 		for {
 			n, next, err := s.readOnce(ctx, last)

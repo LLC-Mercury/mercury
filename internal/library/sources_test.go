@@ -22,7 +22,7 @@ import (
 	"mercury/internal/identity"
 	"mercury/internal/jobs"
 	"mercury/internal/secrets"
-	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 )
 
 type srcEnv struct {
@@ -61,7 +61,7 @@ func setupSourcesOpts(t *testing.T, allowPrivate bool, opt SourceOptions) *srcEn
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
-	db, err := store.Open(ctx, filepath.Join(dir, "l.db"))
+	db, err := storetest.Open(ctx, t, "l.db")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"mercury/internal/identity"
 	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 )
 
 type roles map[string]string
@@ -25,7 +25,7 @@ func (r roles) Role(_ context.Context, _, account string) (string, error) {
 func setup(t *testing.T) (*Service, *store.DB) {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "l.db"))
+	db, err := storetest.Open(ctx, t, "l.db")
 	if err != nil {
 		t.Fatal(err)
 	}

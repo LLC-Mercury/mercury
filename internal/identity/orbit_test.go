@@ -9,7 +9,7 @@ import (
 
 func auditActions(t *testing.T, s *Service, orbitID string) []string {
 	t.Helper()
-	rows, err := s.db.R.Query(`SELECT action FROM audit_log WHERE orbit_id = ? ORDER BY created_at, rowid`, orbitID)
+	rows, err := s.db.R.Query(`SELECT action FROM audit_log WHERE orbit_id = ? ORDER BY created_at, id`, orbitID)
 	if err != nil {
 		t.Fatal(err)
 	}

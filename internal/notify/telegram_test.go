@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +18,7 @@ import (
 	"mercury/internal/identity"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 )
 
 const goodToken = "123456789:AAH-good_token_abcdefghijklmnopqrstu"
@@ -105,7 +105,7 @@ func (m mapRoles) Role(ctx context.Context, orbitID, accountID string) (string, 
 func newTGEnv(t *testing.T) *tgEnv {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "n.db"))
+	db, err := storetest.Open(ctx, t, "n.db")
 	if err != nil {
 		t.Fatal(err)
 	}

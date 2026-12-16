@@ -16,24 +16,22 @@ import (
 func PG() string { return pgschema.DSN() }
 
 // Open returns a database that is NOT migrated; name is the SQLite file name.
-// The returned DB is closed, and the PostgreSQL schema dropped, with the test.
-func Open(ctx context.Context, t testing.TB, name string) *store.DB {
+// The DB is closed, and the PostgreSQL schema dropped, with the test. It has the
+// shape of store.Open so a test changes one call.
+func Open(ctx context.Context, t testing.TB, name string) (*store.DB, error) {
 	t.Helper()
 	if PG() == "" {
 		db, err := store.Open(ctx, filepath.Join(t.TempDir(), name))
-		if err != nil {
-			t.Fatal(err)
+		if err == nil {
+			t.Cleanup(func() { db.Close() })
 		}
+		return db, err
+	}
+	db, err := store.OpenWith(ctx, PG(), store.Options{Schema: pgschema.New(t), MaxConns: 8})
+	if err == nil {
 		t.Cleanup(func() { db.Close() })
-		return db
 	}
-	schema := pgschema.New(t)
-	db, err := store.OpenWith(ctx, PG(), store.Options{Schema: schema, MaxConns: 8})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	return db
+	return db, err
 }
 
 // Second opens another connection pool on the database of db, standing for a
@@ -55,7 +53,10 @@ func Second(ctx context.Context, t testing.TB, db *store.DB) *store.DB {
 // Migrated is Open followed by Migrate.
 func Migrated(ctx context.Context, t testing.TB, name string) *store.DB {
 	t.Helper()
-	db := Open(ctx, t, name)
+	db, err := Open(ctx, t, name)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}

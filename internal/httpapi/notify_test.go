@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -20,7 +19,7 @@ import (
 	"mercury/internal/metrics"
 	"mercury/internal/notify"
 	"mercury/internal/secrets"
-	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 	"mercury/internal/studio"
 )
 
@@ -31,7 +30,7 @@ const testBotToken = "987654321:AAF-http_test_token_abcdefghijklmn"
 func newNotifyEnv(t *testing.T) (*env, *[]map[string]any) {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "api.db"))
+	db, err := storetest.Open(ctx, t, "api.db")
 	if err != nil {
 		t.Fatal(err)
 	}

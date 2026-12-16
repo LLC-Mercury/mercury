@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +18,7 @@ import (
 	"mercury/internal/llm"
 	"mercury/internal/sandbox"
 	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 )
 
 // ---- fakes ----
@@ -130,7 +130,7 @@ func setup(t *testing.T) (*Service, *fakeServices, *store.DB) {
 func setupWith(t *testing.T, o Options) (*Service, *fakeServices, *store.DB) {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "f.db"))
+	db, err := storetest.Open(ctx, t, "f.db")
 	if err != nil {
 		t.Fatal(err)
 	}

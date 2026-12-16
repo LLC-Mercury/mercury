@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,6 +13,7 @@ import (
 	"mercury/internal/identity"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 )
 
 type ownerRoles struct{}
@@ -32,7 +32,7 @@ type flowEnv struct {
 func newFlowEnv(t *testing.T) *flowEnv {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "m.db"))
+	db, err := storetest.Open(ctx, t, "m.db")
 	if err != nil {
 		t.Fatal(err)
 	}

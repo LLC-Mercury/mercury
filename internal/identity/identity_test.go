@@ -4,12 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"mercury/internal/secrets"
-	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 )
 
 type clock struct{ t time.Time }
@@ -19,7 +18,7 @@ func (c *clock) now() time.Time { return c.t }
 func newTestService(t *testing.T) (*Service, *clock) {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "id.db"))
+	db, err := storetest.Open(ctx, t, "id.db")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,18 +5,17 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 )
 
 func newTestQueue(t *testing.T) *Queue {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "jobs.db"))
+	db, err := storetest.Open(ctx, t, "jobs.db")
 	if err != nil {
 		t.Fatal(err)
 	}

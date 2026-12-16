@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"mercury/internal/metrics"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 	"mercury/internal/studio"
 )
 
@@ -34,7 +34,7 @@ type env struct {
 func newEnv(t *testing.T, opts ...func(*Deps)) *env {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "api.db"))
+	db, err := storetest.Open(ctx, t, "api.db")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
@@ -19,6 +18,7 @@ import (
 	"mercury/internal/jobs"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 )
 
 // ---- fakes ----
@@ -149,7 +149,7 @@ var form = &flow.AppForm{Kind: "flow", Inputs: []flow.InputField{
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	db, err := storetest.Open(ctx, t, "t.db")
 	if err != nil {
 		t.Fatal(err)
 	}

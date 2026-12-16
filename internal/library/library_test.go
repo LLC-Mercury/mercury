@@ -19,6 +19,7 @@ import (
 	"mercury/internal/library/extract"
 	"mercury/internal/llm"
 	"mercury/internal/store"
+	"mercury/internal/store/storetest"
 )
 
 // fakeEmbedder maps each stem to a fixed random direction and sums them,
@@ -135,7 +136,7 @@ func setupWith(t *testing.T, tune func(*Options)) *env {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
-	db, err := store.Open(ctx, filepath.Join(dir, "l.db"))
+	db, err := storetest.Open(ctx, t, "l.db")
 	if err != nil {
 		t.Fatal(err)
 	}

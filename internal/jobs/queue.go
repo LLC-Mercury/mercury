@@ -175,7 +175,7 @@ func (q *Queue) claim(ctx context.Context) (*Job, error) {
 		WHERE id = (
 			SELECT id FROM jobs
 			WHERE (status = 'queued' AND run_at <= ?) OR (status = 'running' AND lease_until < ?)
-			ORDER BY priority DESC, run_at LIMIT 1)
+			ORDER BY priority DESC, run_at LIMIT 1`+q.db.SkipLocked()+`)
 		RETURNING id, kind, payload_json, attempts, max_attempts`,
 		now+q.lease.Milliseconds(), now, now).Scan(&j.ID, &j.Kind, &payload, &j.Attempt, &j.MaxAttempts)
 	if errors.Is(err, sql.ErrNoRows) {
