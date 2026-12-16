@@ -317,7 +317,7 @@ const dict = {
       lead: "Инструменты дают ассистентам руки: искать в интернете, считать, читать страницы, вызывать API ваших сервисов и MCP-серверы. Ассистент сам решает, когда ими пользоваться, а в чате виден каждый шаг.",
       builtinName: "Встроенные",
       builtinHint: "работают сразу, без настройки и ключей",
-      kinds: { builtin: "встроенные", openapi: "API по OpenAPI", mcp: "MCP-сервер", "mcp-stdio": "локальный MCP", web_search: "веб-поиск", flow: "процесс", plugin: "Плагин (WASM)" } as Record<string, string>,
+      kinds: { builtin: "Встроенные", openapi: "API по OpenAPI", mcp: "MCP-сервер", "mcp-stdio": "Локальный MCP", web_search: "Веб-поиск", flow: "Процесс", plugin: "Плагин (WASM)" } as Record<string, string>,
       kindHints: {
         openapi: "Любой API с описанием OpenAPI 3: каждая операция станет инструментом.",
         mcp: "Сервер Model Context Protocol по HTTP. Подходят оба транспорта: Streamable HTTP и старый HTTP+SSE. Если серверу нужен вход через аккаунт, выберите «вход через OAuth».",
@@ -944,7 +944,7 @@ const dict = {
       lead: "Tools give assistants hands: search the web, calculate, read pages, call your services' APIs and MCP servers. The assistant decides when to use them, and the chat shows every step.",
       builtinName: "Built-in",
       builtinHint: "work right away, with no setup or keys",
-      kinds: { builtin: "built-in", openapi: "OpenAPI API", mcp: "MCP server", "mcp-stdio": "local MCP", web_search: "web search", flow: "flow", plugin: "Plugin (WASM)" } as Record<string, string>,
+      kinds: { builtin: "Built-in", openapi: "OpenAPI API", mcp: "MCP server", "mcp-stdio": "Local MCP", web_search: "Web search", flow: "Flow", plugin: "Plugin (WASM)" } as Record<string, string>,
       kindHints: {
         openapi: "Any API with an OpenAPI 3 description: each operation becomes a tool.",
         mcp: "A Model Context Protocol server over HTTP. Both transports work: Streamable HTTP and the older HTTP+SSE. If the server needs an account sign-in, choose \"sign in with OAuth\".",
