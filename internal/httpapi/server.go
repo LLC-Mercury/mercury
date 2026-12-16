@@ -20,11 +20,13 @@ import (
 	"mercury/internal/collab"
 	"mercury/internal/connector"
 	"mercury/internal/events"
+	"mercury/internal/filescan"
 	"mercury/internal/flow"
 	"mercury/internal/identity"
 	"mercury/internal/launch"
 	"mercury/internal/library"
 	"mercury/internal/metrics"
+	"mercury/internal/netpolicy"
 	"mercury/internal/notify"
 	"mercury/internal/store"
 	"mercury/internal/studio"
@@ -55,6 +57,10 @@ type Deps struct {
 	Notify *notify.Service
 	// SSO turns on sign-in through an OpenID Connect issuer; nil keeps passwords only.
 	SSO *SSOSettings
+	// IPPolicy keeps the IP allowlists of access points; built on DB when nil.
+	IPPolicy *netpolicy.Service
+	// FileScan checks every uploaded file; built on DB (built-in checks only, no antivirus) when nil.
+	FileScan *filescan.Service
 	// MaxUpload is the largest document upload in bytes.
 	MaxUpload int64
 	Bus       *events.Bus
@@ -115,6 +121,15 @@ func build(d Deps) (*Server, http.Handler) {
 	if d.Catalog == nil && d.DB != nil {
 		d.Catalog = blueprint.NewCatalog(d.DB)
 	}
+	if d.IPPolicy == nil && d.DB != nil && d.Identity != nil {
+		d.IPPolicy = netpolicy.New(d.DB, d.Identity, nil)
+	}
+	if d.FileScan == nil && d.DB != nil && d.Identity != nil {
+		d.FileScan = filescan.New(d.DB, d.Identity, filescan.Options{Log: d.Log})
+		if d.Library != nil { // main sets the guard itself when it builds the service
+			d.Library.SetFileGuard(FileGuard(d.FileScan, d.MaxUpload))
+		}
+	}
 	s := &Server{d: d, authLimit: newRateLimiter(10, time.Minute, 5),
 		appLimit: newRateLimiter(20, time.Minute, 10), keyLimit: newRateLimiter(600, time.Minute, 120),
 		newKeyLimit: newRateLimiter(120, time.Minute, 60),
@@ -159,6 +174,12 @@ func build(d Deps) (*Server, http.Handler) {
 	s.registerSSO(api)
 	s.registerRoles(api)
 	s.registerAudit(api)
+	if d.IPPolicy != nil {
+		s.registerIPPolicies(api)
+	}
+	if d.FileScan != nil {
+		s.registerFileScan(api)
+	}
 	s.registerBilling(api)
 	s.registerStudio(api)
 	s.registerLibrary(api)
@@ -190,7 +211,7 @@ func build(d Deps) (*Server, http.Handler) {
 	root.Handle("/api/", s.apiGuard(s.roleGuard(apiMux)))
 	root.Handle("/", d.SPA)
 
-	return s, s.recoverer(s.accessLog(securityHeaders(root)))
+	return s, s.recoverer(s.accessLog(securityHeaders(s.ipGuard(root))))
 }
 
 // ready answers load balancers and orchestrators: 200 when this process can

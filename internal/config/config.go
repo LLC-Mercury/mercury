@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/mail"
 	"net/netip"
 	"net/url"
@@ -57,6 +58,12 @@ type Config struct {
 	ExtraCAFile string
 	// MaxUploadMB is the largest document a library accepts.
 	MaxUploadMB int
+
+	// ClamAVAddr is the address of a clamd daemon (MERCURY_CLAMAV_ADDR, "host:3310");
+	// empty turns the optional antivirus scan of uploads off. ClamAVTimeout
+	// (MERCURY_CLAMAV_TIMEOUT, default 30s) bounds each step of a scan.
+	ClamAVAddr    string
+	ClamAVTimeout time.Duration
 
 	// SMTP is the mail server for notifications; empty Host turns email off.
 	SMTP SMTP
@@ -239,6 +246,10 @@ func Load(args []string) (*Config, error) {
 				return nil, fmt.Errorf("invalid %s %q", env, *dst)
 			}
 		}
+	}
+
+	if err := c.loadClamAV(); err != nil {
+		return nil, err
 	}
 
 	c.PythonSidecarURL = strings.TrimRight(strings.TrimSpace(os.Getenv("MERCURY_PYTHON_SIDECAR_URL")), "/")
@@ -448,5 +459,27 @@ func (c *Config) loadScale() error {
 	// addressing; AWS itself takes the bucket in the host name.
 	st.S3PathStyle = envBool("MERCURY_S3_PATH_STYLE", st.S3Endpoint != "")
 	c.Storage = st
+	return nil
+}
+
+// loadClamAV reads MERCURY_CLAMAV_ADDR and MERCURY_CLAMAV_TIMEOUT. Without an
+// address the antivirus stays off and uploads get only the built-in checks.
+func (c *Config) loadClamAV() error {
+	c.ClamAVAddr = strings.TrimPrefix(strings.TrimSpace(os.Getenv("MERCURY_CLAMAV_ADDR")), "tcp://")
+	c.ClamAVTimeout = 30 * time.Second
+	if v := strings.TrimSpace(os.Getenv("MERCURY_CLAMAV_TIMEOUT")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < time.Second || d > 10*time.Minute {
+			return fmt.Errorf("MERCURY_CLAMAV_TIMEOUT %q: want a duration from 1s to 10m, like 30s", v)
+		}
+		c.ClamAVTimeout = d
+	}
+	if c.ClamAVAddr == "" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(c.ClamAVAddr)
+	if err != nil || host == "" || port == "" {
+		return fmt.Errorf("MERCURY_CLAMAV_ADDR %q: want host:port, like clamav:3310", c.ClamAVAddr)
+	}
 	return nil
 }

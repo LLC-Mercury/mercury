@@ -26,6 +26,7 @@ import (
 	"mercury/internal/connector"
 	"mercury/internal/egress"
 	"mercury/internal/events"
+	"mercury/internal/filescan"
 	"mercury/internal/flow"
 	"mercury/internal/httpapi"
 	"mercury/internal/identity"
@@ -164,6 +165,8 @@ func run(args []string) error {
 		return err
 	}
 	launchSvc := launch.New(db, ids, log)
+	fileScan := filescan.New(db, ids, filescan.Options{ClamAddr: cfg.ClamAVAddr, ClamTimeout: cfg.ClamAVTimeout, Log: log})
+	librarySvc.SetFileGuard(httpapi.FileGuard(fileScan, int64(max(cfg.MaxUploadMB, 1))<<20))
 	studioSvc.SetAnnotator(launchSvc)
 	billingSvc := billing.New(db, billingClient(cfg.AllowPrivateEgress, roots), billing.Options{
 		OperatorEmails: cfg.OperatorEmails,
@@ -245,6 +248,7 @@ func run(args []string) error {
 			Version: version, PublicURL: cfg.PublicURL, AllowSignup: cfg.AllowSignup, PythonEnabled: pySidecar != nil,
 			TrustProxy: cfg.TrustProxy, Secure: cfg.SecureCookies, MetricsToken: cfg.MetricsToken, VisitorKey: keys.DeriveKey("visitor-pseudonym-v1"),
 			Notify: notifySvc, SSO: sso,
+			FileScan: fileScan,
 		})
 		srv = &http.Server{
 			Handler:           handler,

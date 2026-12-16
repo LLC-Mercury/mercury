@@ -1102,10 +1102,19 @@ func (r *syncRun) page(ctx context.Context, p fetchedPage) error {
 		}
 		check = func(n int64) error { return s.checkGate(ctx, r.src.orbitID, billing.LimitStorage, n) }
 	}
-	sha, size, release, err := s.storeFile(body, check)
+	var scan *FileInfo
+	if p.Raw != nil { // a fetched file, not text we extracted ourselves
+		scan = &FileInfo{OrbitID: r.src.orbitID, Name: name, Source: "source"}
+	}
+	sha, size, release, err := s.storeFile(ctx, body, scan, check)
 	if err != nil {
 		if e := planLimitSourceError(err); e != err {
 			return e
+		}
+		var fr interface{ FileRejected() }
+		if errors.As(err, &fr) {
+			r.res.Skipped++ // the scan refused this file; the rest of the source goes on
+			return r.progress(ctx)
 		}
 		var ve *identity.ValidationError
 		if errors.As(err, &ve) {
