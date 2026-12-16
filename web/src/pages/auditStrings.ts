@@ -20,6 +20,8 @@ const ru = {
     "library.*": "Базы знаний",
     "connector.*": "Инструменты",
     "channels.*": "Каналы уведомлений",
+    "ip_policy.*": "IP-политики",
+    "file_scan.*": "Проверка файлов",
   } as Record<string, string>,
   when: "Когда",
   who: "Кто",
@@ -65,6 +67,11 @@ const ru = {
     "connector.delete": "Инструмент удалён",
     "channels.telegram.connect": "Подключён Telegram",
     "channels.telegram.disconnect": "Telegram отключён",
+    "ip_policy.create": "Создана IP-политика",
+    "ip_policy.update": "Изменена IP-политика",
+    "ip_policy.delete": "Удалена IP-политика",
+    "ip_policy.assign": "Изменены IP-политики точки доступа",
+    "file_scan.update": "Изменены настройки проверки файлов",
   } as Record<string, string>,
 };
 
@@ -88,6 +95,8 @@ const en: typeof ru = {
     "library.*": "Libraries",
     "connector.*": "Tools",
     "channels.*": "Notification channels",
+    "ip_policy.*": "IP policies",
+    "file_scan.*": "File scan",
   },
   when: "When",
   who: "Who",
@@ -133,6 +142,11 @@ const en: typeof ru = {
     "connector.delete": "Tool deleted",
     "channels.telegram.connect": "Telegram connected",
     "channels.telegram.disconnect": "Telegram disconnected",
+    "ip_policy.create": "IP policy created",
+    "ip_policy.update": "IP policy changed",
+    "ip_policy.delete": "IP policy deleted",
+    "ip_policy.assign": "IP policies of an access point changed",
+    "file_scan.update": "File scan settings changed",
   },
 };
 
