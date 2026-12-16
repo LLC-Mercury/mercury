@@ -1063,12 +1063,25 @@ func (r *recorder) wait() {
 	<-r.done
 }
 
-// Stop cancels a run in progress.
-func (s *Service) Stop(ctx context.Context, orbitID, actor, runID string) error {
+// Stop cancels a run in progress or one waiting for a person. A viewer may
+// stop only runs they started; an editor, any run of the flow.
+func (s *Service) Stop(ctx context.Context, orbitID, actor, flowID, runID string) error {
 	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
 		return err
 	}
-	return s.stopRun(ctx, runID, func(o, _, _ string) bool { return o == orbitID })
+	var starter sql.NullString
+	err := s.db.R.QueryRowContext(ctx, `SELECT account_id FROM flow_runs WHERE id = ? AND orbit_id = ? AND flow_id = ?`,
+		runID, orbitID, flowID).Scan(&starter)
+	if err != nil {
+		return notFound(err)
+	}
+	// A viewer stops only runs they started; an editor, any run of the orbit.
+	if starter.String != actor {
+		if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+			return err
+		}
+	}
+	return s.stopRun(ctx, runID, func(o, f, _ string) bool { return o == orbitID && f == flowID })
 }
 
 // ---- conversations ----

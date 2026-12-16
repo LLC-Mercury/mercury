@@ -451,10 +451,10 @@ func TestHumanStopWhileWaiting(t *testing.T) {
 	if err != nil || res.Status != "waiting" {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if err := s.Stop(ctx, "o2", "vw", res.RunID); !errors.Is(err, identity.ErrNotFound) {
+	if err := stopOf(s, "o2", "vw", res.RunID); !errors.Is(err, identity.ErrNotFound) {
 		t.Fatalf("stop from another orbit: %v", err)
 	}
-	if err := s.Stop(ctx, "o1", "vw", res.RunID); err != nil {
+	if err := stopOf(s, "o1", "vw", res.RunID); err != nil {
 		t.Fatal(err)
 	}
 	if got := runStatus(t, db, res.RunID); got != "stopped" {
@@ -470,7 +470,7 @@ func TestHumanStopWhileWaiting(t *testing.T) {
 	if err := s.AnswerByToken(ctx, tok, map[string]any{"comment": "x"}); !errors.Is(err, ErrWaitClosed) {
 		t.Fatalf("answer after stop: %v", err)
 	}
-	if err := s.Stop(ctx, "o1", "vw", res.RunID); !errors.Is(err, identity.ErrNotFound) {
+	if err := stopOf(s, "o1", "vw", res.RunID); !errors.Is(err, identity.ErrNotFound) {
 		t.Fatalf("second stop: %v", err)
 	}
 	tr, _ := s.RunTrace(ctx, "o1", "vw", id, res.RunID)
@@ -855,7 +855,7 @@ func TestHumanStopWhilePausing(t *testing.T) {
 	)
 	now := func() time.Time {
 		if armed.Load() {
-			once.Do(func() { stopErr = s.Stop(context.Background(), "o1", "vw", runID.Load().(string)) })
+			once.Do(func() { stopErr = stopOf(s, "o1", "vw", runID.Load().(string)) })
 		}
 		return time.Now()
 	}
@@ -900,7 +900,7 @@ func TestHumanStopWhileResuming(t *testing.T) {
 			var st string
 			db.R.QueryRow(`SELECT status FROM flow_runs WHERE id = ?`, runID.Load().(string)).Scan(&st)
 			if st == "running" { // the resume is saved; its steps have not run yet
-				once.Do(func() { stopErr = s.Stop(context.Background(), "o1", "vw", runID.Load().(string)) })
+				once.Do(func() { stopErr = stopOf(s, "o1", "ed", runID.Load().(string)) })
 			}
 		}
 		return time.Now()

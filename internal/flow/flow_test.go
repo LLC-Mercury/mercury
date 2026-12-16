@@ -640,7 +640,7 @@ func TestStop(t *testing.T) {
 	}()
 	run := <-started
 	time.Sleep(50 * time.Millisecond)
-	if err := s.Stop(ctx, "o1", "vw", run); err != nil {
+	if err := stopOf(s, "o1", "vw", run); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -781,4 +781,54 @@ func TestRunLeaseOnStart(t *testing.T) {
 			t.Errorf("%s: %s, want %s", run, st, want)
 		}
 	}
+}
+
+// stopOf stops a run through the flow it belongs to.
+func stopOf(s *Service, orbitID, actor, runID string) error {
+	var flowID string
+	s.db.R.QueryRow(`SELECT flow_id FROM flow_runs WHERE id = ?`, runID).Scan(&flowID)
+	return s.Stop(context.Background(), orbitID, actor, flowID, runID)
+}
+
+// A viewer stops only their own runs; an editor stops any run of the orbit;
+// the flow in the path must be the run's flow.
+func TestStopPermissions(t *testing.T) {
+	s, f, db := setup(t)
+	f.honorCtx = true
+	runID, release, done := slowRun(t, s, f, db) // started by "vw"
+	var flowID string
+	db.R.QueryRow(`SELECT flow_id FROM flow_runs WHERE id = ?`, runID).Scan(&flowID)
+	ctx := context.Background()
+
+	other := create(t, s, "flow", starter(CreateInput{Kind: "flow"}))
+	if err := s.Stop(ctx, "o1", "ed", other, runID); !errors.Is(err, identity.ErrNotFound) {
+		t.Fatalf("stop through another flow: %v", err)
+	}
+	if st := runStatus(t, db, runID); st != "running" {
+		t.Fatalf("status %s", st)
+	}
+	db.W.Exec(`INSERT INTO accounts(id, email, password_hash, name, created_at) VALUES ('vw2', 'vw2@x.test', 'h', 'n', 0)`)
+	s.roles.(roles)["vw2"] = identity.RoleViewer
+	if err := s.Stop(ctx, "o1", "vw2", flowID, runID); !errors.Is(err, identity.ErrForbidden) {
+		t.Fatalf("a viewer stopped another's run: %v", err)
+	}
+	if st := runStatus(t, db, runID); st != "running" {
+		t.Fatalf("status %s", st)
+	}
+	if err := s.Stop(ctx, "o1", "ed", flowID, runID); err != nil {
+		t.Fatalf("editor: %v", err)
+	}
+	close(release)
+	<-done
+}
+
+func TestStopOwnRunAsViewer(t *testing.T) {
+	s, f, db := setup(t)
+	f.honorCtx = true
+	runID, release, done := slowRun(t, s, f, db)
+	if err := stopOf(s, "o1", "vw", runID); err != nil {
+		t.Fatalf("viewer stopping own run: %v", err)
+	}
+	close(release)
+	<-done
 }
