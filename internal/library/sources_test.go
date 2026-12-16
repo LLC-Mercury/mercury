@@ -51,6 +51,13 @@ func (c *clock) add(d time.Duration) {
 // reach the test servers on 127.0.0.1.
 func setupSources(t *testing.T, allowPrivate bool, notionURL string) *srcEnv {
 	t.Helper()
+	return setupSourcesOpts(t, allowPrivate, SourceOptions{NotionURL: notionURL})
+}
+
+// setupSourcesOpts is setupSources with more source options (Keys, Client
+// and the request interval are filled in).
+func setupSourcesOpts(t *testing.T, allowPrivate bool, opt SourceOptions) *srcEnv {
+	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
 	db, err := store.Open(ctx, filepath.Join(dir, "l.db"))
@@ -72,8 +79,8 @@ func setupSources(t *testing.T, allowPrivate bool, notionURL string) *srcEnv {
 	clk := &clock{t: time.Now()}
 	s := New(db, roles{"owner": identity.RoleOwner, "editor": identity.RoleEditor, "viewer": identity.RoleViewer}, models, q,
 		Options{FilesDir: filepath.Join(dir, "files"), Now: clk.Now})
-	s.EnableSources(SourceOptions{Keys: kr, Client: egress.NewClient(egress.Options{AllowPrivate: allowPrivate}),
-		NotionURL: notionURL, Interval: time.Millisecond})
+	opt.Keys, opt.Client, opt.Interval = kr, egress.NewClient(egress.Options{AllowPrivate: allowPrivate}), time.Millisecond
+	s.EnableSources(opt)
 	runCtx, cancel := context.WithCancel(ctx)
 	t.Cleanup(cancel)
 	go q.Run(runCtx, 2)

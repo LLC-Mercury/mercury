@@ -1,11 +1,13 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -40,6 +42,11 @@ type SourceOptions struct {
 	Client *http.Client
 	// NotionURL is the Notion API base; empty means https://api.notion.com.
 	NotionURL string
+	// GDriveURL is the Google Drive API base; empty means https://www.googleapis.com.
+	GDriveURL string
+	// GoogleTokenURL replaces the token address of service-account keys
+	// (tests, a proxy); empty means the key's own token_uri.
+	GoogleTokenURL string
 	// Interval spaces the requests of one source (500 ms: 2 per second).
 	Interval time.Duration
 	// Tick is how often schedules are checked (30 s).
@@ -58,6 +65,10 @@ func (s *Service) EnableSources(o SourceOptions) {
 		o.NotionURL = "https://api.notion.com"
 	}
 	o.NotionURL = strings.TrimRight(o.NotionURL, "/")
+	if o.GDriveURL == "" {
+		o.GDriveURL = gdriveDefaultAPI
+	}
+	o.GDriveURL = strings.TrimRight(o.GDriveURL, "/")
 	s.src = &o
 	s.queue.Register(JobSourceSync, s.handleSourceSync)
 }
@@ -87,7 +98,7 @@ type SyncResult struct {
 	Failed    int `json:"failed"`
 }
 
-// Source is a website or a Notion workspace that fills a library.
+// Source is a website, a Notion workspace or a Google Drive that fills a library.
 type Source struct {
 	ID        string          `json:"id"`
 	LibraryID string          `json:"library_id"`
@@ -296,6 +307,9 @@ func (s *Service) seal(ctx context.Context, orbitID, id, token string) ([]byte, 
 
 func (s *Service) token(ctx context.Context, src *Source) (string, error) {
 	if len(src.sealed) == 0 {
+		if src.Kind == "gdrive" {
+			return "", &SourceError{Code: "gdrive_unauthorized", Message: "no service-account key is stored for this source"}
+		}
 		return "", &SourceError{Code: "notion_unauthorized", Message: "no Notion token is stored for this source"}
 	}
 	dek, err := s.dek(ctx, src.orbitID)
@@ -395,8 +409,31 @@ func (s *Service) CreateSource(ctx context.Context, orbitID, libraryID, actor st
 		if sealed, err = s.seal(ctx, orbitID, id, token); err != nil {
 			return nil, err
 		}
+	case "gdrive":
+		c, cname, err := parseGDriveConfig(in.Config)
+		if err != nil {
+			return nil, err
+		}
+		if in.Token == nil {
+			return nil, validation("token", "required", "paste the JSON key of the service account")
+		}
+		raw, g, err := s.openServiceKey(ctx, *in.Token)
+		if err != nil {
+			return nil, err
+		}
+		c.ServiceAccount = g.key.ClientEmail
+		if name == "" {
+			name, _ = cleanSourceName(cname)
+		}
+		if name == "" {
+			name = "Google Drive"
+		}
+		cfg, _ = json.Marshal(c)
+		if sealed, err = s.seal(ctx, orbitID, id, raw); err != nil {
+			return nil, err
+		}
 	default:
-		return nil, validation("kind", "invalid", "kind is web or notion")
+		return nil, validation("kind", "invalid", "kind is web, notion or gdrive")
 	}
 	now := s.opt.Now()
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
@@ -472,7 +509,30 @@ func (s *Service) UpdateSource(ctx context.Context, orbitID, libraryID, id, acto
 			_ = json.Unmarshal(src.Config, &old)
 			c.Workspace = old.Workspace
 			cfg, _ = json.Marshal(c)
+		case "gdrive":
+			c, _, err := parseGDriveConfig(in.Config)
+			if err != nil {
+				return nil, err
+			}
+			var old GDriveConfig
+			_ = json.Unmarshal(src.Config, &old)
+			c.ServiceAccount = old.ServiceAccount
+			cfg, _ = json.Marshal(c)
 		}
+	}
+	if in.Token != nil && src.Kind == "gdrive" {
+		raw, g, err := s.openServiceKey(ctx, *in.Token)
+		if err != nil {
+			return nil, err
+		}
+		var c GDriveConfig
+		_ = json.Unmarshal(cfg, &c)
+		c.ServiceAccount = g.key.ClientEmail
+		cfg, _ = json.Marshal(c)
+		if sealed, err = s.seal(ctx, orbitID, id, raw); err != nil {
+			return nil, err
+		}
+		tokenChanged = true
 	}
 	if in.Token != nil && src.Kind == "notion" {
 		token, err := checkToken(*in.Token)
@@ -715,8 +775,14 @@ type fetchedPage struct {
 	URL   string
 	Title string
 	Text  string
-	// Edited is Notion's last_edited_time.
+	// Edited is Notion's last_edited_time or Drive's modifiedTime.
 	Edited string
+	// Raw, when set, is a file stored as it is (Title is its file name and
+	// Mime its type); extraction reads it by that name. Text is then unused.
+	Raw  []byte
+	Mime string
+	// Extra are more metadata keys the source writes (Drive: mime, md5).
+	Extra map[string]any
 }
 
 type knownDoc struct {
@@ -790,6 +856,8 @@ func (s *Service) handleSourceSync(ctx context.Context, job jobs.Job) error {
 		err = s.syncWeb(ctx, run)
 	case "notion":
 		err = s.syncNotion(ctx, run)
+	case "gdrive":
+		err = s.syncGDrive(ctx, run)
 	}
 	if errors.Is(err, errSourceGone) {
 		return nil
@@ -905,6 +973,23 @@ func (r *syncRun) keep(ctx context.Context, ref string) error {
 	return r.progress(ctx)
 }
 
+// touch counts a file whose content is the same although its modified
+// time moved (same checksum): only the time in the metadata changes.
+func (r *syncRun) touch(ctx context.Context, ref, edited string) error {
+	k := r.known[ref]
+	meta := map[string]any{}
+	for key, v := range k.meta {
+		meta[key] = v
+	}
+	meta["edited_at"] = edited
+	mj, _ := json.Marshal(meta)
+	if _, err := r.s.db.W.ExecContext(ctx, `UPDATE documents SET metadata_json = ?, updated_at = ? WHERE id = ?`,
+		string(mj), r.s.opt.Now().UnixMilli(), k.id); err != nil {
+		return err
+	}
+	return r.keep(ctx, ref)
+}
+
 // pageText is what a document of a page holds: the title as a heading,
 // then the text.
 func pageText(p fetchedPage) string {
@@ -942,8 +1027,15 @@ func (r *syncRun) page(ctx context.Context, p fetchedPage) error {
 	}
 	r.seen[p.Ref] = true
 	s := r.s
-	text := pageText(p)
-	hash := hashText(text)
+	var text, hash string
+	mime := "text/markdown"
+	if p.Raw != nil {
+		hash = hashText(string(p.Raw))
+		mime = cmp(p.Mime, "application/octet-stream")
+	} else {
+		text = pageText(p)
+		hash = hashText(text)
+	}
 	name := docName(p)
 	k, exists := r.known[p.Ref]
 	meta := map[string]any{}
@@ -955,6 +1047,9 @@ func (r *syncRun) page(ctx context.Context, p fetchedPage) error {
 	meta["title"] = name
 	if p.Edited != "" {
 		meta["edited_at"] = p.Edited
+	}
+	for key, v := range p.Extra {
+		meta[key] = v
 	}
 	mj, _ := json.Marshal(meta)
 	now := s.opt.Now().UnixMilli()
@@ -971,7 +1066,11 @@ func (r *syncRun) page(ctx context.Context, p fetchedPage) error {
 		return r.progress(ctx)
 	}
 
-	sha, size, release, err := s.storeFile(strings.NewReader(text))
+	var body io.Reader = strings.NewReader(text)
+	if p.Raw != nil {
+		body = bytes.NewReader(p.Raw)
+	}
+	sha, size, release, err := s.storeFile(body)
 	if err != nil {
 		var ve *identity.ValidationError
 		if errors.As(err, &ve) {
@@ -990,9 +1089,9 @@ func (r *syncRun) page(ctx context.Context, p fetchedPage) error {
 			return err
 		}
 		if exists {
-			res, err := tx.ExecContext(ctx, `UPDATE documents SET name = ?, mime = 'text/markdown', size = ?, sha256 = ?, source_hash = ?,
+			res, err := tx.ExecContext(ctx, `UPDATE documents SET name = ?, mime = ?, size = ?, sha256 = ?, source_hash = ?,
 				metadata_json = ?, status = 'queued', error = '', done = 0, generation = generation + 1, updated_at = ?
-				WHERE id = ? AND source_id = ?`, name, size, sha, hash, string(mj), now, k.id, r.src.ID)
+				WHERE id = ? AND source_id = ?`, name, mime, size, sha, hash, string(mj), now, k.id, r.src.ID)
 			if err != nil {
 				return err
 			}
@@ -1004,8 +1103,8 @@ func (r *syncRun) page(ctx context.Context, p fetchedPage) error {
 		id = uuid.Must(uuid.NewV7()).String()
 		_, err := tx.ExecContext(ctx, `INSERT INTO documents(id, library_id, orbit_id, name, mime, size, sha256, status, created_by,
 			created_at, updated_at, metadata_json, source_id, source_ref, source_hash)
-			VALUES (?, ?, ?, ?, 'text/markdown', ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
-			id, r.src.LibraryID, r.src.orbitID, name, size, sha, r.src.createdBy, now, now, string(mj), r.src.ID, p.Ref, hash)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
+			id, r.src.LibraryID, r.src.orbitID, name, mime, size, sha, r.src.createdBy, now, now, string(mj), r.src.ID, p.Ref, hash)
 		return err
 	})
 	release()
@@ -1085,6 +1184,10 @@ type SourcePreview struct {
 	// Notion: the workspace and up to 20 pages the token can read.
 	Workspace string       `json:"workspace,omitempty"`
 	Pages     []NotionPage `json:"pages,omitempty"`
+	// Google Drive: the service account to share folders with, and up to
+	// 20 files it can read.
+	ServiceAccount string      `json:"service_account,omitempty"`
+	Files          []DriveFile `json:"files,omitempty"`
 }
 
 // NotionPage is a page in a preview.
@@ -1132,20 +1235,56 @@ func (s *Service) PreviewSource(ctx context.Context, orbitID, libraryID, actor s
 			return nil, err
 		}
 		return s.notion(token).preview(ctx, cfg, 20)
+	case "gdrive":
+		cfg, _, err := parseGDriveConfig(in.Config)
+		if err != nil {
+			return nil, err
+		}
+		if in.Token == nil {
+			return nil, validation("token", "required", "paste the JSON key of the service account")
+		}
+		raw, _, _, err := checkServiceKey(*in.Token)
+		if err != nil {
+			return nil, err
+		}
+		g, err := s.gdrive(raw)
+		if err != nil {
+			return nil, err
+		}
+		return g.preview(ctx, cfg, 20)
 	}
-	return nil, validation("kind", "invalid", "kind is web or notion")
+	return nil, validation("kind", "invalid", "kind is web, notion or gdrive")
 }
 
 // --- hooks for documents ---
 
-// sourceParseName is the name extraction goes by: a source's documents
-// hold Markdown whatever their title says.
+// sourceParseName is the name extraction goes by: a source's pages hold
+// Markdown whatever their title says; files a source stored as they are
+// (Drive: pdf, docx, ...) go by their real name.
 func (s *Service) sourceParseName(d *Document) string {
 	var src sql.NullString
-	if err := s.db.R.QueryRow(`SELECT source_id FROM documents WHERE id = ?`, d.ID).Scan(&src); err == nil && src.Valid {
+	var mime string
+	if err := s.db.R.QueryRow(`SELECT source_id, mime FROM documents WHERE id = ?`, d.ID).Scan(&src, &mime); err == nil && src.Valid && mime == "text/markdown" {
 		return "page.md"
 	}
 	return d.Name
+}
+
+// openServiceKey checks a pasted service-account key and signs in with it,
+// so a key Google rejects is refused before it is stored.
+func (s *Service) openServiceKey(ctx context.Context, pasted string) (string, *gdriveClient, error) {
+	raw, _, _, err := checkServiceKey(pasted)
+	if err != nil {
+		return "", nil, err
+	}
+	g, err := s.gdrive(raw)
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := g.accessToken(ctx, true); err != nil {
+		return "", nil, err
+	}
+	return raw, g, nil
 }
 
 // attachSources fills in which source made each document and its URL.

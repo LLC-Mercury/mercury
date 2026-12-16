@@ -58,6 +58,11 @@ type Config struct {
 	// NotionAPIURL is the Notion API base for library sources (tests, a
 	// proxy); empty means https://api.notion.com.
 	NotionAPIURL string
+	// GDriveAPIURL is the Google Drive API base for library sources and
+	// GoogleTokenURL replaces the token address of service-account keys
+	// (tests, a proxy).
+	GDriveAPIURL   string
+	GoogleTokenURL string
 
 	// MasterKey is the 32-byte root key: it wraps per-orbit data keys and
 	// derives the JWT signing key. Never logged.
@@ -135,6 +140,15 @@ func Load(args []string) (*Config, error) {
 	if c.NotionAPIURL != "" {
 		if u, err := url.Parse(c.NotionAPIURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			return nil, fmt.Errorf("invalid MERCURY_NOTION_API_URL %q", c.NotionAPIURL)
+		}
+	}
+
+	for env, dst := range map[string]*string{"MERCURY_GDRIVE_API_URL": &c.GDriveAPIURL, "MERCURY_GOOGLE_TOKEN_URL": &c.GoogleTokenURL} {
+		*dst = strings.TrimSpace(os.Getenv(env))
+		if *dst != "" {
+			if u, err := url.Parse(*dst); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+				return nil, fmt.Errorf("invalid %s %q", env, *dst)
+			}
 		}
 	}
 
