@@ -206,8 +206,10 @@ func (db *DB) TxCommitted(ctx context.Context, fn func(tx *sql.Tx) error) error 
 func (db *DB) runTx(ctx context.Context, level sql.IsolationLevel, fn func(tx *sql.Tx) error) error {
 	if retryDrill.Load() {
 		// The first attempt behaves as if it hit SQLSTATE 40001: it runs, then
-		// is rolled back. The real attempt below is the retry.
-		if err := db.txDrill(ctx, level, fn); err != nil {
+		// is rolled back. The real attempt below is the retry. A real
+		// serialization failure in the drill run goes on to the real attempts
+		// too, as it would without the drill.
+		if err := db.txDrill(ctx, level, fn); err != nil && !retryable(err) {
 			return err
 		}
 	}
