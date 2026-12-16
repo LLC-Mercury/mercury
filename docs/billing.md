@@ -54,10 +54,10 @@
 Без них кнопки оплаты скрыты, а вебхук отвечает `404`. Запросы к Stripe идут через публичный egress-клиент (частные адреса закрыты, пока не включён `MERCURY_ALLOW_PRIVATE_EGRESS`; link-local и адреса метаданных закрыты всегда). Адрес API можно заменить через `MERCURY_STRIPE_API_URL` (прокси, тесты).
 
 1. В Stripe создайте подписки (Products, Prices) и впишите `price_…` в поле «Stripe price id» нужного тарифа.
-2. В Stripe добавьте вебхук на `https://<ваш адрес>/api/v1/billing/stripe/webhook` с событиями `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`.
+2. В Stripe добавьте вебхук на `https://<ваш адрес>/api/v1/billing/stripe/webhook` с событиями `checkout.session.completed`, `checkout.session.async_payment_succeeded` (для отложенных платежей), `customer.subscription.updated`, `customer.subscription.deleted`.
 3. Владелец Orbit на вкладке «Тариф» выбирает платный тариф (Stripe Checkout, подписка), а после оплаты управляет подпиской в личном кабинете Stripe («Управлять подпиской»).
 
-Вебхук проверяется по заголовку `Stripe-Signature`: HMAC-SHA256 от `<время>.<тело>` с секретом вебхука, допустимое расхождение времени 5 минут. Каждое событие обрабатывается один раз по его `id`. `checkout.session.completed` и `customer.subscription.updated` переводят Orbit на тариф (по метаданным Checkout или по `price` подписки); `customer.subscription.deleted` и отменённая подписка возвращают тариф по умолчанию.
+Вебхук проверяется по заголовку `Stripe-Signature`: HMAC-SHA256 от `<время>.<тело>` с секретом вебхука, допустимое расхождение времени 5 минут. Каждое событие обрабатывается один раз по его `id`. Подписанное событие с нечитаемым телом получает `400 bad_event`, чтобы Stripe не повторял его бесконечно. `checkout.session.completed` (только с `payment_status` `paid` или `no_payment_required`), `checkout.session.async_payment_succeeded` и `customer.subscription.updated` переводят Orbit на тариф (по метаданным Checkout или по `price` подписки); `customer.subscription.deleted` и отменённая подписка возвращают тариф по умолчанию.
 
 ## Журнал
 

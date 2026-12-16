@@ -314,6 +314,11 @@ func (s *Server) stripeWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_signature", "invalid signature")
 		return
 	}
+	if errors.Is(err, billing.ErrBadEvent) {
+		// Signed but not an event: a retry would fail the same way.
+		writeError(w, http.StatusBadRequest, "bad_event", "unreadable event")
+		return
+	}
 	if err != nil {
 		s.d.Log.Error("stripe webhook failed", "err", err)
 		// Stripe retries on 5xx, which is what we want for a database hiccup.

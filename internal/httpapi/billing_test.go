@@ -465,7 +465,7 @@ func TestStripeCheckoutPortalAndWebhook(t *testing.T) {
 
 	// A bad signature, a stale one and a wrong secret are refused and change nothing.
 	completed := map[string]any{"id": "evt_1", "type": "checkout.session.completed", "data": map[string]any{"object": map[string]any{
-		"id": "cs_1", "customer": "cus_1", "subscription": "sub_1", "client_reference_id": orbitID, "metadata": map[string]string{"orbit_id": orbitID, "plan_id": pro}}}}
+		"id": "cs_1", "customer": "cus_1", "subscription": "sub_1", "payment_status": "paid", "client_reference_id": orbitID, "metadata": map[string]string{"orbit_id": orbitID, "plan_id": pro}}}}
 	now := time.Now()
 	for name, c := range map[string]struct {
 		secret string
@@ -628,5 +628,54 @@ func TestPlanLimitChunkedUploadAndQAImport(t *testing.T) {
 	resp, body = e.uploadCSV(t, path+"/qa-import", owner, csv+"e,f\n")
 	if resp.StatusCode != 402 || errBody(body)["limit"] != "documents" {
 		t.Fatalf("import over the document limit: %d %v", resp.StatusCode, body)
+	}
+}
+
+func TestStripeWebhookMalformedAndUnpaid(t *testing.T) {
+	fs := newFakeStripe(t)
+	e, _ := newBillingEnv(t, fs.srv.URL)
+	ops, _ := e.signUp(t, "ops@example.com")
+	owner, orbit := e.signUp(t, "ann@example.com")
+	orbitID := orbit[strings.LastIndex(orbit, "/")+1:]
+	e.makePlan(t, ops, map[string]any{"name": "Free", "max_assistants": 1, "is_default": true})
+	pro := e.makePlan(t, ops, map[string]any{"name": "Pro", "max_assistants": 10, "stripe_price_id": "price_pro"})
+	planName := func() string {
+		_, v := e.do(t, "GET", orbit+"/plan", owner, nil)
+		return v["plan"].(map[string]any)["name"].(string)
+	}
+	signed := func(body string) int {
+		req, _ := http.NewRequest("POST", e.srv.URL+"/api/v1/billing/stripe/webhook", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Stripe-Signature", billing.Sign(testWebhookSecret, time.Now(), []byte(body)))
+		resp, err := e.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	// Signed garbage is the sender's mistake (400), not ours (5xx would be retried forever).
+	for _, body := range []string{"", "not json", "{}", `{"id":"","type":"x"}`, "[]"} {
+		if got := signed(body); got != 400 {
+			t.Fatalf("signed body %q: %d", body, got)
+		}
+	}
+
+	session := func(id, typ, pay string) map[string]any {
+		obj := map[string]any{"id": "cs_9", "customer": "cus_9", "subscription": "sub_9", "client_reference_id": orbitID,
+			"metadata": map[string]string{"orbit_id": orbitID, "plan_id": pro}}
+		if pay != "" {
+			obj["payment_status"] = pay
+		}
+		return map[string]any{"id": id, "type": typ, "data": map[string]any{"object": obj}}
+	}
+	for i, pay := range []string{"unpaid", ""} {
+		if st, _ := webhook(t, e, testWebhookSecret, time.Now(), session("evt_u"+string(rune('a'+i)), "checkout.session.completed", pay)); st != 204 || planName() != "Free" {
+			t.Fatalf("payment_status %q moved the plan: %d %s", pay, st, planName())
+		}
+	}
+	// The delayed payment succeeding later does move it.
+	if st, _ := webhook(t, e, testWebhookSecret, time.Now(), session("evt_async", "checkout.session.async_payment_succeeded", "paid")); st != 204 || planName() != "Pro" {
+		t.Fatalf("async payment: %d %s", st, planName())
 	}
 }

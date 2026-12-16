@@ -41,6 +41,9 @@ var (
 	ErrNoCustomer = errors.New("the orbit has no Stripe customer")
 	// ErrBadSignature means a webhook was not signed by Stripe.
 	ErrBadSignature = errors.New("invalid Stripe signature")
+	// ErrBadEvent means a correctly signed webhook body was not a usable event.
+	// Retrying cannot help, so the handler answers 400.
+	ErrBadEvent = errors.New("unreadable Stripe event")
 	// ErrStripe is a failed Stripe call.
 	ErrStripe = errors.New("stripe request failed")
 )
@@ -216,6 +219,7 @@ type stripeObject struct {
 	Subscription      string            `json:"subscription"`
 	ClientReferenceID string            `json:"client_reference_id"`
 	Status            string            `json:"status"`
+	PaymentStatus     string            `json:"payment_status"`
 	Metadata          map[string]string `json:"metadata"`
 	Items             struct {
 		Data []struct {
@@ -235,7 +239,7 @@ func (s *Service) HandleWebhook(ctx context.Context, header string, body []byte)
 	}
 	var ev stripeEvent
 	if err := json.Unmarshal(body, &ev); err != nil || ev.ID == "" || len(ev.ID) > 255 {
-		return nil, fmt.Errorf("%w: unreadable event", ErrStripe)
+		return nil, ErrBadEvent
 	}
 	var obj stripeObject
 	_ = json.Unmarshal(ev.Data.Object, &obj)
@@ -260,7 +264,12 @@ func (s *Service) HandleWebhook(ctx context.Context, header string, body []byte)
 
 func (s *Service) applyEvent(ctx context.Context, tx *sql.Tx, typ string, o stripeObject) (*Change, error) {
 	switch typ {
-	case "checkout.session.completed":
+	case "checkout.session.completed", "checkout.session.async_payment_succeeded":
+		// A session completes before a delayed payment (bank debit, voucher) is
+		// paid: the plan moves only once it is, on this event or on the later async one.
+		if o.PaymentStatus != "paid" && o.PaymentStatus != "no_payment_required" {
+			return nil, nil
+		}
 		orbitID := firstNonEmpty(o.ClientReferenceID, o.Metadata["orbit_id"])
 		if orbitID == "" || o.Metadata["plan_id"] == "" {
 			return nil, nil
