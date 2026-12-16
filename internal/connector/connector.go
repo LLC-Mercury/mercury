@@ -341,12 +341,14 @@ func (s *Service) Create(ctx context.Context, orbitID, actor string, in Input) (
 		return nil, err
 	}
 	if err := s.check(ctx, c); err != nil {
+		s.mcp.drop(c.ID) // a failed create must not leave a client in the pool
 		return nil, err
 	}
 	now := s.now()
 	c.CreatedAt, c.UpdatedAt, c.CheckedAt = now, now, now
 	enc, err := s.seal(ctx, c)
 	if err != nil {
+		s.mcp.drop(c.ID)
 		return nil, err
 	}
 	cfg, _ := json.Marshal(c.Config)
@@ -356,6 +358,7 @@ func (s *Service) Create(ctx context.Context, orbitID, actor string, in Input) (
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, orbitID, c.Kind, c.Name, c.Description, string(cfg), c.spec, enc, c.SecretHint,
 		string(tools), string(off), now.UnixMilli(), actor, now.UnixMilli(), now.UnixMilli())
 	if err != nil {
+		s.mcp.drop(c.ID)
 		return nil, err
 	}
 	return c, nil
@@ -382,6 +385,7 @@ func (s *Service) Update(ctx context.Context, orbitID, actor, id string, in Inpu
 	}
 	if c.Config != before || c.spec != beforeSpec || c.secret != beforeSecret {
 		if err := s.check(ctx, c); err != nil {
+			s.mcp.drop(c.ID)
 			return nil, err
 		}
 		c.CheckedAt = s.now()
