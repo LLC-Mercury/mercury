@@ -494,6 +494,7 @@ const dict = {
     errors: {
       flow_conflict: "Процесс изменил кто-то другой. Загрузите свежую версию.",
       flow_invalid: "В процессе есть ошибки. Исправьте их по списку проверки.",
+      step_not_runnable: "Этот шаг нельзя запустить отдельно: он работает только внутри целого запуска.",
       flow_not_published: "Процесс ещё не опубликован.",
       model_not_configured: "Выберите провайдера и модель в шаге.",
       invalid_credentials: "Неверная почта или пароль.",
@@ -1040,6 +1041,7 @@ const dict = {
     errors: {
       flow_conflict: "Someone else changed this flow. Load the latest version.",
       flow_invalid: "The flow has errors. Fix them from the checklist.",
+      step_not_runnable: "This step cannot run alone: it only works inside a whole run.",
       flow_not_published: "The flow is not published yet.",
       model_not_configured: "Choose a provider and a model in the step.",
       invalid_credentials: "Wrong email or password.",

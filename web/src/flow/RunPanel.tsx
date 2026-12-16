@@ -5,6 +5,7 @@ import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { fmtMs, Glyph } from "./NodeCard";
 import { useFlowText, type FlowText } from "./strings";
+import { VarInspector } from "./VarInspector";
 import { OpenWaits, RunWaits } from "./Waits";
 
 type InputDef = { name: string; label: string; type: string; required: boolean; options?: string[] };
@@ -27,7 +28,7 @@ export function RunPanel(props: {
   const { orbitId, flow, graph, blocked, beforeRun, view, onView, onFocusNode, canRespond = false } = props;
   const ft = useFlowText();
   const { t } = useI18n();
-  const [tab, setTab] = useState<"run" | "history">("run");
+  const [tab, setTab] = useState<"run" | "history" | "vars">("run");
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [runId, setRunId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -180,13 +181,18 @@ export function RunPanel(props: {
         <button role="tab" aria-selected={tab === "history"} onClick={() => setTab("history")}>
           {ft.historyTab}
         </button>
+        <button role="tab" aria-selected={tab === "vars"} onClick={() => setTab("vars")}>
+          {ft.varsTab}
+        </button>
       </div>
 
       {flow.kind === "flow" && (
         <OpenWaits orbitId={orbitId} flowId={flow.id} graph={graph} canRespond={canRespond} exclude={shownId} refresh={`${shownId}:${shownStatus}:${view.live}`} />
       )}
 
-      {tab === "history" ? (
+      {tab === "vars" ? (
+        <VarInspector flow={flow} graph={graph} view={view} />
+      ) : tab === "history" ? (
         <History
           orbitId={orbitId}
           flowId={flow.id}

@@ -331,6 +331,23 @@ export type FlowNote = { id: string; text: string; color?: string; position: Flo
 export type FlowGraph = { nodes: FlowNode[]; edges: FlowEdge[]; notes: FlowNote[] };
 export type FlowIssue = { severity: "error" | "warning"; code: string; node?: string; field?: string; ref?: string; message: string };
 export type FlowVersion = { id: string; number: number; notes?: string; published_at: string; published_by?: string };
+export type FlowVersionDetail = FlowVersion & { graph: FlowGraph };
+export type FlowStepResult = {
+  node_id: string;
+  node_type: string;
+  title: string;
+  status: "succeeded" | "failed" | "stopped";
+  inputs?: Record<string, unknown>;
+  outputs?: Record<string, unknown>;
+  logs?: string;
+  handle?: string;
+  error?: string;
+  error_code?: string;
+  tokens_in?: number;
+  tokens_out?: number;
+  cost?: number | null;
+  elapsed_ms: number;
+};
 export type Flow = {
   id: string;
   orbit_id: string;
@@ -703,6 +720,10 @@ export const api = {
   publishFlow: (orbitId: string, id: string, notes = "") => call<Flow>("POST", `${flowPath(orbitId, id)}/publish`, { notes }),
   flowVersions: (orbitId: string, id: string) =>
     call<{ data: FlowVersion[] }>("GET", `${flowPath(orbitId, id)}/versions`).then((r) => r.data),
+  flowVersion: (orbitId: string, id: string, versionId: string) =>
+    call<FlowVersionDetail>("GET", `${flowPath(orbitId, id)}/versions/${versionId}`),
+  runFlowStep: (orbitId: string, id: string, nodeId: string, body: { values: Record<string, Record<string, unknown>>; query?: string }) =>
+    call<FlowStepResult>("POST", `${flowPath(orbitId, id)}/nodes/${nodeId}/run`, body),
   restoreFlow: (orbitId: string, id: string, versionId: string) =>
     call<Flow>("POST", `${flowPath(orbitId, id)}/versions/${versionId}/restore`),
   flowRuns: (orbitId: string, id: string, conversationId = "") =>
