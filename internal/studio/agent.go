@@ -288,7 +288,7 @@ func (s *Service) agent(ctx context.Context, rt runtime, p llm.Provider, kind ll
 		if filter != nil && err == nil {
 			err = filter.flush()
 		}
-		a.usage = addUsage(a.usage, fillUsage(reply.Usage, text.String(), sys, "", msgs))
+		a.usage = addUsage(a.usage, roundUsage(reply, text.String(), sys, msgs, err == nil))
 		// A model that rejects tool definitions gets the text protocol instead.
 		if err != nil && a.native && round == 0 && text.Len() == 0 && llm.ToolsUnsupported(err) && ctx.Err() == nil {
 			a.native = false
@@ -538,4 +538,19 @@ func (f *reactFilter) flush() error {
 	p := f.pending
 	f.pending = ""
 	return f.out(p)
+}
+
+// roundUsage fills in what the provider did not report for one model call.
+// A native tool-call round may have no text at all: its calls are its output,
+// and a call that succeeded read its whole input either way.
+func roundUsage(reply llm.Reply, text, system string, msgs []llm.Message, ok bool) llm.Usage {
+	out := text
+	for _, c := range reply.ToolCalls {
+		out += c.Name + string(c.Arguments)
+	}
+	u := fillUsage(reply.Usage, out, system, "", msgs)
+	if ok && u.InputTokens == 0 {
+		u.InputTokens = estimateInput(system, "", msgs)
+	}
+	return u
 }

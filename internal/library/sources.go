@@ -614,6 +614,36 @@ func (s *Service) startSync(ctx context.Context, id string) (bool, error) {
 	return true, nil
 }
 
+// recoverSources marks sources that have been syncing since before with no
+// queued or running sync job as interrupted (see RecoverStuck).
+func (s *Service) recoverSources(ctx context.Context, before int64) (int, error) {
+	rows, err := s.db.W.QueryContext(ctx, `UPDATE library_sources SET status = 'error', error = ?, updated_at = ?
+		WHERE status = 'syncing' AND updated_at < ?
+		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = ? AND j.status IN ('queued', 'running')
+			AND json_extract(j.payload_json, '$.source_id') = library_sources.id)
+		RETURNING id`, "interrupted: the sync stopped before it finished; start it again", s.opt.Now().UnixMilli(), before, JobSourceSync)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		s.notifySource(ctx, id)
+	}
+	return len(ids), nil
+}
+
 // RunSources starts scheduled syncs every tick until ctx is cancelled.
 func (s *Service) RunSources(ctx context.Context) {
 	if s.src == nil {
@@ -705,10 +735,11 @@ type syncRun struct {
 	res     SyncResult
 	pages   int
 	notedAt time.Time
+	beatAt  time.Time // last write of updated_at
 }
 
 func (s *Service) newRun(ctx context.Context, src *Source) (*syncRun, error) {
-	r := &syncRun{s: s, src: src, known: map[string]knownDoc{}, seen: map[string]bool{}, all: map[string]struct{ ref, sha string }{}}
+	r := &syncRun{s: s, src: src, beatAt: s.opt.Now(), known: map[string]knownDoc{}, seen: map[string]bool{}, all: map[string]struct{ ref, sha string }{}}
 	rows, err := s.db.R.QueryContext(ctx, `SELECT id, COALESCE(source_ref, ''), COALESCE(source_hash, ''), sha256, name, metadata_json
 		FROM documents WHERE source_id = ?`, src.ID)
 	if err != nil {
@@ -799,9 +830,7 @@ func (s *Service) finishSync(ctx context.Context, run *syncRun, syncErr error) {
 		} else {
 			msg = "internal: " + syncErr.Error()
 		}
-		if len(msg) > 500 {
-			msg = msg[:500]
-		}
+		msg = cutBytes(msg, 500)
 	}
 	var count int
 	_ = s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM documents WHERE source_id = ?`, run.src.ID).Scan(&count)
@@ -820,8 +849,10 @@ func (s *Service) finishSync(ctx context.Context, run *syncRun, syncErr error) {
 // progress counts a page and stops the sync if the source is gone.
 func (r *syncRun) progress(ctx context.Context) error {
 	r.pages++
+	now := r.s.opt.Now()
+	r.beatAt = now
 	res, err := r.s.db.W.ExecContext(ctx, `UPDATE library_sources SET pages = ?, updated_at = ? WHERE id = ? AND status = 'syncing'`,
-		r.pages, r.s.opt.Now().UnixMilli(), r.src.ID)
+		r.pages, now.UnixMilli(), r.src.ID)
 	if err != nil {
 		return err
 	}
@@ -831,6 +862,30 @@ func (r *syncRun) progress(ctx context.Context) error {
 	if time.Since(r.notedAt) > time.Second {
 		r.notedAt = time.Now()
 		r.s.notifySource(ctx, r.src.ID)
+	}
+	return nil
+}
+
+// heartbeatEvery is how often a sync that saves nothing still shows it is
+// alive (staleSync is far longer).
+const heartbeatEvery = 30 * time.Second
+
+// heartbeat bumps updated_at, at most every heartbeatEvery, so a sync that
+// is busy with skipped pages or Notion rate limits is not taken over. It
+// stops the sync if the source is gone.
+func (r *syncRun) heartbeat(ctx context.Context) error {
+	now := r.s.opt.Now()
+	if now.Sub(r.beatAt) < heartbeatEvery {
+		return nil
+	}
+	r.beatAt = now
+	res, err := r.s.db.W.ExecContext(ctx, `UPDATE library_sources SET updated_at = ? WHERE id = ? AND status = 'syncing'`,
+		now.UnixMilli(), r.src.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errSourceGone
 	}
 	return nil
 }
@@ -916,7 +971,7 @@ func (r *syncRun) page(ctx context.Context, p fetchedPage) error {
 		return r.progress(ctx)
 	}
 
-	sha, size, err := s.storeFile(strings.NewReader(text))
+	sha, size, release, err := s.storeFile(strings.NewReader(text))
 	if err != nil {
 		var ve *identity.ValidationError
 		if errors.As(err, &ve) {
@@ -953,6 +1008,7 @@ func (r *syncRun) page(ctx context.Context, p fetchedPage) error {
 			id, r.src.LibraryID, r.src.orbitID, name, size, sha, r.src.createdBy, now, now, string(mj), r.src.ID, p.Ref, hash)
 		return err
 	})
+	release()
 	if err != nil {
 		return err
 	}

@@ -146,3 +146,22 @@ func TestToolsUnsupported(t *testing.T) {
 		t.Fatal("wrong classification")
 	}
 }
+
+// A broken stream's tool-call index must neither panic (negative) nor make
+// the process allocate a slot for every index up to a huge one.
+func TestOpenAIToolCallBadIndex(t *testing.T) {
+	for _, idx := range []string{"-1", "100000"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sseEvents(w,
+				`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"get_weather","arguments":"{}"}}]}}]}`,
+				`data: {"choices":[{"delta":{"tool_calls":[{"index":`+idx+`,"id":"call_x","function":{"name":"get_weather","arguments":"{}"}}]}}]}`,
+				`data: [DONE]`)
+		}))
+		p, _ := New(Config{Kind: OpenAICompatible, BaseURL: srv.URL}, srv.Client())
+		_, r := chat(t, p, Request{Model: "m", Messages: history, Tools: []Tool{weather}})
+		srv.Close()
+		if len(r.ToolCalls) != 1 || r.ToolCalls[0].ID != "call_a" {
+			t.Fatalf("index %s: calls %+v", idx, r.ToolCalls)
+		}
+	}
+}

@@ -76,6 +76,13 @@ type Service struct {
 	queries sync.Map // query embedding cache: key -> []float32
 
 	src *SourceOptions // nil until EnableSources: no website or Notion sources
+
+	// files is held from storeFile until the caller's document row is in,
+	// and across removeFileIfUnused's count and delete, so a delete cannot
+	// count no documents for a file that is about to get one and remove it.
+	files sync.Mutex
+
+	afterStore func() // test hook: runs when storeFile has the file in place
 }
 
 // New wires the service and registers its job handler on queue.
@@ -445,14 +452,16 @@ func (s *Service) filePath(sha string) string {
 	return filepath.Join(s.opt.FilesDir, sha[:2], sha)
 }
 
-// storeFile writes r to the content-addressed store and returns its hash and size.
-func (s *Service) storeFile(r io.Reader) (string, int64, error) {
+// storeFile writes r to the content-addressed store and returns its hash and
+// size. On success it holds s.files: the caller calls release once the
+// document row that uses the file is written (or failed to be).
+func (s *Service) storeFile(r io.Reader) (sha string, size int64, release func(), err error) {
 	if err := os.MkdirAll(s.opt.FilesDir, 0o700); err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
 	tmp, err := os.CreateTemp(s.opt.FilesDir, "upload-*")
 	if err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
 	defer os.Remove(tmp.Name())
 	h := sha256.New()
@@ -461,29 +470,36 @@ func (s *Service) storeFile(r io.Reader) (string, int64, error) {
 		err = cerr
 	}
 	if err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
 	if n > s.opt.MaxUpload {
-		return "", 0, validation("file", "too_large", fmt.Sprintf("file is larger than %d MB", s.opt.MaxUpload>>20))
+		return "", 0, nil, validation("file", "too_large", fmt.Sprintf("file is larger than %d MB", s.opt.MaxUpload>>20))
 	}
 	if n == 0 {
-		return "", 0, validation("file", "empty", "file is empty")
+		return "", 0, nil, validation("file", "empty", "file is empty")
 	}
-	sha := hex.EncodeToString(h.Sum(nil))
+	sha = hex.EncodeToString(h.Sum(nil))
 	dst := s.filePath(sha)
-	if _, err := os.Stat(dst); err == nil {
-		return sha, n, nil
+	s.files.Lock()
+	if _, err := os.Stat(dst); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			s.files.Unlock()
+			return "", 0, nil, err
+		}
+		if err := os.Rename(tmp.Name(), dst); err != nil {
+			s.files.Unlock()
+			return "", 0, nil, err
+		}
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return "", 0, err
+	if s.afterStore != nil {
+		s.afterStore()
 	}
-	if err := os.Rename(tmp.Name(), dst); err != nil {
-		return "", 0, err
-	}
-	return sha, n, nil
+	return sha, n, s.files.Unlock, nil
 }
 
 func (s *Service) removeFileIfUnused(ctx context.Context, sha string) {
+	s.files.Lock()
+	defer s.files.Unlock()
 	var n int
 	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM documents WHERE sha256 = ?`, sha).Scan(&n); err == nil && n == 0 {
 		_ = os.Remove(s.filePath(sha))
@@ -592,7 +608,7 @@ func (s *Service) Upload(ctx context.Context, orbitID, libraryID, actor, name st
 	case !extract.Supported(name):
 		return nil, validation("file", "unsupported", "this file type is not supported")
 	}
-	sha, size, err := s.storeFile(r)
+	sha, size, release, err := s.storeFile(r)
 	if err != nil {
 		return nil, err
 	}
@@ -600,6 +616,7 @@ func (s *Service) Upload(ctx context.Context, orbitID, libraryID, actor, name st
 	now := s.opt.Now().UnixMilli()
 	_, err = s.db.W.ExecContext(ctx, `INSERT INTO documents(id, library_id, orbit_id, name, size, sha256, status, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`, id, libraryID, orbitID, name, size, sha, actor, now, now)
+	release()
 	if err != nil {
 		return nil, err
 	}

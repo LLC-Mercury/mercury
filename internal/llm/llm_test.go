@@ -1,15 +1,18 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func collect(t *testing.T, p Provider, req Request) (string, Usage, error) {
@@ -246,5 +249,15 @@ func TestModelPricesFromList(t *testing.T) {
 	}
 	if got["c"] != nil || got["d"] != nil {
 		t.Fatal("prices in other currencies or missing prices must be left out")
+	}
+}
+
+// A long provider message in Russian is cut on a character boundary.
+func TestReadErrorKeepsUTF8(t *testing.T) {
+	body, _ := json.Marshal(map[string]any{"error": map[string]any{"message": "!" + strings.Repeat("ошибка ", 100)}})
+	err := readError(&http.Response{StatusCode: 400, Body: io.NopCloser(bytes.NewReader(body))})
+	var pe *ProviderError
+	if !errors.As(err, &pe) || !strings.HasPrefix(pe.Message, "!ошибка") || !utf8.ValidString(pe.Message) {
+		t.Fatalf("message %q", err)
 	}
 }

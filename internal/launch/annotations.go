@@ -155,6 +155,7 @@ type Match struct {
 type annotationSet struct {
 	site    Site
 	entries []annotationEntry
+	stamp   string // annotationStamp at load time
 }
 
 type annotationEntry struct {
@@ -167,41 +168,76 @@ type annotationEntry struct {
 func (s *Service) forget(appID string) {
 	s.mu.Lock()
 	delete(s.cache, appID)
+	s.gens[appID]++
 	s.mu.Unlock()
 }
 
+// annotationStamp changes whenever the app's ready answers or settings do,
+// also when another process made the edit: count and newest updated_at of the
+// annotations plus the settings row's updated_at. Both lookups use indexes.
+func (s *Service) annotationStamp(ctx context.Context, appID string) (string, error) {
+	var stamp string
+	err := s.db.R.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) || ':' || IFNULL(MAX(updated_at), 0) FROM annotations WHERE app_id = ?1) || ':' ||
+		IFNULL((SELECT updated_at FROM sites WHERE app_id = ?1), 0)`, appID).Scan(&stamp)
+	return stamp, err
+}
+
 func (s *Service) annotationSet(ctx context.Context, appID string) (*annotationSet, error) {
+	stamp, err := s.annotationStamp(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
-	set := s.cache[appID]
+	set, gen := s.cache[appID], s.gens[appID]
 	s.mu.Unlock()
-	if set != nil {
+	if set != nil && set.stamp == stamp {
 		return set, nil
 	}
-	set = &annotationSet{site: s.SiteOf(ctx, appID)}
+	// The stamp is read before the rows: an edit in between leaves the set
+	// newer than its stamp, so the next use reloads; it is never older.
+	set = &annotationSet{stamp: stamp}
+	if set.site, err = s.site(ctx, appID); err != nil {
+		return nil, err // nothing is cached: the next request tries again
+	}
 	if set.site.Annotations.Enabled {
-		rows, err := s.db.R.QueryContext(ctx, `SELECT id, question, answer FROM annotations WHERE app_id = ? LIMIT ?`, appID, maxAnnotations)
-		if err != nil {
+		if set.entries, err = s.loadAnnotations(ctx, appID); err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var id, q, a string
-			if err := rows.Scan(&id, &q, &a); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			e := annotationEntry{id: id, answer: a, norm: normalize(q)}
-			e.grams, e.length = trigrams(e.norm)
-			set.entries = append(set.entries, e)
-		}
-		rows.Close()
+	}
+	if s.afterLoad != nil {
+		s.afterLoad()
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gens[appID] != gen {
+		return set, nil // edited while loading: serve once, don't keep it
+	}
 	if len(s.cache) > 1000 {
 		s.cache = map[string]*annotationSet{}
 	}
 	s.cache[appID] = set
-	s.mu.Unlock()
 	return set, nil
+}
+
+func (s *Service) loadAnnotations(ctx context.Context, appID string) ([]annotationEntry, error) {
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, question, answer FROM annotations WHERE app_id = ? LIMIT ?`, appID, maxAnnotations)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []annotationEntry
+	for rows.Next() {
+		var id, q, a string
+		if err := rows.Scan(&id, &q, &a); err != nil {
+			return nil, err
+		}
+		e := annotationEntry{id: id, answer: a, norm: normalize(q)}
+		e.grams, e.length = trigrams(e.norm)
+		out = append(out, e)
+	}
+	// A list cut short by an error must not be cached as the whole list.
+	return out, rows.Err()
 }
 
 // MatchAnnotation finds the ready answer whose question is closest to query,

@@ -8,6 +8,7 @@ import (
 
 	"mercury/internal/identity"
 	"mercury/internal/library/meta"
+	"mercury/internal/llm"
 )
 
 func TestAnswersWithLibraryPassages(t *testing.T) {
@@ -116,5 +117,22 @@ func TestKnowledgeFilter(t *testing.T) {
 	saved, err := e.svc.UpdateAssistant(ctx, e.orbit, e.owner, a.ID, "Bot", Config{CredentialID: cred.ID, Model: "echo-1", Knowledge: k})
 	if err != nil || saved.Config.Knowledge.Filter != nil {
 		t.Fatalf("empty filter: %+v %v", saved.Config.Knowledge, err)
+	}
+}
+
+// A short follow-up after a long message is still in its own search: the
+// library keeps only the first 2000 characters of a query.
+func TestKnowledgeFollowUpKeepsQuestion(t *testing.T) {
+	e := setup(t)
+	var got string
+	e.svc.SetRetriever(func(_ context.Context, _ string, o RetrieveOptions) ([]Citation, error) {
+		got = o.Query
+		return nil, nil
+	})
+	hist := []llm.Message{{Role: "user", Content: strings.Repeat("длинное письмо ", 300)}, {Role: "assistant", Content: "Понял."}}
+	e.svc.knowledge(context.Background(), e.orbit, Knowledge{Libraries: []string{"lib1"}}, "а сколько стоит доставка?", hist)
+	if r := []rune(got); len(r) > maxSearchQuery || !strings.HasPrefix(got, "а сколько стоит доставка?") ||
+		!strings.Contains(got, "длинное письмо") {
+		t.Fatalf("searched with %d chars: %.80q...", len(r), got)
 	}
 }

@@ -683,6 +683,8 @@ type crawlSink interface {
 	// failed keeps the page's document: it may be back next time
 	failed(ref string)
 	skipped()
+	// heartbeat is called for every URL taken off the queue
+	heartbeat(ctx context.Context) error
 }
 
 type crawlItem struct {
@@ -723,6 +725,9 @@ func (c *crawler) crawl(ctx context.Context, sink crawlSink) error {
 	saved := map[string]bool{}
 	for fetchedPages := 0; len(queue) > 0 && fetchedPages < c.cfg.MaxPages; {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := sink.heartbeat(ctx); err != nil {
 			return err
 		}
 		it := queue[0]

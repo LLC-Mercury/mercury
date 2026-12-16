@@ -160,9 +160,11 @@ func run(args []string) error {
 		if err := sched.Add("maintenance.cleanup", "@every 1h", "maintenance.cleanup", nil); err != nil {
 			return err
 		}
-		wg.Add(5)
+		wg.Add(6)
 		go func() { defer wg.Done(); queue.Run(ctx, cfg.Workers) }()
 		go func() { defer wg.Done(); librarySvc.RunSources(ctx) }()
+		// Documents and sources a shutdown or crash left mid-work.
+		go func() { defer wg.Done(); librarySvc.RunRecovery(ctx, 10*time.Minute) }()
 		go func() { defer wg.Done(); sched.Run(ctx) }()
 		go func() { defer wg.Done(); triggerSvc.Run(ctx) }()
 		go func() { defer wg.Done(); flowSvc.RunWaits(ctx) }()

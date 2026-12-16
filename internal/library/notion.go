@@ -33,6 +33,7 @@ type notionClient struct {
 	base, token string
 	http        *http.Client
 	pace        *pacer
+	beat        func(context.Context) error // called before each request; may be nil
 }
 
 // notion is a client for one token. Notion allows about three requests a
@@ -89,6 +90,11 @@ func (n *notionClient) call(ctx context.Context, method, path string, body, out 
 		payload, _ = json.Marshal(body)
 	}
 	for attempt := 0; ; attempt++ {
+		if n.beat != nil {
+			if err := n.beat(ctx); err != nil {
+				return err
+			}
+		}
 		if err := n.pace.wait(ctx); err != nil {
 			return err
 		}
@@ -825,6 +831,7 @@ func (s *Service) syncNotion(ctx context.Context, run *syncRun) error {
 		return err
 	}
 	n := s.notion(token)
+	n.beat = run.heartbeat
 	pages, err := n.collect(ctx, cfg)
 	if err != nil {
 		return err

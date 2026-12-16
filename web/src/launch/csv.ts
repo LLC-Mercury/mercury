@@ -45,7 +45,12 @@ export function toRecords(rows: string[][]): Record<string, string>[] {
 }
 
 export function toCSV(head: string[], rows: string[][]): string {
-  const esc = (v: string) => (/[",;\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+  // a cell that starts like a formula gets a leading apostrophe, so a spreadsheet shows it as text
+  const safe = (v: string) => (/^[=+\-@\t\r]/.test(v) ? `'${v}` : v);
+  const esc = (raw: string) => {
+    const v = safe(raw);
+    return /[",;\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+  };
   return "﻿" + [head, ...rows].map((r) => r.map(esc).join(",")).join("\r\n") + "\r\n";
 }
 

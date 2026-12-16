@@ -323,6 +323,18 @@ func clip(s string, n int) string {
 	return string([]rune(s)[:n])
 }
 
+// cutBytes keeps at most n bytes of s without splitting a character, so a
+// cut Russian message stays valid UTF-8.
+func cutBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 func (s *Service) cachedPairs(ctx context.Context, orbitID, key string, hashes []string) (map[string][]qaPair, error) {
 	found := map[string][]qaPair{}
 	for start := 0; start < len(hashes); start += 500 {
@@ -472,7 +484,7 @@ func (s *Service) ImportQA(ctx context.Context, orbitID, libraryID, actor, name 
 	if _, err := ParseQA(data); err != nil {
 		return nil, err
 	}
-	sha, size, err := s.storeFile(bytes.NewReader(data))
+	sha, size, release, err := s.storeFile(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
@@ -480,6 +492,7 @@ func (s *Service) ImportQA(ctx context.Context, orbitID, libraryID, actor, name 
 	now := s.opt.Now().UnixMilli()
 	_, err = s.db.W.ExecContext(ctx, `INSERT INTO documents(id, library_id, orbit_id, name, size, sha256, status, kind, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`, id, libraryID, orbitID, name, size, sha, kindQA, actor, now, now)
+	release()
 	if err != nil {
 		return nil, err
 	}

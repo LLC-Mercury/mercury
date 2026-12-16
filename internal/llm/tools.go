@@ -75,7 +75,16 @@ type callBuilder struct {
 	args  []strings.Builder
 }
 
+// maxStreamCalls bounds the call index a stream may name: a negative one
+// would panic and a huge one would allocate a slot for every index below it.
+const maxStreamCalls = 64
+
+// at returns call i; an out-of-range index gets a throwaway call that done
+// never sees.
 func (b *callBuilder) at(i int) *ToolCall {
+	if i < 0 || i >= maxStreamCalls {
+		return &ToolCall{}
+	}
 	for len(b.calls) <= i {
 		b.calls = append(b.calls, &ToolCall{})
 		b.args = append(b.args, strings.Builder{})
@@ -84,6 +93,9 @@ func (b *callBuilder) at(i int) *ToolCall {
 }
 
 func (b *callBuilder) addArgs(i int, s string) {
+	if i < 0 || i >= maxStreamCalls {
+		return
+	}
 	b.at(i)
 	b.args[i].WriteString(s)
 }

@@ -305,14 +305,15 @@ type Turn struct {
 
 // LogFilter narrows the logs.
 type LogFilter struct {
-	AppID  string
-	Source string // console, web, api, mcp, trigger, agent
-	Rating string // like, dislike, rated
-	Status string // error
-	Query  string
-	Since  int64 // unix ms; 0 means no lower bound
-	Before int64 // unix ms cursor; 0 means now
-	Limit  int
+	AppID    string
+	Source   string // console, web, api, mcp, trigger, agent
+	Rating   string // like, dislike, rated
+	Status   string // error
+	Query    string
+	Since    int64  // unix ms; 0 means no lower bound
+	Before   int64  // unix ms cursor; 0 means now
+	BeforeID string // id of the last turn shown, so turns sharing Before's millisecond are not skipped
+	Limit    int
 }
 
 const turnsFrom = `(
@@ -360,7 +361,12 @@ func (s *Service) turns(ctx context.Context, orbitID string, f LogFilter, full b
 	if f.Since > 0 {
 		where, args = append(where, "t.at >= ?"), append(args, f.Since)
 	}
-	if f.Before > 0 {
+	switch {
+	case f.Before > 0 && f.BeforeID != "":
+		// Compound cursor: the order below is (at, id), so rows sharing the
+		// boundary millisecond continue after the last id shown.
+		where, args = append(where, "(t.at < ? OR (t.at = ? AND t.id < ?))"), append(args, f.Before, f.Before, f.BeforeID)
+	case f.Before > 0:
 		where, args = append(where, "t.at < ?"), append(args, f.Before)
 	}
 	answer := "substr(t.answer, 1, 400)"
@@ -374,7 +380,7 @@ func (s *Service) turns(ctx context.Context, orbitID string, f LogFilter, full b
 	args = append(args, limit)
 	return s.db.R.QueryContext(ctx, `SELECT t.id, t.app_id, t.app_name, t.kind, t.conv, t.source, t.who, t.query, t.inputs, `+answer+`,
 		t.status, t.error, t.tin, t.tout, t.cost, t.lat, t.ann, t.at, COALESCE(fb.rating, 0), COALESCE(fb.comment, '')
-		FROM `+turnsFrom+` WHERE `+strings.Join(where, " AND ")+` ORDER BY t.at DESC LIMIT ?`, args...)
+		FROM `+turnsFrom+` WHERE `+strings.Join(where, " AND ")+` ORDER BY t.at DESC, t.id DESC LIMIT ?`, args...)
 }
 
 func scanTurn(rows *sql.Rows) (Turn, error) {
@@ -447,6 +453,15 @@ func (s *Service) Conversation(ctx context.Context, orbitID, actor, convID strin
 	return out, nil
 }
 
+// csvText keeps a spreadsheet from running text as a formula: a cell that
+// starts with = + - @ tab or CR gets a leading apostrophe.
+func csvText(v string) string {
+	if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+		return "'" + v
+	}
+	return v
+}
+
 // Export writes the turns of the last days as CSV or JSON Lines.
 func (s *Service) Export(ctx context.Context, orbitID, actor string, f LogFilter, days int, format string, w io.Writer) error {
 	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
@@ -487,9 +502,9 @@ func (s *Service) Export(ctx context.Context, orbitID, actor string, f LogFilter
 		if t.Cost != nil {
 			cost = strconv.FormatFloat(*t.Cost, 'f', 6, 64)
 		}
-		if err := cw.Write([]string{t.CreatedAt.UTC().Format(time.RFC3339), t.AppName, t.Kind, t.Source, t.User, t.ConversationID, t.Inputs,
-			t.Query, t.Answer, t.Status, t.Error, strconv.FormatInt(t.TokensIn, 10), strconv.FormatInt(t.TokensOut, 10), cost,
-			strconv.FormatInt(t.LatencyMS, 10), strconv.Itoa(t.Rating), t.Comment, strconv.FormatBool(t.Annotated)}); err != nil {
+		if err := cw.Write([]string{t.CreatedAt.UTC().Format(time.RFC3339), csvText(t.AppName), t.Kind, t.Source, csvText(t.User), t.ConversationID, csvText(t.Inputs),
+			csvText(t.Query), csvText(t.Answer), t.Status, csvText(t.Error), strconv.FormatInt(t.TokensIn, 10), strconv.FormatInt(t.TokensOut, 10), cost,
+			strconv.FormatInt(t.LatencyMS, 10), strconv.Itoa(t.Rating), csvText(t.Comment), strconv.FormatBool(t.Annotated)}); err != nil {
 			return err
 		}
 	}

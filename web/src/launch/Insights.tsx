@@ -304,10 +304,12 @@ function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
   const when = useMemo(() => new Intl.DateTimeFormat(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }), [lang]);
   const query = { ...filter, app, q, limit: 50 };
 
-  const load = async (before?: number) => {
+  // The cursor is the last turn shown: its time and id, so turns sharing a millisecond are not skipped.
+  const load = async (last?: Turn) => {
     setError(null);
+    const before = last ? new Date(last.created_at).getTime() : undefined;
     try {
-      const page = await launchApi.logs(orbit.id, { ...query, before });
+      const page = await launchApi.logs(orbit.id, { ...query, before, before_id: last?.id });
       setList((cur) => (before ? [...(cur ?? []), ...page] : page));
       setMore(page.length === 50);
     } catch (e) {
@@ -376,7 +378,7 @@ function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
         </ul>
       )}
       {more && list && (
-        <button className="btn btn-quiet" onClick={() => load(new Date(list[list.length - 1].created_at).getTime())}>
+        <button className="btn btn-quiet" onClick={() => load(list[list.length - 1])}>
           {lt.more}
         </button>
       )}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"mercury/internal/library/meta"
 	"mercury/internal/llm"
@@ -61,6 +62,9 @@ func (s *Service) SetRetriever(r Retriever) { s.retriever = r }
 // maxStoredExcerpt bounds a citation kept with a message.
 const maxStoredExcerpt = 1200
 
+// maxSearchQuery is how much of a query library search reads.
+const maxSearchQuery = 2000
+
 // knowledge searches the assistant's libraries and returns text to append
 // to the system prompt, with the citations it refers to. A failed search
 // never blocks the answer.
@@ -69,11 +73,15 @@ func (s *Service) knowledge(ctx context.Context, orbitID string, k Knowledge, qu
 		return "", nil
 	}
 	search := query
-	// A short follow-up ("and how much is it?") is searched with the previous question.
+	// A short follow-up ("and how much is it?") is searched with the previous
+	// question. The follow-up goes first and the previous one is trimmed, as
+	// library search keeps only the first maxSearchQuery characters.
 	if len(strings.Fields(query)) < 6 {
 		for i := len(hist) - 1; i >= 0; i-- {
 			if hist[i].Role == "user" {
-				search = hist[i].Content + "\n" + query
+				if room := maxSearchQuery - utf8.RuneCountInString(query) - 1; room > 0 {
+					search = query + "\n" + truncateRunes(hist[i].Content, room)
+				}
 				break
 			}
 		}

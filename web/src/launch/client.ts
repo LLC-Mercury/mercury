@@ -120,7 +120,7 @@ export type Turn = {
   annotated?: boolean;
   created_at: string;
 };
-export type LogQuery = { app?: string; source?: string; rating?: string; status?: string; q?: string; before?: number; limit?: number };
+export type LogQuery = { app?: string; source?: string; rating?: string; status?: string; q?: string; before?: number; before_id?: string; limit?: number };
 
 export type BlueprintWarning = { what: string; name: string; kind?: string; matched_name?: string };
 export type ImportResult = { kind: AppKind; id: string; name: string; warnings: BlueprintWarning[] };
