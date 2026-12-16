@@ -172,7 +172,7 @@ func run(args []string) error {
 		public:  egress.NewClient(egress.Options{RootCAs: roots})}, flow.Options{Log: log, PublicURL: cfg.PublicURL, Notifier: waitNotifier,
 		OutputsDir: filepath.Join(cfg.DataDir, "flow-outputs")})
 	flowTools.flows = flowSvc
-	registerMaintenance(queue, ids, launchSvc, flowSvc, log)
+	registerMaintenance(queue, ids, launchSvc, flowSvc, connectorSvc, log)
 	triggerSvc := trigger.New(db, keys, ids, flowSvc, queue, trigger.Options{Log: log})
 	queue.Register(trigger.JobKind, triggerSvc.HandleJob)
 	// A triggered run that waited for a person finishes later: the trigger
@@ -276,7 +276,7 @@ func run(args []string) error {
 	return nil
 }
 
-func registerMaintenance(q *jobs.Queue, ids *identity.Service, launchSvc *launch.Service, flowSvc *flow.Service, log *slog.Logger) {
+func registerMaintenance(q *jobs.Queue, ids *identity.Service, launchSvc *launch.Service, flowSvc *flow.Service, connectorSvc *connector.Service, log *slog.Logger) {
 	q.Register("maintenance.cleanup", func(ctx context.Context, _ jobs.Job) error {
 		jobsDeleted, err := q.Cleanup(ctx, 7*24*time.Hour)
 		if err != nil {
@@ -295,7 +295,11 @@ func registerMaintenance(q *jobs.Queue, ids *identity.Service, launchSvc *launch
 		if err != nil {
 			return err
 		}
-		log.Info("maintenance cleanup", "jobs_deleted", jobsDeleted, "sessions_deleted", sessions, "logs_deleted", logs, "output_files_deleted", outputs)
+		plugins, err := connectorSvc.SweepPlugins(ctx)
+		if err != nil {
+			return err
+		}
+		log.Info("maintenance cleanup", "plugin_files_deleted", plugins, "jobs_deleted", jobsDeleted, "sessions_deleted", sessions, "logs_deleted", logs, "output_files_deleted", outputs)
 		return nil
 	})
 }
