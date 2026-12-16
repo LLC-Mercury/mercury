@@ -359,8 +359,9 @@ func (s *Service) resume(runID string) error {
 	var stateJSON string
 	var graphJSON, versionID, endUser sql.NullString
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
-		r, err := tx.ExecContext(ctx, `UPDATE flow_runs SET status = 'running' WHERE id = ? AND status = 'waiting'
-			AND EXISTS (SELECT 1 FROM flow_waits WHERE run_id = ? AND status IN ('answered', 'expired') AND resumed_at IS NULL)`, runID, runID)
+		r, err := tx.ExecContext(ctx, `UPDATE flow_runs SET status = 'running', lease_until = ? WHERE id = ? AND status = 'waiting'
+			AND EXISTS (SELECT 1 FROM flow_waits WHERE run_id = ? AND status IN ('answered', 'expired') AND resumed_at IS NULL)`,
+			s.now().Add(runLease).UnixMilli(), runID, runID)
 		if err != nil {
 			return err
 		}
@@ -761,8 +762,10 @@ func (s *Service) RunWaits(ctx context.Context) {
 
 // TickWaits does one round of RunWaits. Several replicas may call it: a
 // compare-and-set on a wait's status lets exactly one of them expire it,
-// and one on the run's status lets exactly one resume it.
+// and one on the run's status lets exactly one resume it. It also marks runs
+// whose lease ran out as interrupted.
 func (s *Service) TickWaits(ctx context.Context) {
+	s.interruptLost(ctx)
 	now := s.now().UnixMilli()
 	rows, err := s.db.R.QueryContext(ctx, `SELECT id FROM flow_waits WHERE status = 'waiting' AND expires_at <= ? ORDER BY expires_at LIMIT 200`, now)
 	if err != nil {

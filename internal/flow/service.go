@@ -87,6 +87,9 @@ type Service struct {
 	sem    chan struct{}
 	mu     sync.Mutex
 	active map[string]*activeRun
+	// renewing tells whether renewLeases runs; leaseEvery is how often.
+	renewing   bool
+	leaseEvery time.Duration
 
 	notifier  Notifier
 	publicURL string
@@ -107,6 +110,15 @@ type activeRun struct {
 	cancel func()
 }
 
+// A running run holds a lease in the database, renewed while it runs. A run
+// whose lease ran out lost its process (a restart, a crash) and is marked
+// interrupted; one still leased may run in another process on the same
+// database.
+const (
+	runLease      = 2 * time.Minute
+	runLeaseRenew = 30 * time.Second
+)
+
 // errStopRequested is the cause of a run's context when someone stopped it.
 var errStopRequested = errors.New("the run was stopped")
 
@@ -116,6 +128,10 @@ var errStopRequested = errors.New("the run was stopped")
 func (s *Service) register(runID string, a *activeRun) {
 	s.mu.Lock()
 	s.active[runID] = a
+	if !s.renewing {
+		s.renewing = true
+		go s.renewLeases()
+	}
 	s.mu.Unlock()
 }
 
@@ -144,7 +160,7 @@ type Options struct {
 	WaitTick time.Duration
 }
 
-// New creates the service and marks runs cut off by a restart as
+// New creates the service and marks runs whose lease ran out as
 // interrupted. Runs that wait for a person are kept: they live in the
 // database, not in memory.
 func New(db *store.DB, roles Roles, svc Services, o Options) *Service {
@@ -161,37 +177,108 @@ func New(db *store.DB, roles Roles, svc Services, o Options) *Service {
 		o.WaitTick = 5 * time.Second
 	}
 	s := &Service{db: db, roles: roles, svc: svc, log: o.Log, now: o.Now,
-		sem: make(chan struct{}, o.MaxRuns), active: map[string]*activeRun{},
+		sem: make(chan struct{}, o.MaxRuns), active: map[string]*activeRun{}, leaseEvery: runLeaseRenew,
 		notifier: o.Notifier, publicURL: strings.TrimRight(o.PublicURL, "/"), waitTick: o.WaitTick}
-	// A run cut off while it went on after an answer may have other waits
-	// open: they close with it.
-	err := db.Tx(context.Background(), func(tx *sql.Tx) error {
-		now := o.Now().UnixMilli()
-		if _, err := tx.Exec(`UPDATE flow_waits SET status = 'cancelled' WHERE status = 'waiting'
-			AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`UPDATE node_runs SET status = 'stopped' WHERE status = 'waiting'
-			AND run_id IN (SELECT id FROM flow_runs WHERE status = 'running')`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM flow_run_state WHERE run_id IN (SELECT id FROM flow_runs WHERE status = 'running')`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(`UPDATE flow_runs SET status = 'interrupted', error = 'the server restarted during the run',
-			finished_at = ? WHERE status = 'running'`, now)
-		return err
-	})
-	if err != nil {
-		o.Log.Warn("flows: marking interrupted runs", "err", err)
-	}
+	s.interruptLost(context.Background())
 	return s
+}
+
+// interruptLost marks running runs whose lease ran out as interrupted. A run
+// cut off while it went on after an answer may have other waits open: they
+// close with it. OnFinish hears about each run. Runs of this process are
+// skipped: their lease is renewed while they run.
+func (s *Service) interruptLost(ctx context.Context) {
+	now := s.now().UnixMilli()
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, orbit_id, flow_id, source, COALESCE(end_user, '') FROM flow_runs
+		WHERE status = 'running' AND (lease_until IS NULL OR lease_until < ?) LIMIT 200`, now)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("flows: finding interrupted runs", "err", err)
+		}
+		return
+	}
+	var lost []*runMeta
+	for rows.Next() {
+		m := &runMeta{}
+		if rows.Scan(&m.runID, &m.orbitID, &m.flowID, &m.source, &m.endUser) == nil {
+			lost = append(lost, m)
+		}
+	}
+	rows.Close()
+	const msg = "the server stopped during the run"
+	for _, m := range lost {
+		s.mu.Lock()
+		_, own := s.active[m.runID]
+		s.mu.Unlock()
+		if own {
+			continue
+		}
+		done := false
+		err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+			// Compared again: the owner may have renewed the lease meanwhile.
+			r, err := tx.ExecContext(ctx, `UPDATE flow_runs SET status = 'interrupted', error = ?, finished_at = ?, lease_until = NULL
+				WHERE id = ? AND status = 'running' AND (lease_until IS NULL OR lease_until < ?)`, msg, now, m.runID, now)
+			if err != nil {
+				return err
+			}
+			if n, _ := r.RowsAffected(); n == 0 {
+				return nil
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE flow_waits SET status = 'cancelled' WHERE run_id = ? AND status = 'waiting'`, m.runID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE node_runs SET status = 'stopped' WHERE run_id = ? AND status = 'waiting'`, m.runID); err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, `DELETE FROM flow_run_state WHERE run_id = ?`, m.runID)
+			done = err == nil
+			return err
+		})
+		if err != nil {
+			if ctx.Err() == nil {
+				s.log.Warn("flows: marking an interrupted run", "run", m.runID, "err", err)
+			}
+			return
+		}
+		if done {
+			s.ended(m, &RunResult{RunID: m.runID, Status: "interrupted", Error: msg, Outputs: map[string]any{}})
+		}
+	}
+}
+
+// renewLeases keeps the leases of this process's runs fresh while any run
+// is active, and stops when none is.
+func (s *Service) renewLeases() {
+	t := time.NewTicker(s.leaseEvery)
+	defer t.Stop()
+	for range t.C {
+		until := s.now().Add(runLease).UnixMilli()
+		s.mu.Lock()
+		if len(s.active) == 0 {
+			s.renewing = false
+			s.mu.Unlock()
+			return
+		}
+		args := []any{until}
+		for id := range s.active {
+			args = append(args, id)
+		}
+		s.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, err := s.db.W.ExecContext(ctx, `UPDATE flow_runs SET lease_until = ? WHERE status = 'running' AND id IN (?`+
+			strings.Repeat(", ?", len(args)-2)+`)`, args...)
+		cancel()
+		if err != nil {
+			s.log.Warn("flows: renewing run leases", "err", err)
+		}
+	}
 }
 
 // OnFinish registers fn to hear about runs that went on after waiting for a
 // person: each later part of such a run ends with fn (finished, failed,
 // stopped, or waiting again). The first part's result goes to whoever
-// started the run, as always.
+// started the run, as always. fn also hears about runs marked interrupted
+// because the process running them was gone.
 func (s *Service) OnFinish(fn func(RunEnd)) {
 	s.mu.Lock()
 	s.onFinish = append(s.onFinish, fn)
@@ -739,8 +826,9 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO flow_runs(id, flow_id, orbit_id, version_id, conversation_id, source, account_id, end_user, status, query, inputs_json, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`, runID, id, orbitID, versionID, conv, in.Source, account, endUser, query, string(inJSON), started.UnixMilli())
+		_, err := tx.ExecContext(ctx, `INSERT INTO flow_runs(id, flow_id, orbit_id, version_id, conversation_id, source, account_id, end_user, status, query, inputs_json, created_at, lease_until)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`, runID, id, orbitID, versionID, conv, in.Source, account, endUser, query, string(inJSON), started.UnixMilli(),
+			started.Add(runLease).UnixMilli())
 		return err
 	})
 	if err != nil {
@@ -890,7 +978,8 @@ func (s *Service) execute(ctx context.Context, m *runMeta, rs *runState, root *s
 	return res
 }
 
-// finish writes a run's final state; res.ElapsedMS is already set.
+// finish writes a run's final state; res.ElapsedMS is already set. A run
+// another process marked interrupted (its lease ran out) stays so.
 func (s *Service) finish(runID string, res *RunResult) {
 	out, _ := json.Marshal(clip(res.Outputs, 64<<10))
 	var cost any
@@ -900,7 +989,8 @@ func (s *Service) finish(runID string, res *RunResult) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, err := s.db.W.ExecContext(ctx, `UPDATE flow_runs SET status = ?, outputs_json = ?, answer = ?, error = ?, error_node = ?,
-		tokens_in = ?, tokens_out = ?, cost_micros = ?, steps = ?, elapsed_ms = ?, finished_at = ? WHERE id = ?`,
+		tokens_in = ?, tokens_out = ?, cost_micros = ?, steps = ?, elapsed_ms = ?, finished_at = ?, lease_until = NULL
+		WHERE id = ? AND status IN ('running', 'waiting')`,
 		res.Status, string(out), res.Answer, res.Error, res.ErrorNode, res.Usage.InputTokens, res.Usage.OutputTokens, cost,
 		res.Steps, res.ElapsedMS, s.now().UnixMilli(), runID)
 	if err != nil {
