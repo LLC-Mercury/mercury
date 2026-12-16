@@ -17,9 +17,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, type Flow, type FlowEdge, type FlowGraph, type FlowIssue, type FlowNode, type FlowVersion, type Orbit, type Provider } from "../api";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
-import { autoLayout, edgeId, handlesOf, KINDS, kindOf, LOOP_PAD, newNodeId, NODE_W, sortForCanvas } from "./model";
+import { autoLayoutAsync } from "./layout";
+import { edgeId, handlesOf, KINDS, kindOf, LOOP_PAD, newNodeId, NODE_W, sortForCanvas } from "./model";
 import { Glyph, nodeTypes, type NoteData, type RunMark, type StepData } from "./NodeCard";
 import { NodePanel } from "./NodePanel";
+import { VersionCompare } from "./VersionCompare";
 import { ApiKeys, type KeyOps } from "../pages/Access";
 import { RunPanel, type RunView } from "./RunPanel";
 import { fieldLabel, useFlowText } from "./strings";
@@ -513,8 +515,12 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
     setSelected(new Set([id]));
   };
 
-  const tidy = () => {
-    commit(autoLayout(latest.current.graph));
+  const tidy = async () => {
+    const before = latest.current.graph;
+    const laid = await autoLayoutAsync(before);
+    // Someone edited while the worker was busy: the layout is of an older graph, leave it.
+    if (latest.current.graph !== before) return;
+    commit(laid);
     requestAnimationFrame(() => rf.fitView({ padding: 0.2, maxZoom: 1, duration: 300 }));
   };
 
@@ -798,7 +804,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
             )}
             {menu === "triggers" && <Triggers orbitId={orbit.id} flow={flow} graph={graph} canEdit={canEdit} />}
             {menu === "api" && <FlowApi orbitId={orbit.id} flow={flow} graph={graph} canEdit={canEdit} />}
-            {menu === "versions" && <Versions orbitId={orbit.id} flowId={flowId} canEdit={canEdit} onRestore={(f) => {
+            {menu === "versions" && <Versions orbitId={orbit.id} flowId={flowId} canEdit={canEdit} draft={graph} onRestore={(f) => {
               setMenu(null);
               past.current = [...past.current, latest.current.graph];
               setGraph(normalize(f.graph));
@@ -843,6 +849,9 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
                 onRename={renameNode}
                 onDelete={() => removeItems([one.id], [])}
                 onDuplicate={duplicate}
+                flowId={flowId}
+                view={view}
+                beforeRun={beforeRun}
               />
             ) : (
               <RunPanel
@@ -864,34 +873,46 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
   );
 }
 
-function Versions({ orbitId, flowId, canEdit, onRestore }: { orbitId: string; flowId: string; canEdit: boolean; onRestore: (f: Flow) => void }) {
+function Versions({ orbitId, flowId, canEdit, draft, onRestore }: { orbitId: string; flowId: string; canEdit: boolean; draft: FlowGraph; onRestore: (f: Flow) => void }) {
   const ft = useFlowText();
   const { t, lang } = useI18n();
   const [list, setList] = useState<FlowVersion[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [compare, setCompare] = useState<string | null>(null);
   const when = new Intl.DateTimeFormat(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   useEffect(() => {
     api.flowVersions(orbitId, flowId).then(setList, (e) => setError(errorText(t, e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orbitId, flowId]);
   return (
-    <m.div className="flow-pop versions" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.15 }}>
+    <m.div className="flow-pop versions" data-compare={compare !== null || undefined} initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.15 }}>
       {error && <p className="form-error">{error}</p>}
-      {list && list.length === 0 && <p className="muted">{ft.noVersions}</p>}
-      <ul>
-        {list?.map((v) => (
-          <li key={v.id}>
-            <span>
-              <strong>v{v.number}</strong> <span className="muted">{when.format(new Date(v.published_at))}</span>
-            </span>
-            {canEdit && (
-              <button className="btn-text" onClick={() => api.restoreFlow(orbitId, flowId, v.id).then(onRestore, (e) => setError(errorText(t, e)))}>
-                {ft.restore}
-              </button>
-            )}
-          </li>
-        ))}
-      </ul>
+      {compare !== null && list ? (
+        <VersionCompare orbitId={orbitId} flowId={flowId} versions={list} draft={draft} initialFrom={compare} onBack={() => setCompare(null)} />
+      ) : (
+        <>
+          {list && list.length === 0 && <p className="muted">{ft.noVersions}</p>}
+          <ul>
+            {list?.map((v) => (
+              <li key={v.id}>
+                <span>
+                  <strong>v{v.number}</strong> <span className="muted">{when.format(new Date(v.published_at))}</span>
+                </span>
+                <span className="versions-actions">
+                  <button className="btn-text" onClick={() => setCompare(v.id)}>
+                    {ft.compare}
+                  </button>
+                  {canEdit && (
+                    <button className="btn-text" onClick={() => api.restoreFlow(orbitId, flowId, v.id).then(onRestore, (e) => setError(errorText(t, e)))}>
+                      {ft.restore}
+                    </button>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </m.div>
   );
 }

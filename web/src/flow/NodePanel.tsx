@@ -6,6 +6,8 @@ import { ToolsPicker } from "../pages/ToolsPicker";
 import { outputsOf, variablesFor, type Var } from "./model";
 import { Glyph } from "./NodeCard";
 import { RefField, VarsContext } from "./RefField";
+import type { RunView } from "./RunPanel";
+import { StepRun } from "./StepRun";
 import { fieldLabel, useFlowText, type FlowText } from "./strings";
 
 type D = Record<string, unknown>;
@@ -28,8 +30,11 @@ export function NodePanel(props: {
   onRename: (from: string, to: string) => boolean;
   onDelete: () => void;
   onDuplicate: () => void;
+  flowId: string;
+  view: RunView;
+  beforeRun: () => Promise<boolean>;
 }) {
-  const { orbitId, providers, graph, kind, node, issues, readOnly, onChange, onRename, onDelete, onDuplicate } = props;
+  const { orbitId, providers, graph, kind, node, issues, readOnly, onChange, onRename, onDelete, onDuplicate, flowId, view, beforeRun } = props;
   const ft = useFlowText();
   const vars = useMemo(
     () => variablesFor(graph, kind, node.id, ft.sys, [ft.loopItem, ft.loopIndex]),
@@ -90,6 +95,8 @@ export function NodePanel(props: {
         {!["start", "end", "answer", "variables", "merge", "if_else", "human"].includes(node.type) && (
           <ErrorPolicy node={node} onChange={onChange} ft={ft} />
         )}
+
+        {!readOnly && <StepRun orbitId={orbitId} flowId={flowId} kind={kind} graph={graph} node={node} view={view} beforeRun={beforeRun} />}
 
         {!readOnly && node.type !== "start" && (
           <div className="panel-actions">
