@@ -215,3 +215,16 @@ func TestDisabledManagerDoesNothing(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// A relative data folder (-data ./data) still gives absolute interpreter
+// paths: Python runs in its own working folder, where a relative path would
+// point nowhere.
+func TestRelativeDataDirGivesAbsolutePaths(t *testing.T) {
+	t.Chdir(t.TempDir())
+	m := newTestManager(t, Options{DataDir: "data"})
+	for _, p := range []string{m.baseInterpreter(), m.envPython(), m.envDir()} {
+		if !filepath.IsAbs(p) {
+			t.Fatalf("%s is relative", p)
+		}
+	}
+}

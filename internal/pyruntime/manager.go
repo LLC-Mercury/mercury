@@ -120,6 +120,14 @@ func New(opt Options) (*Manager, error) {
 		tr.ResponseHeaderTimeout = 30 * time.Second
 		opt.HTTPClient = &http.Client{Transport: tr}
 	}
+	// Python processes run in their own working folders, so every path to the
+	// interpreter must be absolute: a relative data folder (-data ./data)
+	// would point nowhere from there.
+	dataDir, err := filepath.Abs(opt.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("python folder: %w", err)
+	}
+	opt.DataDir = dataDir
 	m := &Manager{opt: opt, log: opt.Log, dir: filepath.Join(opt.DataDir, "python"), state: StateNotInstalled}
 	if opt.Asset != nil {
 		m.asset, m.ok = *opt.Asset, true
