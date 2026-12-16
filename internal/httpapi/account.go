@@ -69,12 +69,29 @@ func (s *Server) deleteOrbit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var agentKeys, plugins []string
+	if s.d.Studio != nil {
+		if agentKeys, err = s.d.Studio.OrbitAgentFileKeys(ctx, orbitID); err != nil {
+			s.identityError(w, r, err)
+			return
+		}
+	}
+	if s.d.Connectors != nil {
+		if plugins, err = s.d.Connectors.OrbitPluginFiles(ctx, orbitID); err != nil {
+			s.identityError(w, r, err)
+			return
+		}
+	}
 	if err := s.d.Identity.DeleteOrbit(ctx, orbitID, me, in.Confirm); err != nil {
 		s.identityError(w, r, err)
 		return
 	}
-	// Library files and big run outputs go now. Plugin modules are shared by
-	// hash and left to the maintenance sweep, which removes the unused ones.
+	// The database is committed; now the files go, best effort (a failure is
+	// logged, never reported: the orbit is gone either way). Library files and
+	// big run outputs, agent files and plugin modules are named by rows that
+	// are gone now, so they were looked up above. Archive files and logos live
+	// under the orbit's own key prefix, so those are listed. Library files and
+	// plugin modules are shared by hash: one another orbit still uses stays.
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	if s.d.Library != nil {
@@ -82,6 +99,22 @@ func (s *Server) deleteOrbit(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.d.Flows != nil {
 		s.d.Flows.RemoveOutputs(runs)
+	}
+	if s.d.Studio != nil {
+		s.d.Studio.RemoveBlobs(cleanup, agentKeys)
+	}
+	if s.d.Connectors != nil {
+		s.d.Connectors.ReleasePlugins(cleanup, plugins)
+	}
+	if s.d.LogArchive != nil {
+		if _, err := s.d.LogArchive.PurgeOrbit(cleanup, orbitID); err != nil {
+			s.d.Log.Warn("deleting an orbit: removing its log archive files", "orbit", orbitID, "err", err)
+		}
+	}
+	if s.d.Branding != nil {
+		if _, err := s.d.Branding.PurgeOrbit(cleanup, orbitID); err != nil {
+			s.d.Log.Warn("deleting an orbit: removing its logos", "orbit", orbitID, "err", err)
+		}
 	}
 	s.d.Bus.Publish(s.orbitTopic(orbitID), "orbit.deleted", map[string]string{"id": orbitID})
 	w.WriteHeader(http.StatusNoContent)

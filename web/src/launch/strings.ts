@@ -174,6 +174,10 @@ const ru = {
   onlyErrors: "Только ошибки",
   searchLogs: "Найти в вопросах и ответах",
   noLogs: "Записей нет.",
+  archivedNote: (from: string, through: string) =>
+    `Записи с ${from} по ${through} перенесены в архив, поэтому здесь их нет. Цифры за эти дни в сводке остались.`,
+  openArchive: "Открыть архив",
+  fromArchive: "из архива",
   more: "Показать ещё",
   conversation: "Диалог",
   inputs: "Данные",
@@ -381,6 +385,10 @@ const en: typeof ru = {
   onlyErrors: "Errors only",
   searchLogs: "Search questions and answers",
   noLogs: "No records.",
+  archivedNote: (from: string, through: string) =>
+    `Records from ${from} to ${through} were moved to the archive, so they are not listed here. Their numbers are still in the summary.`,
+  openArchive: "Open the archive",
+  fromArchive: "from the archive",
   more: "Show more",
   conversation: "Conversation",
   inputs: "Inputs",

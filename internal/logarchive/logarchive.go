@@ -9,10 +9,12 @@
 // budgets, plan counters) are separate running totals, so they do not change
 // when messages leave. Feedback ratings and ready answers stay too.
 //
-// What Insights sees: its charts and logs read the live tables, so an archived
-// period shows no turns and no cost line in Insights (the cost totals of the
-// Spend page are unaffected). Each archive row keeps the counts, tokens and
-// cost of its file, shown in the archive list.
+// What Insights sees: its charts and totals add the live tables and the daily
+// summary (insight_summary), which the job writes per archive file, app and
+// source before it deletes anything, so an archived period keeps its answers,
+// runs, errors, tokens and cost. Its log list has no archived turns: it says
+// so and points to the archive. Each archive row also keeps the counts,
+// tokens and cost of its file, shown in the archive list.
 package logarchive
 
 import (
@@ -103,6 +105,9 @@ type Archive struct {
 	key     string
 }
 
+// archivePrefix is where every archive file lives: log-archives/<orbit>/.
+const archivePrefix = "log-archives/"
+
 // Service archives logs.
 type Service struct {
 	db    *store.DB
@@ -126,6 +131,17 @@ func New(db *store.DB, ids *identity.Service, blobs blob.Store, log *slog.Logger
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &Service{db: db, ids: ids, blobs: blobs, log: log, now: time.Now, holder: uuid.NewString()}
+}
+
+// PurgeOrbit removes the archive files of an orbit that is being deleted (the
+// log_archives rows go with the orbit). It lists the orbit's own key prefix, so
+// files whose rows are already gone are found too. Call it after the orbit's
+// deletion has committed; it returns how many files it removed.
+func (s *Service) PurgeOrbit(ctx context.Context, orbitID string) (int, error) {
+	if s.blobs == nil || orbitID == "" {
+		return 0, nil
+	}
+	return blob.DeletePrefix(ctx, s.blobs, archivePrefix+orbitID+"/")
 }
 
 func validation(field, reason, msg string) error {
@@ -371,6 +387,7 @@ func (s *Service) RunOrbit(ctx context.Context, orbitID string) (OrbitResult, er
 }
 
 func (s *Service) work(ctx context.Context, orbitID string, set Settings, res *OrbitResult) error {
+	s.backfill(ctx, orbitID) // archives older than the summary
 	if set.LiveDays > 0 {
 		// Finish what a crashed run left half done.
 		pending, err := s.pending(ctx, orbitID)
@@ -514,9 +531,13 @@ type dumper struct {
 	orbit  string
 	convs  map[string]bool
 	totals Archive
+	agg    *aggregator // the day's summary, built from the same records
 }
 
 func (d *dumper) line(kind string, data map[string]any) error {
+	if d.agg != nil {
+		d.agg.add(kind, data)
+	}
 	return d.enc.Encode(map[string]any{"kind": kind, "orbit_id": d.orbit, "data": data})
 }
 
@@ -534,7 +555,7 @@ func (s *Service) archiveDay(ctx context.Context, orbitID string, day time.Time)
 	sum, size := sha256.New(), &counter{}
 	zw, _ := gzip.NewWriterLevel(io.MultiWriter(tmp, sum, size), gzip.BestCompression)
 	zw.Name = day.Format("2006-01-02") + ".jsonl"
-	d := &dumper{enc: json.NewEncoder(zw), orbit: orbitID, convs: map[string]bool{}}
+	d := &dumper{enc: json.NewEncoder(zw), orbit: orbitID, convs: map[string]bool{}, agg: newAggregator(s.ratings(ctx))}
 	if err := s.dump(ctx, d, orbitID, lo, hi); err != nil {
 		tmp.Close()
 		return nil, 0, err
@@ -552,23 +573,35 @@ func (s *Service) archiveDay(ctx context.Context, orbitID string, day time.Time)
 		return nil, 0, nil
 	}
 
+	summary, err := d.agg.rows()
+	if err != nil {
+		return nil, 0, err
+	}
 	dayKey := day.Format("2006-01-02")
 	var part int
 	if err := s.db.R.QueryRowContext(ctx, `SELECT COALESCE(MAX(part), 0) + 1 FROM log_archives WHERE orbit_id = ? AND day = ?`, orbitID, dayKey).Scan(&part); err != nil {
 		return nil, 0, err
 	}
 	id := uuid.NewString()
-	key := fmt.Sprintf("log-archives/%s/%s-%d-%s.jsonl.gz", orbitID, dayKey, part, id[:8])
+	key := fmt.Sprintf("%s%s/%s-%d-%s.jsonl.gz", archivePrefix, orbitID, dayKey, part, id[:8])
 	if err := blob.PutFile(ctx, s.blobs, key, path); err != nil {
 		return nil, 0, err
 	}
 	a := Archive{ID: id, orbitID: orbitID, Day: dayKey, Part: part, key: key, Size: size.n, SHA256: hex.EncodeToString(sum.Sum(nil)),
 		Conversations: t.Conversations, Messages: t.Messages, FlowRuns: t.FlowRuns, NodeRuns: t.NodeRuns,
 		TokensIn: t.TokensIn, TokensOut: t.TokensOut, CostMicros: t.CostMicros, State: StatePending, CreatedAt: s.now()}
-	if _, err := s.db.W.ExecContext(ctx, `INSERT INTO log_archives(id, orbit_id, day, part, blob_key, size, sha256, conversations, messages, flow_runs,
-		node_runs, tokens_in, tokens_out, cost_micros, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, orbitID, a.Day, a.Part, a.key, a.Size, a.SHA256, a.Conversations, a.Messages, a.FlowRuns, a.NodeRuns, a.TokensIn, a.TokensOut,
-		a.CostMicros, a.State, a.CreatedAt.UnixMilli()); err != nil {
+	// The archive is listed and its numbers saved in one transaction, before any
+	// row is deleted: a retry either finds both or neither.
+	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO log_archives(id, orbit_id, day, part, blob_key, size, sha256, conversations, messages, flow_runs,
+			node_runs, tokens_in, tokens_out, cost_micros, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			a.ID, orbitID, a.Day, a.Part, a.key, a.Size, a.SHA256, a.Conversations, a.Messages, a.FlowRuns, a.NodeRuns, a.TokensIn, a.TokensOut,
+			a.CostMicros, a.State, a.CreatedAt.UnixMilli()); err != nil {
+			return err
+		}
+		return writeSummary(ctx, tx, a.ID, orbitID, a.Day, summary, false)
+	})
+	if err != nil {
 		_ = s.blobs.Delete(ctx, key)
 		return nil, 0, err
 	}
@@ -847,7 +880,15 @@ func (s *Service) purge(ctx context.Context, a Archive) (int64, error) {
 	if err := flush("flow_runs", &runs, true); err != nil {
 		return deleted, err
 	}
-	_, err = s.db.W.ExecContext(ctx, `UPDATE log_archives SET state = ? WHERE id = ?`, StateComplete, a.ID)
+	// The rows are gone from the live tables: from now on Insights reads their
+	// numbers from the summary.
+	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE insight_summary SET settled = 1 WHERE archive_id = ?`, a.ID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE log_archives SET state = ? WHERE id = ?`, StateComplete, a.ID)
+		return err
+	})
 	return deleted, err
 }
 

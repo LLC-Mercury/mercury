@@ -190,7 +190,13 @@ func (s *Server) insightLogs(w http.ResponseWriter, r *http.Request) {
 		s.launchError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+	out := map[string]any{"data": list}
+	// Days whose records were moved to the archive are not empty: say so, so the
+	// console can point to the archive.
+	if a, err := s.d.Launch.Archived(r.Context(), r.PathValue("orbitID"), accountID(r), r.URL.Query().Get("app")); err == nil && a != nil {
+		out["archived"] = a
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) insightConversation(w http.ResponseWriter, r *http.Request) {

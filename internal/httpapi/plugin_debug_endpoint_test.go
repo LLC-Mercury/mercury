@@ -22,6 +22,7 @@ type pluginEnv struct {
 	*env
 	ann, orbit string
 	wasm       []byte
+	dir        string // where the connector keeps plugin files
 }
 
 func newPluginEnv(t *testing.T) *pluginEnv {
@@ -33,6 +34,7 @@ func newPluginEnv(t *testing.T) *pluginEnv {
 	pe := &pluginEnv{wasm: wasm}
 	var kr *secrets.Keyring
 	dir := t.TempDir()
+	pe.dir = dir
 	pe.env = newEnv(t, func(d *Deps) {
 		key := make([]byte, 32)
 		rand.Read(key)

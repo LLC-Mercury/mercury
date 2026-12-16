@@ -266,6 +266,15 @@ func (s *Service) SetLogo(ctx context.Context, orbitID, actor string, data []byt
 	return s.Public(ctx, orbitID)
 }
 
+// PurgeOrbit removes every stored logo of an orbit that is being deleted (the
+// branding row goes with the orbit). Call it after the deletion has committed.
+func (s *Service) PurgeOrbit(ctx context.Context, orbitID string) (int, error) {
+	if s.blobs == nil || orbitID == "" {
+		return 0, nil
+	}
+	return blob.DeletePrefix(ctx, s.blobs, "branding/"+orbitID+"/")
+}
+
 // RemoveLogo drops the logo (owners and admins).
 func (s *Service) RemoveLogo(ctx context.Context, orbitID, actor string) (Brand, error) {
 	if err := s.admin(ctx, orbitID, actor); err != nil {

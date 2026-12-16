@@ -3,9 +3,10 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Orbit } from "../api";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
-import { launchApi, type AppKind, type Day, type LogQuery, type Stats, type Turn } from "./client";
+import { launchApi, type AppKind, type ArchivedRange, type Day, type LogQuery, type Stats, type Turn } from "./client";
 import "../moderation/moderation.css";
 import { useModerationLogText } from "../moderation/moderationStrings";
+import { setQuery } from "../router";
 import { useLaunchText } from "./strings";
 
 type AppRef = { id: string; name: string; kind: AppKind };
@@ -209,6 +210,7 @@ function DayChart({ days, metric, label }: { days: Day[]; metric: Metric; label:
                   <m.path
                     className="chart-bar"
                     data-hover={hover === i}
+                    data-archived={days[i].archived ? "true" : undefined}
                     initial={false}
                     animate={{ d: barPath(x, y(0), bw - gap, h) }}
                     transition={{ type: "spring", stiffness: 160, damping: 22, delay: i * 0.008 }}
@@ -243,6 +245,7 @@ function DayChart({ days, metric, label }: { days: Day[]; metric: Metric; label:
               <span className="muted">
                 {lt.users}: {days[hover].users}
               </span>
+              {days[hover].archived && <span className="muted">{lt.fromArchive}</span>}
             </m.div>
           )}
         </AnimatePresence>
@@ -331,6 +334,7 @@ function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
   const [q, setQ] = useState("");
   const [list, setList] = useState<Turn[] | null>(null);
   const [more, setMore] = useState(false);
+  const [archived, setArchived] = useState<ArchivedRange | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const when = useMemo(() => new Intl.DateTimeFormat(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }), [lang]);
@@ -341,9 +345,11 @@ function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
     setError(null);
     const before = last ? new Date(last.created_at).getTime() : undefined;
     try {
-      const page = await launchApi.logs(orbit.id, { ...query, before, before_id: last?.id });
+      const res = await launchApi.logs(orbit.id, { ...query, before, before_id: last?.id });
+      const page = res.data;
       setList((cur) => (before ? [...(cur ?? []), ...page] : page));
       setMore(page.length === 50);
+      setArchived(res.archived ?? null);
     } catch (e) {
       setError(errorText(t, e));
     }
@@ -423,8 +429,28 @@ function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
           {lt.more}
         </button>
       )}
+      {archived && list && !more && (
+        <p className="access-note" role="note">
+          {lt.archivedNote(longDay(archived.from, lang), longDay(archived.through, lang))}{" "}
+          <a
+            className="btn-link"
+            href="?settings=archive"
+            onClick={(e) => {
+              e.preventDefault();
+              setQuery({ settings: "archive" });
+            }}
+          >
+            {lt.openArchive}
+          </a>
+        </p>
+      )}
     </section>
   );
+}
+
+/** A UTC day (YYYY-MM-DD) as a date for people. */
+function longDay(day: string, lang: string): string {
+  return new Intl.DateTimeFormat(lang, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(day + "T12:00:00Z"));
 }
 
 function LogDetail({ orbit, turn }: { orbit: Orbit; turn: Turn }) {

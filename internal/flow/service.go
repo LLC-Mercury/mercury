@@ -87,8 +87,10 @@ type Service struct {
 	guard moderation.Guard // nil: no content moderation
 	roles Roles
 	svc   Services
-	log   *slog.Logger
-	now   func() time.Time
+	// origin marks the context of runs that go on without their request.
+	origin Origin
+	log    *slog.Logger
+	now    func() time.Time
 
 	sem    chan struct{}
 	mu     sync.Mutex
@@ -177,6 +179,38 @@ type Options struct {
 	// Moderator checks the questions and answers of apps that switched
 	// content moderation on; nil turns it off.
 	Moderator moderation.Guard
+	// Origin carries what a request's context says about who asked across a
+	// pause: a run that goes on in the background (an answered wait, a worker)
+	// has no request, so the mark is stored with the run and put back. Nil
+	// records and restores nothing.
+	Origin Origin
+}
+
+// Origin is how the host marks the context of a request that came from a
+// signed-in person in the console (the mark lets debug plugins run for them
+// and for no one else). The flow package knows nothing of plugins: it keeps
+// the string Of returns with the run and gives it back to Restore whenever
+// the run goes on without its request.
+type Origin struct {
+	// Of returns the origin of a request's context: "console", or "" for any
+	// other (a public page, the API, MCP, a webhook, a trigger).
+	Of func(ctx context.Context) string
+	// Restore marks ctx as coming from that origin again; "" returns ctx as is.
+	Restore func(ctx context.Context, origin string) context.Context
+}
+
+func (o Origin) of(ctx context.Context) string {
+	if o.Of == nil {
+		return ""
+	}
+	return o.Of(ctx)
+}
+
+func (o Origin) restore(ctx context.Context, origin string) context.Context {
+	if o.Restore == nil || origin == "" {
+		return ctx
+	}
+	return o.Restore(ctx, origin)
 }
 
 // New creates the service and marks runs whose lease ran out as
@@ -197,7 +231,7 @@ func New(db *store.DB, roles Roles, svc Services, o Options) *Service {
 	}
 	s := &Service{db: db, keys: o.Keys, guard: o.Moderator, roles: roles, svc: svc, log: o.Log, now: o.Now,
 		sem: make(chan struct{}, o.MaxRuns), active: map[string]*activeRun{}, leaseEvery: runLeaseRenew,
-		notifier: o.Notifier, publicURL: strings.TrimRight(o.PublicURL, "/"), waitTick: o.WaitTick, blobs: o.Blobs}
+		notifier: o.Notifier, publicURL: strings.TrimRight(o.PublicURL, "/"), waitTick: o.WaitTick, blobs: o.Blobs, origin: o.Origin}
 	if s.blobs == nil && o.OutputsDir != "" {
 		s.blobs = blob.NewFS(o.OutputsDir)
 	}
@@ -621,6 +655,12 @@ func (s *Service) Save(ctx context.Context, orbitID, actor, id string, in SaveIn
 }
 
 // Delete removes a flow with its versions and runs.
+//
+// Deletion rule: nothing may keep pointing at what is deleted here. Tables
+// with one kind of parent have ON DELETE CASCADE; columns that name an app
+// (an assistant or a flow) are cleared by delete triggers (migrations 0011,
+// 0110); files in blob storage are removed by the caller after the commit.
+// storetest.Leftovers checks the whole schema for this.
 func (s *Service) Delete(ctx context.Context, orbitID, actor, id string) error {
 	if err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return err
@@ -783,6 +823,7 @@ type runMeta struct {
 	versionID                              string // "" for a run of the draft
 	graphJSON                              string // the draft graph, kept with a paused draft run
 	source, endUser, convID                string
+	origin                                 string // "console" when a signed-in person started the run; see Origin
 	limits                                 Limits
 	activeMS                               int64  // time spent running before this part
 	hadWaits                               bool   // waits were stored for this run before this part
@@ -908,6 +949,7 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 	if convID != "" {
 		conv = convID
 	}
+	origin := s.origin.of(ctx)
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
 		if newConv {
 			title := strings.Join(strings.Fields(query), " ")
@@ -919,8 +961,8 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO flow_runs(id, flow_id, orbit_id, version_id, conversation_id, source, account_id, end_user, status, query, inputs_json, created_at, lease_until)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`, runID, id, orbitID, versionID, conv, in.Source, account, endUser, query, string(inJSON), started.UnixMilli(),
+		_, err := tx.ExecContext(ctx, `INSERT INTO flow_runs(id, flow_id, orbit_id, version_id, conversation_id, source, origin, account_id, end_user, status, query, inputs_json, created_at, lease_until)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`, runID, id, orbitID, versionID, conv, in.Source, origin, account, endUser, query, string(inJSON), started.UnixMilli(),
 			started.Add(runLease).UnixMilli())
 		return err
 	})
@@ -938,7 +980,7 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 	if in.EndUser != "" {
 		user = in.EndUser
 	}
-	m := &runMeta{runID: runID, orbitID: orbitID, flowID: id, flowName: f.Name, kind: f.Kind, source: in.Source,
+	m := &runMeta{runID: runID, orbitID: orbitID, flowID: id, flowName: f.Name, kind: f.Kind, source: in.Source, origin: origin,
 		endUser: in.EndUser, convID: convID, limits: limits}
 	if versionID != nil {
 		m.versionID = versionID.(string)
@@ -981,6 +1023,9 @@ func (s *Service) run(ctx context.Context, orbitID, actor, id string, in RunInpu
 // again when human steps wait for a person.
 func (s *Service) execute(ctx context.Context, m *runMeta, rs *runState, root *scope, sch *sched, feed []*answered,
 	onEvent func(Event)) *RunResult {
+	// Every part, the first or one after a pause, runs with the mark of the run's
+	// origin: a part started from the database has no request to carry it.
+	ctx = s.origin.restore(ctx, m.origin)
 	partStart := s.now()
 	s.Active.Add(1)
 	defer s.Active.Add(-1)

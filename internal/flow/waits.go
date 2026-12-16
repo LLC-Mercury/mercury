@@ -383,9 +383,9 @@ func (s *Service) resume(runID string) error {
 		if feed, err = claimAnswersTx(ctx, tx, runID, s.now()); err != nil {
 			return err
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT r.flow_id, r.orbit_id, r.version_id, r.source, r.end_user, f.name, f.kind, st.state_json, st.graph_json
+		if err := tx.QueryRowContext(ctx, `SELECT r.flow_id, r.orbit_id, r.version_id, r.source, r.origin, r.end_user, f.name, f.kind, st.state_json, st.graph_json
 			FROM flow_runs r JOIN flows f ON f.id = r.flow_id JOIN flow_run_state st ON st.run_id = r.id WHERE r.id = ?`, runID).
-			Scan(&m.flowID, &m.orbitID, &versionID, &m.source, &endUser, &m.flowName, &m.kind, &stateJSON, &graphJSON); err != nil {
+			Scan(&m.flowID, &m.orbitID, &versionID, &m.source, &m.origin, &endUser, &m.flowName, &m.kind, &stateJSON, &graphJSON); err != nil {
 			return err
 		}
 		// Registered before the commit: a Stop that finds the run running

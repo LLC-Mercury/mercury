@@ -46,7 +46,14 @@ var orbitOwnedTables = []string{"audit_log", "embedding_cache", "qa_cache"}
 // DeleteOrbit removes an orbit and, through ON DELETE CASCADE, everything that
 // belongs to it. Only an owner may, and only by typing the orbit's name. The
 // orbit's own audit trail goes with it; one account-level record of the
-// deletion stays. Files on disk are the caller's to clean up afterwards.
+// deletion stays. Files in blob storage are the caller's to clean up afterwards
+// (httpapi deleteOrbit does, best effort, once this has committed).
+//
+// Deletion rule: nothing may keep pointing at what is deleted here. Tables
+// with one kind of parent have ON DELETE CASCADE; columns that name an app
+// (an assistant or a flow) are cleared by delete triggers (migrations 0011,
+// 0110); files in blob storage are removed by the caller after the commit.
+// storetest.Leftovers checks the whole schema for this.
 func (s *Service) DeleteOrbit(ctx context.Context, orbitID, actorID, confirm string) error {
 	return s.db.Tx(ctx, func(tx *sql.Tx) error {
 		var role, name string

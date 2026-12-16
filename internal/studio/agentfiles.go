@@ -216,6 +216,44 @@ func filesNote(files []fileText) string {
 	return b.String()
 }
 
+// OrbitAgentFileKeys lists the stored originals of every agent file of an
+// orbit, for the caller to remove with RemoveBlobs once the orbit is deleted
+// (the rows go with the assistants, so the keys must be read first).
+func (s *Service) OrbitAgentFileKeys(ctx context.Context, orbitID string) ([]string, error) {
+	if s.blobs == nil {
+		return nil, nil
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT f.blob_key FROM agent_files f JOIN assistants a ON a.id = f.assistant_id WHERE a.orbit_id = ?`, orbitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, err
+		}
+		keys = append(keys, k)
+	}
+	return keys, rows.Err()
+}
+
+// RemoveBlobs deletes stored files by key, best effort; it returns how many
+// it removed.
+func (s *Service) RemoveBlobs(ctx context.Context, keys []string) int {
+	if s.blobs == nil {
+		return 0
+	}
+	n := 0
+	for _, k := range keys {
+		if s.blobs.Delete(ctx, k) == nil {
+			n++
+		}
+	}
+	return n
+}
+
 // agentFileKeys lists the stored originals of an agent's files.
 func (s *Service) agentFileKeys(ctx context.Context, assistantID string) []string {
 	if s.blobs == nil {

@@ -164,3 +164,26 @@ func (p *prefixed) List(ctx context.Context, prefix string, fn func(string) erro
 
 func (p *prefixed) Ping(ctx context.Context) error { return p.s.Ping(ctx) }
 func (p *prefixed) Kind() string                   { return p.s.Kind() }
+
+// DeletePrefix removes every object whose key starts with prefix (a "dir/"
+// prefix, never empty) and reports how many it removed. The keys are listed
+// first and deleted after, so a backend that cannot delete while it walks
+// (the disk one) is safe. It stops at the first failure.
+func DeletePrefix(ctx context.Context, s Store, prefix string) (int, error) {
+	if prefix == "" {
+		return 0, fmt.Errorf("blob: DeletePrefix needs a prefix")
+	}
+	var keys []string
+	if err := s.List(ctx, prefix, func(k string) error {
+		keys = append(keys, k)
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	for i, k := range keys {
+		if err := s.Delete(ctx, k); err != nil {
+			return i, err
+		}
+	}
+	return len(keys), nil
+}

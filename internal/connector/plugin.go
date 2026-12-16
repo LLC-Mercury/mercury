@@ -324,6 +324,58 @@ func (s *Service) SweepPlugins(ctx context.Context) (int, error) {
 	return removed, nil
 }
 
+// OrbitPluginFiles lists the modules an orbit uploaded or connected, for
+// ReleasePlugins to remove once the orbit is deleted. Modules are stored by
+// hash and shared, so a file another orbit still uses stays.
+func (s *Service) OrbitPluginFiles(ctx context.Context, orbitID string) ([]string, error) {
+	rows, err := s.db.R.QueryContext(ctx, `SELECT sha256 FROM plugin_uploads WHERE orbit_id = ?`, orbitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var sha string
+		if err := rows.Scan(&sha); err != nil {
+			return nil, err
+		}
+		out = append(out, sha)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	crows, err := s.db.R.QueryContext(ctx, `SELECT config_json FROM connectors WHERE orbit_id = ? AND kind = 'plugin'`, orbitID)
+	if err != nil {
+		return nil, err
+	}
+	defer crows.Close()
+	for crows.Next() {
+		var raw string
+		if err := crows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var c struct {
+			PluginSHA string `json:"plugin_sha"`
+		}
+		if json.Unmarshal([]byte(raw), &c) == nil && c.PluginSHA != "" {
+			out = append(out, c.PluginSHA)
+		}
+	}
+	return out, crows.Err()
+}
+
+// ReleasePlugins removes each module no connector or upload record uses any
+// more (call it after the rows that named them are gone).
+func (s *Service) ReleasePlugins(ctx context.Context, shas []string) {
+	seen := map[string]bool{}
+	for _, sha := range shas {
+		if !seen[sha] {
+			seen[sha] = true
+			s.gcPlugin(ctx, sha)
+		}
+	}
+}
+
 // uploadedBy tells whether the orbit uploaded the module.
 func (s *Service) uploadedBy(orbitID, sha string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
