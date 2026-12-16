@@ -262,10 +262,13 @@ func httpFailure(status int, body []byte) *Failure {
 	return &Failure{Code: "server_error", Detail: strconv.Itoa(status) + " " + detail}
 }
 
+// egressBlockedText says what the address may not be, and what to do about it.
+const egressBlockedText = "the address is in a private network: local addresses are reachable only when the server sets MERCURY_ALLOW_PRIVATE_EGRESS, and link-local and cloud-metadata addresses are always blocked"
+
 // reachFailure classifies a transport error while checking a connector.
 func reachFailure(err error) *Failure {
 	if egress.IsBlocked(err) {
-		return &Failure{Code: "egress_blocked"}
+		return &Failure{Code: "egress_blocked", Detail: egressBlockedText}
 	}
 	return &Failure{Code: "unreachable", Detail: scrubText(err.Error(), "")}
 }

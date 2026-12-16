@@ -577,3 +577,10 @@ func TestToolNames(t *testing.T) {
 		}
 	}
 }
+
+func TestEgressBlockedFailureHasAMessage(t *testing.T) {
+	f := reachFailure(fmt.Errorf("%w: 10.0.0.1", egress.ErrBlocked))
+	if f.Code != "egress_blocked" || !strings.Contains(f.Detail, "MERCURY_ALLOW_PRIVATE_EGRESS") || !strings.Contains(f.Detail, "always blocked") {
+		t.Fatalf("%+v", f)
+	}
+}
