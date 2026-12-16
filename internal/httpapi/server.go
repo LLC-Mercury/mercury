@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"log/slog"
 	"net"
@@ -53,6 +54,9 @@ type Deps struct {
 	TrustProxy   bool
 	Secure       bool // Secure flag on cookies (public URL is https)
 	MetricsToken string
+	// VisitorKey derives the per-app names of anonymous visitors (a key of its
+	// own, made from the master key). Empty means a random key for this run.
+	VisitorKey []byte
 }
 
 // Server holds handler state.
@@ -63,6 +67,7 @@ type Server struct {
 	keyLimit    *rateLimiter // Service API calls per key
 	newKeyLimit *rateLimiter // keys never seen before, per IP
 	publicHost  string
+	visitorKey  []byte
 
 	notifyLimit *rateLimiter // test sends and Telegram lookups per orbit
 }
@@ -78,6 +83,11 @@ func New(d Deps) http.Handler {
 	s := &Server{d: d, authLimit: newRateLimiter(10, time.Minute, 5),
 		appLimit: newRateLimiter(20, time.Minute, 10), keyLimit: newRateLimiter(600, time.Minute, 120),
 		newKeyLimit: newRateLimiter(120, time.Minute, 60)}
+	s.visitorKey = d.VisitorKey
+	if len(s.visitorKey) == 0 {
+		s.visitorKey = make([]byte, 32)
+		_, _ = rand.Read(s.visitorKey)
+	}
 	if u, err := url.Parse(d.PublicURL); err == nil {
 		s.publicHost = u.Host
 	}

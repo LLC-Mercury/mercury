@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -262,14 +264,26 @@ func (s *Server) setFlowPublic(w http.ResponseWriter, r *http.Request) {
 // visitor is someone on a public page.
 type visitor struct {
 	page *launch.Page
-	id   string // random visitor id, or "m-<account>" for a signed-in member
+	id   string // random visitor id (what the browser keeps), or "m-<account>" for a signed-in member
 	code string
+	// name is what is stored and shown for the visitor: a pseudonym made for
+	// this app alone, so the same browser is a different person to every app
+	// and an orbit's members cannot learn an id that works anywhere else.
+	name string
 }
 
 // user is how conversations and runs name the visitor.
-func (v visitor) user() string { return "v:" + v.id }
+func (v visitor) user() string { return "v:" + v.name }
 
-func (v visitor) studio() studio.Visitor { return studio.PublicVisitor(v.code, v.id) }
+func (v visitor) studio() studio.Visitor { return studio.PublicVisitor(v.code, v.name) }
+
+// pseudonym derives the stored name of a visitor for one app:
+// base64url(HMAC-SHA256(server key, appID ":" visitorID))[:22].
+func (s *Server) pseudonym(appID, visitorID string) string {
+	m := hmac.New(sha256.New, s.visitorKey)
+	m.Write([]byte(appID + ":" + visitorID))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))[:22]
+}
 
 type pageHandler func(w http.ResponseWriter, r *http.Request, v visitor)
 
@@ -323,6 +337,11 @@ func (s *Server) page(h pageHandler) http.HandlerFunc {
 					MaxAge: int((365 * 24 * time.Hour).Seconds()), HttpOnly: true, Secure: s.d.Secure, SameSite: http.SameSiteLaxMode})
 			}
 			w.Header().Set(visitorHeader, v.id)
+		}
+		if p.Site.Access == "members" {
+			v.name = v.id
+		} else {
+			v.name = s.pseudonym(p.ID, v.id)
 		}
 		h(w, r, v)
 	}
