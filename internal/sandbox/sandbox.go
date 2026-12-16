@@ -10,7 +10,7 @@
 //     blocking host call cannot hold a slot of the pool;
 //   - host access: QuickJS's std, os and bjson modules are removed from the
 //     global scope, eval and the Function constructors are disabled and the
-//     word "import" is refused in the code, so the modules that stay registered
+//     module access (import(), import.meta, static imports) is refused in the code, so the modules that stay registered
 //     inside the engine (qjs:os and others) cannot be reached;
 //   - files: the WASI root is mounted on an empty regular file, so every file
 //     operation fails; there is no network and no environment.
@@ -28,7 +28,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,8 +61,6 @@ const (
 	// deadline before it gives up on it.
 	abandonGrace = 20 * time.Millisecond
 )
-
-var importWord = regexp.MustCompile(`\bimport\b`)
 
 // CodeError is a problem in the script itself: a syntax error, an exception,
 // running out of memory or time, or a result that is not an object.
@@ -131,7 +128,7 @@ func (s *Sandbox) Run(ctx context.Context, code string, input map[string]any, ti
 	if len(code) > MaxCode {
 		return Result{}, &CodeError{Kind: "syntax", Message: fmt.Sprintf("the code is longer than %d characters", MaxCode)}
 	}
-	if importWord.MatchString(code) {
+	if usesImport(code) {
 		return Result{}, &CodeError{Kind: "syntax", Message: "import is not available in Code nodes"}
 	}
 	if input == nil {
