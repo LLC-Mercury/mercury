@@ -1,4 +1,4 @@
-# Mercury: one static binary with the console embedded. Final image is distroless (~15 MB + binary).
+# Mercury: one static binary with the console embedded. Final image is distroless (glibc, for the managed Python).
 # Build: docker buildx build -f deploy/Dockerfile --platform linux/amd64,linux/arm64 -t mercury .
 
 FROM --platform=$BUILDPLATFORM node:24-alpine AS web
@@ -19,7 +19,8 @@ COPY --from=web /src/internal/web/dist/ internal/web/dist/
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/mercury ./cmd/mercury
 
-FROM gcr.io/distroless/static-debian12:nonroot
+# cc, not static: the managed Python (docs/python.md) is a glibc build and needs libc, libm and libstdc++ (numpy and friends).
+FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /out/mercury /mercury
 ENV MERCURY_DATA_DIR=/data MERCURY_ADDR=:8080
 VOLUME ["/data"]

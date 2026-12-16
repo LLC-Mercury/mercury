@@ -165,7 +165,10 @@ func extractTarGz(r io.Reader, dest string, progress func(read int64)) error {
 // that is not a plain relative path inside it.
 func safeJoin(dest, name string) (string, error) {
 	local := filepath.FromSlash(name)
-	if strings.ContainsRune(name, 0) || strings.Contains(name, `\`) || !filepath.IsLocal(local) {
+	// "C:x" is only a drive on Windows, but is refused everywhere: the
+	// archive is one portable file and a name like that is never legitimate.
+	drive := len(name) >= 2 && name[1] == ':' && (name[0]|0x20 >= 'a' && name[0]|0x20 <= 'z')
+	if strings.ContainsRune(name, 0) || strings.Contains(name, `\`) || drive || !filepath.IsLocal(local) {
 		return "", fmt.Errorf("unsafe path in the archive: %q", name)
 	}
 	return filepath.Join(dest, local), nil
