@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"mercury/internal/blob"
 	"mercury/internal/egress"
 	"mercury/internal/identity"
 	"mercury/internal/llm"
@@ -59,6 +60,7 @@ type Service struct {
 	retriever Retriever
 	toolbox   Toolbox
 	annotator Annotator
+	blobs     blob.Store
 
 	// Active counts generations in progress (exported as a metric).
 	Active atomic.Int64

@@ -37,6 +37,22 @@ type Config struct {
 	Knowledge Knowledge `json:"knowledge"`
 	// Agent is the tools the assistant may use.
 	Agent Agent `json:"agent"`
+	// Kind is "agent" for an assistant made in the Agents section, empty for
+	// an ordinary assistant. It is set when the agent is created and never changes.
+	Kind string `json:"kind,omitempty"`
+	// Profile describes an agent (role, description, icon); nil for assistants.
+	Profile *Profile `json:"profile,omitempty"`
+}
+
+// KindAgent is Config.Kind of an agent.
+const KindAgent = "agent"
+
+// Profile is how an agent is introduced in lists.
+type Profile struct {
+	Role        string `json:"role,omitempty"`
+	Description string `json:"description,omitempty"`
+	// Icon is one emoji or symbol.
+	Icon string `json:"icon,omitempty"`
 }
 
 func (c Config) hasFallback() bool { return c.FallbackCredentialID != "" && c.FallbackModel != "" }
@@ -55,6 +71,8 @@ type Assistant struct {
 
 	// Live is the published version people outside the console talk to.
 	Live *VersionInfo `json:"live,omitempty"`
+	// CreatedBy is the account that made it.
+	CreatedBy string `json:"created_by,omitempty"`
 	// Changed reports draft edits that are not published yet.
 	Changed bool       `json:"changed"`
 	Public  PublicLink `json:"public"`
@@ -74,7 +92,7 @@ type PublicLink struct {
 }
 
 const assistantColumns = `a.id, a.orbit_id, a.name, a.config_json, a.created_at, a.updated_at,
-	a.public_code, a.public_enabled, v.id, v.number, v.published_at, v.name, v.config_json
+	a.public_code, a.public_enabled, v.id, v.number, v.published_at, v.name, v.config_json, a.created_by
 	FROM assistants a LEFT JOIN assistant_versions v ON v.id = a.live_version_id`
 
 const defaultHistoryTokens = 4000
@@ -136,7 +154,7 @@ func scanAssistant(r scanner) (*Assistant, error) {
 	var code, vID, vName, vCfg sql.NullString
 	var vNumber, vAt sql.NullInt64
 	if err := r.Scan(&a.ID, &a.OrbitID, &a.Name, &cfg, &created, &updated, &code, &a.Public.Enabled,
-		&vID, &vNumber, &vAt, &vName, &vCfg); err != nil {
+		&vID, &vNumber, &vAt, &vName, &vCfg, &a.CreatedBy); err != nil {
 		return nil, err
 	}
 	a.Public.Code = code.String
@@ -174,6 +192,10 @@ func (s *Service) assistant(ctx context.Context, orbitID, id string) (*Assistant
 // CreateAssistant makes a new assistant. It starts on the orbit's default model,
 // or else on the first connected provider, so it can answer straight away.
 func (s *Service) CreateAssistant(ctx context.Context, orbitID, actor, name string) (*Assistant, error) {
+	return s.createAssistant(ctx, orbitID, actor, name, nil)
+}
+
+func (s *Service) createAssistant(ctx context.Context, orbitID, actor, name string, shape func(*Config)) (*Assistant, error) {
 	if _, err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return nil, err
 	}
@@ -194,8 +216,11 @@ func (s *Service) CreateAssistant(ctx context.Context, orbitID, actor, name stri
 			return nil, err
 		}
 	}
+	if shape != nil {
+		shape(&cfg)
+	}
 	now := s.now()
-	a := &Assistant{ID: newID(), OrbitID: orbitID, Name: name, Config: cfg, Variables: []string{}, VariableSpecs: []varspec.Spec{}, CreatedAt: now, UpdatedAt: now, Changed: true}
+	a := &Assistant{ID: newID(), OrbitID: orbitID, Name: name, Config: cfg, CreatedBy: actor, Variables: []string{}, VariableSpecs: []varspec.Spec{}, CreatedAt: now, UpdatedAt: now, Changed: true}
 	body, _ := json.Marshal(cfg)
 	_, err = s.db.W.ExecContext(ctx, `INSERT INTO assistants(id, orbit_id, name, config_json, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, a.ID, orbitID, a.Name, string(body), actor, now.UnixMilli(), now.UnixMilli())
@@ -213,6 +238,18 @@ func (s *Service) UpdateAssistant(ctx context.Context, orbitID, actor, id, name 
 	name, err := cleanText("name", name, 1, 80)
 	if err != nil {
 		return nil, err
+	}
+	// The kind never changes; an older client that does not know about it
+	// must not turn an agent back into an assistant.
+	var prev string
+	if err := s.db.R.QueryRowContext(ctx, `SELECT config_json FROM assistants WHERE id = ? AND orbit_id = ?`, id, orbitID).Scan(&prev); err != nil {
+		return nil, notFound(err)
+	}
+	var old Config
+	_ = json.Unmarshal([]byte(prev), &old)
+	cfg.Kind = old.Kind
+	if cfg.Profile == nil {
+		cfg.Profile = old.Profile
 	}
 	if err := s.validateConfig(ctx, orbitID, &cfg); err != nil {
 		return nil, err
@@ -273,6 +310,9 @@ func (s *Service) validateConfig(ctx context.Context, orbitID string, c *Config)
 	if err := s.validateKnowledge(ctx, orbitID, &c.Knowledge); err != nil {
 		return err
 	}
+	if err := s.validateProfile(c); err != nil {
+		return err
+	}
 	return s.validateAgent(ctx, orbitID, &c.Agent)
 }
 
@@ -281,12 +321,16 @@ func (s *Service) DeleteAssistant(ctx context.Context, orbitID, actor, id string
 	if _, err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return err
 	}
+	keys := s.agentFileKeys(ctx, id)
 	res, err := s.db.W.ExecContext(ctx, `DELETE FROM assistants WHERE id = ? AND orbit_id = ?`, id, orbitID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return identity.ErrNotFound
+	}
+	for _, k := range keys {
+		_ = s.blobs.Delete(ctx, k) // the rows went with the assistant
 	}
 	return nil
 }

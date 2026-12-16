@@ -53,6 +53,14 @@ export function Glyph({ type }: { type: string }) {
         </>
       );
       break;
+    case "agent_app":
+      body = (
+        <>
+          <circle cx="9" cy="6" r="2.5" {...p} />
+          <path d="M3.5 14.5c0-3 2.4-4.8 5.5-4.8s5.5 1.8 5.5 4.8" {...p} />
+        </>
+      );
+      break;
     case "classifier":
       body = <path d="M3 9h4l4-4.5h4M7 9l4 4.5h4M7 9h8" {...p} />;
       break;

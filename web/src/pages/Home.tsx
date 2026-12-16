@@ -33,7 +33,7 @@ export function Home(props: {
   const recent = useMemo(
     () =>
       [
-        ...assistants.map((a) => ({ id: a.id, name: a.name, kind: "assistant" as const, sub: st.kindAssistant, updated: a.updated_at })),
+        ...assistants.filter((a) => (a.config as { kind?: string }).kind !== "agent").map((a) => ({ id: a.id, name: a.name, kind: "assistant" as const, sub: st.kindAssistant, updated: a.updated_at })),
         ...flows.map((f) => ({ id: f.id, name: f.name, kind: f.kind, sub: f.kind === "chat" ? st.kindChatFlow : st.kindFlow, updated: f.updated_at })),
       ]
         .sort((a, b) => b.updated.localeCompare(a.updated))

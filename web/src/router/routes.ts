@@ -30,12 +30,14 @@ export type Tab = (typeof TABS)[number];
  * The sections of Integrations. Adding one here (and a section in pages/Integrations.tsx)
  * is all a new section needs for its URL.
  */
-export const INTEGRATION_SUBS = ["providers", "tools", "triggers"] as const;
+export const INTEGRATION_SUBS = ["providers", "tools", "triggers", "skills", "strategies"] as const;
 
 /** The sections of an app after its id; the first section (orchestration) has no segment. */
 export const APP_VIEWS = ["access", "logs", "annotations", "monitoring"] as const;
 /** The sections of a knowledge base after its id; the documents have no segment. */
 export const LIBRARY_VIEWS = ["search", "settings"] as const;
+/** The sections of an agent after its id; configuration has no segment. */
+export const AGENT_VIEWS = ["access", "logs", "monitoring"] as const;
 
 /** The tabs of the workspace settings dialog. */
 export const SETTINGS_TABS = ["members", "plan", "spend", "analytics", "notify", "audit", "general"] as const;
@@ -89,17 +91,18 @@ export function parseRoute(pathname: string): Route {
   if (!(TABS as readonly string[]).includes(tab)) return missing;
   const r: OrbitRoute = { kind: "orbit", orbit, tab: tab as Tab };
   if (item === undefined) return tab === "apps" ? missing : r;
-  if (view !== undefined && tab !== "apps" && tab !== "knowledge") return missing;
+  if (view !== undefined && tab !== "apps" && tab !== "knowledge" && tab !== "agents") return missing;
   switch (tab) {
     case "integrations":
       if (!(INTEGRATION_SUBS as readonly string[]).includes(item)) return missing;
       return { ...r, item };
     case "apps":
+    case "agents":
     case "knowledge": {
       if (!id.test(item)) return missing;
       r.item = item;
       if (view === undefined) return r;
-      const views: readonly string[] = tab === "apps" ? APP_VIEWS : LIBRARY_VIEWS;
+      const views: readonly string[] = tab === "apps" ? APP_VIEWS : tab === "agents" ? AGENT_VIEWS : LIBRARY_VIEWS;
       return views.includes(view) ? { ...r, view } : missing;
     }
     default:

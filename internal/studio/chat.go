@@ -96,6 +96,9 @@ type runtime struct {
 	assistantID string
 	config      Config
 	specs       []varspec.Spec
+	// skills and files are what an agent carries into the turn (see loadExtras).
+	skills []*Skill
+	files  []fileText
 }
 
 // ListConversations returns the actor's own console conversations with an assistant.
@@ -321,6 +324,9 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 		conv = &Conversation{ID: newID(), Title: truncateRunes(strings.Join(strings.Fields(query), " "), 60), Inputs: inputs, CreatedAt: now, UpdatedAt: now}
 	}
 
+	if err := s.loadExtras(ctx, &rt); err != nil {
+		return nil, err
+	}
 	var hist []llm.Message
 	if in.ConversationID != "" {
 		if hist, err = s.history(ctx, conv.ID, rt.config.HistoryTokens); err != nil {
@@ -383,7 +389,7 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	} else {
 		extra, cites = s.knowledge(ctx, rt.orbitID, rt.config.Knowledge, query, hist)
 	}
-	system := render(rt.config.Prompt, conv.Inputs) + extra
+	system := render(rt.config.Prompt, conv.Inputs) + extra + rt.extraNote()
 	var answer strings.Builder
 	req := llm.Request{
 		System:   system,

@@ -1,0 +1,501 @@
+/* Agents section: list, studio extras, skills, build, strategies. Reuses the
+   studio's own classes (.studio-*, .field, .btn, .knowledge-*) for the rest. */
+
+.agent-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  margin: 0 0 18px;
+}
+
+.agent-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-right: auto;
+}
+
+.agent-chip {
+  border: 1px solid var(--line);
+  background: none;
+  color: inherit;
+  border-radius: 999px;
+  padding: 5px 12px;
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.agent-chip:hover {
+  background: var(--surface);
+}
+
+.agent-chip[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--bg);
+  border-color: var(--ink);
+}
+
+.agent-chip:focus-visible,
+.agent-card:focus-visible,
+.agent-tab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.agent-search {
+  min-width: 200px;
+}
+
+.agent-cards {
+  list-style: none;
+  margin: 0 0 28px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
+}
+
+.agent-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 14px;
+  align-items: start;
+  height: 100%;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: inherit;
+  text-decoration: none;
+}
+
+.agent-card:hover {
+  border-color: var(--muted);
+}
+
+.agent-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agent-card-name {
+  font-weight: 600;
+}
+
+.agent-card-role {
+  font-size: 0.875rem;
+}
+
+.agent-card-desc {
+  font-size: 0.875rem;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.agent-card-meta {
+  font-size: 0.8125rem;
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-card-side {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.agent-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 1.125rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.agent-icon-lg {
+  width: 44px;
+  height: 44px;
+  font-size: 1.5rem;
+}
+
+.agent-create {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 560px;
+  padding: 16px;
+  margin-bottom: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.agent-create-top {
+  grid-template-columns: minmax(0, 1fr) 110px;
+}
+
+/* Studio */
+
+.agent-head-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.agent-back {
+  white-space: nowrap;
+}
+
+.agent-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 clamp(16px, 3vw, 32px);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+.agent-tab {
+  padding: 10px 14px;
+  color: var(--muted);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+}
+
+.agent-tab:hover {
+  color: var(--ink);
+}
+
+.agent-tab[aria-current="page"] {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+.agent-access {
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+}
+
+.agent-section {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.agent-section > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.agent-section > summary::-webkit-details-marker {
+  display: none;
+}
+
+.agent-section > summary::after {
+  content: "›";
+  margin-left: auto;
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+
+.agent-section[open] > summary::after {
+  transform: rotate(90deg);
+}
+
+.agent-section > summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+  border-radius: 12px;
+}
+
+.agent-section-count {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 7px;
+}
+
+.agent-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 2px 14px 16px;
+}
+
+.agent-profile {
+  grid-template-columns: 90px minmax(0, 1fr);
+}
+
+/* Skills and files */
+
+.skills-manager,
+.agent-files {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.skill-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.skill-row .assistant-row-text {
+  flex: 1;
+}
+
+.skill-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9375rem;
+}
+
+.skill-desc {
+  white-space: normal !important;
+}
+
+.skill-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.skill-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.skill-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+}
+
+.skill-file {
+  display: grid;
+  gap: 6px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+/* Build */
+
+.agent-build {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.agent-build-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px clamp(14px, 2.5vw, 28px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.build-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 62ch;
+}
+
+.build-turn.is-user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.build-who {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.build-text {
+  margin: 0;
+  white-space: pre-wrap;
+  padding: 9px 13px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.is-user .build-text {
+  background: var(--ink);
+  color: var(--bg);
+  border-color: var(--ink);
+}
+
+.build-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  width: 100%;
+}
+
+.build-diff-title {
+  font-size: 0.9375rem;
+}
+
+.build-change {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.build-change-body,
+.build-sides,
+.build-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.diff-add,
+.diff-del {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  max-height: 14em;
+  overflow-y: auto;
+}
+
+.diff-add {
+  background: color-mix(in srgb, #2e9e5b 16%, transparent);
+  border-left: 3px solid #2e9e5b;
+}
+
+.diff-del {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-left: 3px solid var(--danger);
+  color: var(--muted);
+}
+
+.build-diff-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.build-applied {
+  margin: 0;
+  color: #2e9e5b;
+  font-size: 0.875rem;
+}
+
+.agent-build-form {
+  border-top: 1px solid var(--line);
+  padding: 12px clamp(14px, 2.5vw, 28px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-build-form textarea {
+  resize: vertical;
+}
+
+.agent-build-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Strategies */
+
+.strategy-cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
+}
+
+.strategy-card {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.strategy-card p {
+  margin: 8px 0 12px;
+  color: var(--muted);
+}
+
+.strategy-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.strategy-id {
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.strategy-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.strategy-tag {
+  font-size: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+
+@media (max-width: 720px) {
+  .agent-search {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+  .agent-cards {
+    grid-template-columns: 1fr;
+  }
+}

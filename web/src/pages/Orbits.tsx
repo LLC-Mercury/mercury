@@ -14,7 +14,9 @@ import {
   type Provider,
 } from "../api";
 import { AssistantStudio } from "./AssistantStudio";
-import { AgentsHome } from "./AgentsHome";
+import { AgentsPage } from "../agents/AgentsPage";
+import { AgentStrategies } from "../agents/AgentStrategies";
+import { SkillsPage } from "../agents/SkillsManager";
 import { Connectors } from "./Connectors";
 import { Home } from "./Home";
 import { Integrations, type IntegrationSection } from "./Integrations";
@@ -344,7 +346,7 @@ function OrbitWorkspace(props: {
 
   // /o/{orbit} is the home page. An app or a knowledge base opens on a page of its own.
   const tab: Tab = route?.tab ?? "home";
-  const isItem = !!route?.item && (tab === "apps" || tab === "knowledge");
+  const isItem = !!route?.item && (tab === "apps" || tab === "knowledge" || (tab === "agents" && perms.can("assistants")));
   const navTab: Tab = tab === "apps" || tab === "snippets" ? "studio" : tab;
   const tabAllowed = tab === "apps" || (tab === "snippets" ? perms.can("flows") : visible.some((s) => s.id === tab));
   const tabLabel = sections.find((s) => s.id === navTab)?.label;
@@ -375,6 +377,20 @@ function OrbitWorkspace(props: {
       icon: "bolt",
       visible: perms.can("flows"),
       render: () => <TriggersOverview orbit={panel("flows")} flows={flows} />,
+    },
+    {
+      id: "skills",
+      label: st.subSkills,
+      icon: "agents",
+      visible: perms.can("assistants"),
+      render: () => <SkillsPage orbit={panel("assistants")} />,
+    },
+    {
+      id: "strategies",
+      label: st.subStrategies,
+      icon: "code",
+      visible: perms.can("assistants"),
+      render: () => <AgentStrategies />,
     },
   ];
 
@@ -410,7 +426,16 @@ function OrbitWorkspace(props: {
       {notice}
       {/* Editors set their own page titles; the sections set theirs here. */}
       {!isItem && <PageTitle value={tabAllowed && tabLabel ? `${tabLabel} - ${orbit.name}` : orbit.name} />}
-      {isItem ? (
+      {isItem && tab === "agents" ? (
+        <AgentsPage
+          orbit={panel("assistants")}
+          agentId={route!.item}
+          view={route!.view}
+          insights={perms.can("launch") ? perms.orbitFor(orbit, "launch") : undefined}
+          accountId={account.id}
+          providers={providers}
+        />
+      ) : isItem ? (
         <ItemPage orbit={orbit} perms={perms} route={route!} assistants={assistants} flows={flows} />
       ) : (
         <main className={wide ? "shell-page is-wide" : "shell-page"} aria-live="polite">
@@ -448,7 +473,7 @@ function OrbitWorkspace(props: {
             />
           )}
           {tabAllowed && tab === "snippets" && <SnippetsPage orbit={panel("flows")} />}
-          {tabAllowed && tab === "agents" && <AgentsHome orbit={panel("assistants")} />}
+          {tabAllowed && tab === "agents" && <AgentsPage orbit={panel("assistants")} accountId={account.id} providers={providers} />}
           {tabAllowed && tab === "knowledge" && (
             <Libraries orbit={panel("libraries")} libraries={libraries} providers={providers} onOpen={(id) => navigate(orbitPath(orbit.id, "knowledge", id))} onChanged={loadLibraries} />
           )}

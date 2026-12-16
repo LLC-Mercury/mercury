@@ -58,6 +58,20 @@ func (f *flowServices) Agent(ctx context.Context, c flow.AgentCall) (*flow.Agent
 	return &flow.AgentResult{Text: out.Text, Steps: steps, Usage: out.Usage, Cost: out.Cost, Priced: out.Priced}, err
 }
 
+// RunAgentApp runs a saved agent for the agent_app node.
+func (f *flowServices) RunAgentApp(ctx context.Context, c flow.AgentAppCall) (*flow.AgentResult, error) {
+	out, err := f.studio.RunAgentApp(ctx, studio.AgentAppRequest{OrbitID: c.OrbitID, AgentID: c.AgentID, Source: c.Source, Input: c.Input})
+	err = modelError(err)
+	if out == nil {
+		return nil, err
+	}
+	steps := make([]any, len(out.Steps))
+	for i, s := range out.Steps {
+		steps[i] = s
+	}
+	return &flow.AgentResult{Text: out.Text, Steps: steps, Usage: out.Usage, Cost: out.Cost, Priced: out.Priced}, err
+}
+
 func (f *flowServices) Search(ctx context.Context, orbitID string, c flow.SearchCall) ([]flow.Passage, error) {
 	hits, err := f.studio.Search(ctx, orbitID, studio.RetrieveOptions{
 		Libraries: c.Libraries, Query: c.Query, TopK: c.TopK, MinScore: c.MinScore, Filter: c.Filter})

@@ -8,6 +8,8 @@ export function ToolsPicker(props: {
   orbitId: string;
   value: AgentConfig | undefined;
   onChange: (a: AgentConfig) => void;
+  /** Hides the max-steps field when the page shows it elsewhere (the Agents section). */
+  hideSteps?: boolean;
 }) {
   const { orbitId, onChange } = props;
   const value: AgentConfig = { ...props.value, tools: props.value?.tools ?? [] };
@@ -56,7 +58,7 @@ export function ToolsPicker(props: {
         </ul>
       )}
       {connectors && stored.length === 0 && <span className="field-hint">{t.tools.pickerNone}</span>}
-      {value.tools.length > 0 && (
+      {value.tools.length > 0 && !props.hideSteps && (
         <label className="field steps-field">
           <span className="field-label">{t.tools.maxSteps}</span>
           <input

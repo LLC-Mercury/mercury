@@ -4,7 +4,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build && vite build -c vite.embed.config.ts && node scripts/compress.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/router/routes.test.ts src/flow/snippets/snippetModel.test.ts",
+    "test": "node --test src/router/routes.test.ts src/flow/snippets/snippetModel.test.ts src/agents/agentDraft.test.ts",
     "preview": "vite preview"
   },
   "type": "module",

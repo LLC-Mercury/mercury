@@ -68,7 +68,8 @@ export function Studio(props: {
   const rows = useMemo<Row[]>(() => {
     const list: Row[] = [];
     if (showAssistants)
-      for (const a of assistants) list.push({ id: a.id, kind: "assistant", name: a.name, sub: a.config.model || t.notConfigured, updated: a.updated_at });
+      // Agents have a section of their own.
+      for (const a of assistants) if ((a.config as { kind?: string }).kind !== "agent") list.push({ id: a.id, kind: "assistant", name: a.name, sub: a.config.model || t.notConfigured, updated: a.updated_at });
     if (showFlows)
       for (const f of flows) {
         const live = f.live ? (f.changed ? `${t.flows.live(f.live.number)}, ${t.flows.changed}` : t.flows.live(f.live.number)) : t.flows.draft;

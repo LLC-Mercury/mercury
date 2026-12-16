@@ -139,3 +139,76 @@ func (s *Service) ValidAgentTools(ctx context.Context, orbitID string, refs []To
 	a := Agent{Tools: refs}
 	return s.validateAgent(ctx, orbitID, &a)
 }
+
+// AgentAppRequest runs a saved agent for a flow node.
+type AgentAppRequest struct {
+	OrbitID, AgentID, Source string
+	Input                    string
+}
+
+// RunAgentApp answers an input with a saved agent: its published version when
+// it has one, else its draft. The spend is charged to the agent, so its
+// Monitoring page shows what flows cost.
+func (s *Service) RunAgentApp(ctx context.Context, in AgentAppRequest) (*AgentOutcome, error) {
+	var rt runtime
+	if r, _, _, err := s.live(ctx, "a.id = ?", in.AgentID); err == nil && r.orbitID == in.OrbitID {
+		rt = *r
+	} else {
+		a, err := s.assistant(ctx, in.OrbitID, in.AgentID)
+		if err != nil {
+			return nil, err
+		}
+		rt = runtime{orbitID: a.OrbitID, assistantID: a.ID, config: a.Config, specs: a.VariableSpecs}
+	}
+	cfg := rt.config
+	if cfg.CredentialID == "" || cfg.Model == "" {
+		return nil, ErrNotConfigured
+	}
+	if err := s.checkBudget(ctx, in.OrbitID); err != nil {
+		return nil, err
+	}
+	p, err := s.provider(ctx, in.OrbitID, cfg.CredentialID)
+	if err != nil {
+		if errors.Is(err, identity.ErrNotFound) {
+			return nil, ErrNotConfigured
+		}
+		return nil, err
+	}
+	if err := s.loadExtras(ctx, &rt); err != nil {
+		return nil, err
+	}
+	var kb *knowledgeTool
+	var extra string
+	if cfg.Knowledge.AsTool && len(cfg.Knowledge.Libraries) > 0 {
+		kb = &knowledgeTool{s: s, orbitID: in.OrbitID, k: cfg.Knowledge}
+		extra = kb.note()
+	} else {
+		extra, _ = s.knowledge(ctx, in.OrbitID, cfg.Knowledge, in.Input, nil)
+	}
+	// Placeholders in the prompt stay empty: a flow gives the agent only its input.
+	system := render(cfg.Prompt, nil) + extra + rt.extraNote()
+	req := llm.Request{Model: cfg.Model, System: system, Messages: []llm.Message{{Role: "user", Content: in.Input}}, Params: cfg.Params}
+	s.Active.Add(1)
+	defer s.Active.Add(-1)
+	var tools []AgentTool
+	if cfg.agentic() {
+		if tools, err = s.agentTools(ctx, rt, kb); err != nil {
+			return nil, err
+		}
+	}
+	if len(tools) == 0 {
+		g, err := s.Generate(ctx, in.OrbitID, in.AgentID, in.Source, cfg.CredentialID, req, nil)
+		if g == nil {
+			return nil, err
+		}
+		return &AgentOutcome{Text: g.Text, Generation: *g}, err
+	}
+	var kind llm.Kind
+	if c, err := s.credential(ctx, in.OrbitID, cfg.CredentialID); err == nil {
+		kind = c.Kind
+	}
+	run, err := s.agent(ctx, rt, p, kind, req, tools, func(string) error { return nil }, nil)
+	out := &AgentOutcome{Text: run.answer, Steps: run.steps, Generation: Generation{Usage: run.usage}}
+	s.charge(ctx, in.OrbitID, in.AgentID, in.Source, cfg.CredentialID, cfg.Model, &out.Generation)
+	return out, classify(err)
+}

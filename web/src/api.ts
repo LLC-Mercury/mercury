@@ -1079,3 +1079,6 @@ export const notifyApi = {
   test: (orbitId: string, b: { email?: string; telegram_chat?: string }) =>
     call<{ email?: ChannelResult; telegram?: ChannelResult }>("POST", `${chan(orbitId)}/test`, b),
 };
+
+// Exported for the Agents section (web/src/agents), which keeps its own API client.
+export { call as apiCall, upload as apiUpload };
