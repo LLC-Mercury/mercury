@@ -9,6 +9,7 @@ import (
 
 	"mercury/internal/identity"
 	"mercury/internal/llm"
+	"mercury/internal/varspec"
 )
 
 // CompareInput asks the assistant's draft setup to answer with another model.
@@ -46,13 +47,9 @@ func (s *Service) Compare(ctx context.Context, orbitID, actor, assistantID strin
 	if err != nil {
 		return nil, err
 	}
-	inputs := map[string]string{}
-	for _, v := range a.Variables {
-		val, err := cleanText(v, in.Inputs[v], 0, 2000)
-		if err != nil {
-			return nil, err
-		}
-		inputs[v] = val
+	inputs, err := varspec.Resolve(a.VariableSpecs, in.Inputs)
+	if err != nil {
+		return nil, err
 	}
 	hist, err := compareHistory(in.History, a.Config.HistoryTokens)
 	if err != nil {

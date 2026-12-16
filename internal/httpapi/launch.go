@@ -385,7 +385,7 @@ func (s *Server) pageInfo(w http.ResponseWriter, r *http.Request, v visitor) {
 			s.launchError(w, r, err)
 			return
 		}
-		out["greeting"], out["variables"] = app.Greeting, app.Variables
+		out["greeting"], out["variables"], out["variable_specs"] = app.Greeting, app.Variables, app.VariableSpecs
 	} else {
 		form, err := s.d.Flows.LiveForm(r.Context(), v.page.OrbitID, v.page.ID)
 		if err != nil {
