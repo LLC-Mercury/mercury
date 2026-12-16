@@ -12,6 +12,7 @@ import (
 	"mercury/internal/flow"
 	"mercury/internal/identity"
 	"mercury/internal/notify"
+	"mercury/internal/pysidecar"
 	"mercury/internal/sandbox"
 	"mercury/internal/studio"
 	"sync"
@@ -22,6 +23,8 @@ type flowServices struct {
 	studio     *studio.Service
 	connectors *connector.Service
 	box        *sandbox.Sandbox
+	// py is the Python sidecar's client; nil when none is configured.
+	py *pysidecar.Client
 	// private may reach private networks when the server allows it; public never does.
 	private, public flow.HTTPDoer
 }
@@ -107,6 +110,14 @@ func (f *flowServices) Code(ctx context.Context, code string, input map[string]a
 		return nil, res.Logs, err
 	}
 	return res.Output, res.Logs, nil
+}
+
+// Python runs a Python step on the sidecar.
+func (f *flowServices) Python(ctx context.Context, code string, input map[string]any, timeout time.Duration) (map[string]any, string, error) {
+	if f.py == nil {
+		return nil, "", errors.New("no Python sidecar is configured")
+	}
+	return f.py.Run(ctx, code, input, timeout)
 }
 
 // flowRunner lets flow connectors run the orbit's published flows.

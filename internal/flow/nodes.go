@@ -24,6 +24,7 @@ var kinds = map[string]func() spec{
 	"knowledge":  func() spec { return &knowledgeNode{} },
 	"if_else":    func() spec { return &ifNode{} },
 	"code":       func() spec { return &codeNode{} },
+	"python":     func() spec { return &pythonNode{} },
 	"template":   func() spec { return &templateNode{} },
 	"http":       func() spec { return &httpNode{} },
 	"variables":  func() spec { return &variablesNode{} },

@@ -387,6 +387,9 @@ export type NodeRun = {
   started_at: string;
   ms: number;
   seq: number;
+  /** Set when the outputs above are a preview: the whole JSON, this many bytes, is at outputs_url. */
+  outputs_size?: number;
+  outputs_url?: string;
 };
 export type RunStatus = "running" | "succeeded" | "failed" | "stopped" | "paused" | "interrupted" | "waiting";
 /** A «Ждать человека» step's open form, as a run's result lists it. */
@@ -650,6 +653,8 @@ export const api = {
       /** Single sign-on, when the server has it: the button label and where it leads. */
       sso?: { name: string; url: string };
       password_login?: boolean;
+      /** A Python sidecar is configured: the flow step "Python" is offered. */
+      python?: boolean;
     }>("GET", "/api/v1/meta"),
   register: (b: { email: string; password: string; name: string; locale: string }) => startSession("/api/v1/auth/register", b),
   login: (b: { email: string; password: string }) => startSession("/api/v1/auth/login", b),
@@ -743,6 +748,9 @@ export const api = {
       "GET",
       `${flowPath(orbitId, id)}/runs${conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}&limit=200` : ""}`,
     ).then((r) => r.data),
+  /** The whole outputs of a step whose trace holds only a preview. */
+  flowNodeOutputs: (orbitId: string, id: string, runId: string, nodeRunId: string) =>
+    call<unknown>("GET", `${flowPath(orbitId, id)}/runs/${runId}/nodes/${nodeRunId}/outputs`),
   flowRun: (orbitId: string, id: string, runId: string) => call<FlowRunDetail>("GET", `${flowPath(orbitId, id)}/runs/${runId}`),
   stopFlowRun: (orbitId: string, id: string, runId: string) => call<void>("POST", `${flowPath(orbitId, id)}/runs/${runId}/stop`, {}),
   flowWaits: (orbitId: string, id: string, status = "waiting") =>

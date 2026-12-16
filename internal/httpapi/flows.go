@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ func (s *Server) flowRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET "+one+"/runs", s.authed(s.flowRuns))
 	api.HandleFunc("GET "+one+"/runs/{runID}", s.authed(s.flowRun))
 	api.HandleFunc("POST "+one+"/runs/{runID}/stop", s.authed(s.stopFlowRun))
+	api.HandleFunc("GET "+one+"/runs/{runID}/nodes/{nodeRunID}/outputs", s.authed(s.flowNodeOutputs))
 	api.HandleFunc("GET "+one+"/conversations", s.authed(s.flowConversations))
 	api.HandleFunc("DELETE "+one+"/conversations/{conversationID}", s.authed(s.deleteFlowConversation))
 	api.HandleFunc("GET "+one+"/api-keys", s.authed(s.flowKeys))
@@ -376,6 +378,25 @@ func (s *Server) flowRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, d)
+}
+
+// flowNodeOutputs streams the whole outputs of a step whose trace holds only
+// a preview. ?download=1 asks the browser to save it.
+func (s *Server) flowNodeOutputs(w http.ResponseWriter, r *http.Request) {
+	f, err := s.d.Flows.OpenOutput(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("flowID"),
+		r.PathValue("runID"), r.PathValue("nodeRunID"))
+	if err != nil {
+		s.flowError(w, r, err)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.FormatInt(f.Size, 10))
+	if r.URL.Query().Get("download") != "" {
+		w.Header().Set("Content-Disposition", `attachment; filename="step-`+r.PathValue("nodeRunID")+`.json"`)
+	}
+	_, _ = io.Copy(w, f)
 }
 
 func (s *Server) stopFlowRun(w http.ResponseWriter, r *http.Request) {

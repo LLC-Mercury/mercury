@@ -210,10 +210,11 @@ function Settings({ node, ctx, kind }: { node: FlowNode; ctx: Ctx; kind: FlowKin
     case "if_else":
       return <Cases d={d} set={set} ft={ft} />;
     case "code":
+    case "python":
       return (
         <>
           <label className="field">
-            <span className="field-label">{ft.code}</span>
+            <span className="field-label">{node.type === "python" ? ft.pythonCode : ft.code}</span>
             <textarea
               className="code-area"
               spellCheck={false}
@@ -226,13 +227,14 @@ function Settings({ node, ctx, kind }: { node: FlowNode; ctx: Ctx; kind: FlowKin
                   e.preventDefault();
                   const el = e.currentTarget;
                   const s = el.selectionStart;
-                  const v = el.value.slice(0, s) + "  " + el.value.slice(el.selectionEnd);
+                  const tab = node.type === "python" ? "    " : "  ";
+                  const v = el.value.slice(0, s) + tab + el.value.slice(el.selectionEnd);
                   set({ code: v });
-                  requestAnimationFrame(() => el.setSelectionRange(s + 2, s + 2));
+                  requestAnimationFrame(() => el.setSelectionRange(s + tab.length, s + tab.length));
                 }
               }}
             />
-            <span className="field-hint">{ft.codeHint}</span>
+            <span className="field-hint">{node.type === "python" ? ft.pythonHint : ft.codeHint}</span>
           </label>
           <Section title={ft.codeInputs}>
             <NamedList items={arr<Named>(d.inputs)} onChange={(inputs) => set({ inputs })} ft={ft} field="inputs" bad={bad} />

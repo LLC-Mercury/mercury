@@ -102,6 +102,16 @@ type NodeEvent struct {
 	StartedAt time.Time      `json:"started_at"`
 	MS        int64          `json:"ms"`
 	Seq       int64          `json:"seq"`
+	// OutputsSize and OutputsURL tell that the outputs above are a preview
+	// and the whole JSON, OutputsSize bytes, is at OutputsURL. Set when a run
+	// is read back; empty while it goes on.
+	OutputsSize int64  `json:"outputs_size,omitempty"`
+	OutputsURL  string `json:"outputs_url,omitempty"`
+
+	// full is the JSON of outputs too big for the trace; the recorder files
+	// it. ref is where it went.
+	full []byte
+	ref  string
 }
 
 // Services are what nodes need from the rest of Mercury.
@@ -437,7 +447,8 @@ func (r *runState) runNode(ctx context.Context, n *cnode, sc *scope, iteration *
 				res.outputs = map[string]any{}
 			}
 			sc.set(n.ID, res.outputs)
-			ev.Status, ev.Outputs, ev.Handle = "succeeded", clipMap(res.outputs), res.handle
+			ev.Status, ev.Handle = "succeeded", res.handle
+			ev.Outputs, ev.full = clipOut(res.outputs)
 			ev.Seq = r.seq.Add(1)
 			r.send(Event{Type: "node", Node: ev})
 			return res.handle, nil

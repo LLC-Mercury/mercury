@@ -67,6 +67,12 @@ type Config struct {
 	// OIDC is single sign-on; see MERCURY_OIDC_* in the README.
 	OIDC OIDC
 
+	// PythonSidecarURL is the address of the optional Python sidecar that runs
+	// the flow step "Python"; empty turns the step off. The token, when set,
+	// is sent to it as a bearer token. Never logged.
+	PythonSidecarURL   string
+	PythonSidecarToken string
+
 	// MasterKey is the 32-byte root key: it wraps per-orbit data keys and
 	// derives the JWT signing key. Never logged.
 	MasterKey []byte
@@ -156,6 +162,14 @@ func Load(args []string) (*Config, error) {
 				return nil, fmt.Errorf("invalid %s %q", env, *dst)
 			}
 		}
+	}
+
+	c.PythonSidecarURL = strings.TrimRight(strings.TrimSpace(os.Getenv("MERCURY_PYTHON_SIDECAR_URL")), "/")
+	if c.PythonSidecarURL != "" {
+		if u, err := url.Parse(c.PythonSidecarURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return nil, fmt.Errorf("invalid MERCURY_PYTHON_SIDECAR_URL %q", c.PythonSidecarURL)
+		}
+		c.PythonSidecarToken = strings.TrimSpace(os.Getenv("MERCURY_PYTHON_SIDECAR_TOKEN"))
 	}
 
 	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {

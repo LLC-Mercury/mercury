@@ -59,6 +59,8 @@ type Deps struct {
 	// VisitorKey derives the per-app names of anonymous visitors (a key of its
 	// own, made from the master key). Empty means a random key for this run.
 	VisitorKey []byte
+	// PythonEnabled tells the console a Python sidecar is configured.
+	PythonEnabled bool
 }
 
 // Server holds handler state.
@@ -171,7 +173,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.ssoMeta(map[string]any{"name": "Mercury", "version": s.d.Version, "allow_signup": s.d.AllowSignup, "max_upload_mb": s.d.MaxUpload >> 20}))
+	writeJSON(w, http.StatusOK, s.ssoMeta(map[string]any{"name": "Mercury", "version": s.d.Version, "allow_signup": s.d.AllowSignup, "max_upload_mb": s.d.MaxUpload >> 20, "python": s.d.PythonEnabled}))
 }
 
 // apiGuard applies API-wide rules: no caching, small JSON bodies, and CSRF checks

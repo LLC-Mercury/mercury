@@ -9,7 +9,7 @@ import (
 func loadWith(t *testing.T, vars map[string]string) (*Config, error) {
 	t.Helper()
 	for _, k := range []string{"MERCURY_SMTP_HOST", "MERCURY_SMTP_PORT", "MERCURY_SMTP_USER", "MERCURY_SMTP_PASSWORD",
-		"MERCURY_SMTP_FROM", "MERCURY_SMTP_TLS", "MERCURY_TELEGRAM_API_URL"} {
+		"MERCURY_SMTP_FROM", "MERCURY_SMTP_TLS", "MERCURY_TELEGRAM_API_URL", "MERCURY_PYTHON_SIDECAR_URL", "MERCURY_PYTHON_SIDECAR_TOKEN"} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("MERCURY_MASTER_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
@@ -67,6 +67,22 @@ func TestSMTPRejects(t *testing.T) {
 	for _, host := range []string{"127.0.0.1", "10.0.0.5", "localhost", "mailhog"} {
 		if _, err := loadWith(t, map[string]string{"MERCURY_SMTP_HOST": host, "MERCURY_SMTP_FROM": "a@example.com", "MERCURY_SMTP_TLS": "none"}); err != nil {
 			t.Errorf("none for %s: %v", host, err)
+		}
+	}
+}
+
+func TestPythonSidecar(t *testing.T) {
+	c, err := loadWith(t, nil)
+	if err != nil || c.PythonSidecarURL != "" || c.PythonSidecarToken != "" {
+		t.Fatalf("off by default: %+v %v", c, err)
+	}
+	c, err = loadWith(t, map[string]string{"MERCURY_PYTHON_SIDECAR_URL": " http://127.0.0.1:8800/ ", "MERCURY_PYTHON_SIDECAR_TOKEN": "tok"})
+	if err != nil || c.PythonSidecarURL != "http://127.0.0.1:8800" || c.PythonSidecarToken != "tok" {
+		t.Fatalf("%q %v", c.PythonSidecarURL, err)
+	}
+	for _, bad := range []string{"ftp://x", "127.0.0.1:8800", "http://"} {
+		if _, err := loadWith(t, map[string]string{"MERCURY_PYTHON_SIDECAR_URL": bad}); err == nil {
+			t.Errorf("%q accepted", bad)
 		}
 	}
 }
