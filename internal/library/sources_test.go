@@ -597,3 +597,77 @@ func TestRecoverStuckSource(t *testing.T) {
 		t.Fatalf("stuck source: %s %q", got.Status, got.Error)
 	}
 }
+
+func (e *srcEnv) updatedAt(t *testing.T, id string) int64 {
+	t.Helper()
+	var at int64
+	if err := e.db.R.QueryRow(`SELECT updated_at FROM library_sources WHERE id = ?`, id).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+// A sync that only skips or fails pages (or waits on Notion) still counts as
+// alive: the heartbeat is throttled but never lets updated_at go stale.
+func TestSyncHeartbeat(t *testing.T) {
+	s := newSite(t)
+	e := setupSources(t, true, "")
+	ctx := context.Background()
+	lib := e.library(t)
+	src := e.addWeb(t, lib, map[string]any{"url": s.srv.URL + "/docs/b", "max_depth": 0})
+	if _, err := e.db.W.Exec(`UPDATE library_sources SET status = 'syncing', updated_at = ? WHERE id = ?`, e.now.Now().UnixMilli(), src.ID); err != nil {
+		t.Fatal(err)
+	}
+	run, err := e.s.newRun(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := e.updatedAt(t, src.ID)
+	e.now.add(10 * time.Second)
+	if err := run.heartbeat(ctx); err != nil || e.updatedAt(t, src.ID) != start {
+		t.Fatalf("heartbeat inside the throttle window wrote: %v", err)
+	}
+	e.now.add(25 * time.Minute)
+	if err := run.heartbeat(ctx); err != nil {
+		t.Fatal(err)
+	}
+	beat := e.updatedAt(t, src.ID)
+	if beat != e.now.Now().UnixMilli() {
+		t.Fatalf("heartbeat did not write: %d", beat)
+	}
+	// a second sync cannot take over 25 minutes + 25 minutes after the last beat
+	e.now.add(25 * time.Minute)
+	if started, _ := e.s.startSync(ctx, src.ID); started {
+		t.Fatal("a second sync started over a live one")
+	}
+	// a deleted source stops the sync
+	e.db.W.Exec(`UPDATE library_sources SET status = 'idle' WHERE id = ?`, src.ID)
+	e.now.add(time.Minute)
+	if err := run.heartbeat(ctx); !errors.Is(err, errSourceGone) {
+		t.Fatalf("heartbeat on a finished source: %v", err)
+	}
+}
+
+// The crawler beats on every URL it handles, not only on saved pages.
+func TestCrawlBeatsOnEveryURL(t *testing.T) {
+	s := newSite(t)
+	cfg := WebConfig{URL: s.srv.URL + "/docs/", MaxDepth: 2, MaxPages: 20, UseSitemap: true}
+	c, err := newCrawler(cfg, http.DefaultClient, time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &beatSink{}
+	if err := c.crawl(context.Background(), sink); err != nil {
+		t.Fatal(err)
+	}
+	if handled := sink.pages + sink.skips + sink.fails; sink.beats < handled || sink.skips+sink.fails == 0 {
+		t.Fatalf("beats %d for %d pages, %d skipped, %d failed", sink.beats, sink.pages, sink.skips, sink.fails)
+	}
+}
+
+type beatSink struct{ beats, pages, skips, fails int }
+
+func (b *beatSink) page(context.Context, fetchedPage) error { b.pages++; return nil }
+func (b *beatSink) failed(string)                           { b.fails++ }
+func (b *beatSink) skipped()                                { b.skips++ }
+func (b *beatSink) heartbeat(context.Context) error         { b.beats++; return nil }

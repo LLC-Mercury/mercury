@@ -735,10 +735,11 @@ type syncRun struct {
 	res     SyncResult
 	pages   int
 	notedAt time.Time
+	beatAt  time.Time // last write of updated_at
 }
 
 func (s *Service) newRun(ctx context.Context, src *Source) (*syncRun, error) {
-	r := &syncRun{s: s, src: src, known: map[string]knownDoc{}, seen: map[string]bool{}, all: map[string]struct{ ref, sha string }{}}
+	r := &syncRun{s: s, src: src, beatAt: s.opt.Now(), known: map[string]knownDoc{}, seen: map[string]bool{}, all: map[string]struct{ ref, sha string }{}}
 	rows, err := s.db.R.QueryContext(ctx, `SELECT id, COALESCE(source_ref, ''), COALESCE(source_hash, ''), sha256, name, metadata_json
 		FROM documents WHERE source_id = ?`, src.ID)
 	if err != nil {
@@ -848,8 +849,10 @@ func (s *Service) finishSync(ctx context.Context, run *syncRun, syncErr error) {
 // progress counts a page and stops the sync if the source is gone.
 func (r *syncRun) progress(ctx context.Context) error {
 	r.pages++
+	now := r.s.opt.Now()
+	r.beatAt = now
 	res, err := r.s.db.W.ExecContext(ctx, `UPDATE library_sources SET pages = ?, updated_at = ? WHERE id = ? AND status = 'syncing'`,
-		r.pages, r.s.opt.Now().UnixMilli(), r.src.ID)
+		r.pages, now.UnixMilli(), r.src.ID)
 	if err != nil {
 		return err
 	}
@@ -859,6 +862,30 @@ func (r *syncRun) progress(ctx context.Context) error {
 	if time.Since(r.notedAt) > time.Second {
 		r.notedAt = time.Now()
 		r.s.notifySource(ctx, r.src.ID)
+	}
+	return nil
+}
+
+// heartbeatEvery is how often a sync that saves nothing still shows it is
+// alive (staleSync is far longer).
+const heartbeatEvery = 30 * time.Second
+
+// heartbeat bumps updated_at, at most every heartbeatEvery, so a sync that
+// is busy with skipped pages or Notion rate limits is not taken over. It
+// stops the sync if the source is gone.
+func (r *syncRun) heartbeat(ctx context.Context) error {
+	now := r.s.opt.Now()
+	if now.Sub(r.beatAt) < heartbeatEvery {
+		return nil
+	}
+	r.beatAt = now
+	res, err := r.s.db.W.ExecContext(ctx, `UPDATE library_sources SET updated_at = ? WHERE id = ? AND status = 'syncing'`,
+		now.UnixMilli(), r.src.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errSourceGone
 	}
 	return nil
 }
