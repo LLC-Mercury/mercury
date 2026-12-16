@@ -59,6 +59,7 @@ func newMarketEnv(t *testing.T, tamper bool) *marketEnv {
 	  "source":{"url":"tt.wasm","sha256":"` + tsha + `"}},
 	 {"id":"acme-pets","kind":"openapi","name":"Pets API","description":"d","author":"Acme","version":"1.0.0","tags":["api"],
 	  "source":{"spec_url":"spec.json","auth":"bearer"}},
+	 {"id":"acme-pack","kind":"bundle","name":"Pack","description":"d","author":"Acme","version":"1.0.0","source":{"items":["support-kb","acme-text"]}},
 	 {"id":"acme-open","kind":"openapi","name":"Open pets","description":"d","author":"Acme","version":"1.0.0","tags":["api"],
 	  "source":{"spec_url":"spec.json"}}
 	]}`)
@@ -140,7 +141,7 @@ func TestMarketplaceCatalogSearch(t *testing.T) {
 
 	all := me.list(t, viewer, "") // every member sees the catalog
 	got := ids(all)
-	for _, id := range []string{"text-tools", "http-fetch", "support-starter", "support-kb", "acme-text", "acme-pets"} {
+	for _, id := range []string{"support-starter", "support-kb", "acme-text", "acme-pets"} {
 		if !has(got, id) {
 			t.Errorf("catalog lacks %s: %v", id, got)
 		}
@@ -149,19 +150,19 @@ func TestMarketplaceCatalogSearch(t *testing.T) {
 		t.Error("plugins should be enabled")
 	}
 	srcs := all["sources"].([]any)
-	if len(srcs) != 2 || srcs[1].(map[string]any)["name"] != "Acme market" || srcs[1].(map[string]any)["count"].(float64) != 3 {
+	if len(srcs) != 2 || srcs[1].(map[string]any)["name"] != "Acme market" || srcs[1].(map[string]any)["count"].(float64) != 4 {
 		t.Errorf("sources: %v", srcs)
 	}
-	if plugins := ids(me.list(t, viewer, "?kind=plugin")); len(plugins) != 3 {
+	if plugins := ids(me.list(t, viewer, "?kind=plugin")); len(plugins) != 1 {
 		t.Errorf("plugins: %v", plugins)
 	}
 	if tpl := ids(me.list(t, viewer, "?kind=template")); len(tpl) != 12 {
 		t.Errorf("templates: %v", tpl)
 	}
-	if r := ids(me.list(t, viewer, "?q=acme&kind=plugins")); len(r) != 3 || has(r, "support-kb") {
+	if r := ids(me.list(t, viewer, "?q=acme&kind=plugins")); len(r) != 4 || has(r, "support-kb") {
 		t.Errorf("search + kinds: %v", r)
 	}
-	if r := ids(me.list(t, viewer, "?tag=example")); len(r) != 2 {
+	if r := ids(me.list(t, viewer, "?tag=api")); len(r) != 2 {
 		t.Errorf("tag filter: %v", r)
 	}
 	if r := ids(me.list(t, viewer, "?q=поддержка&kind=template")); !has(r, "support-kb") {
@@ -195,36 +196,36 @@ func TestMarketplaceInstallPluginAndUpdate(t *testing.T) {
 		return me.do(t, "POST", me.orbit+"/marketplace/"+id+"/install", tok, body)
 	}
 
-	if resp, _ := install(viewer, "text-tools", map[string]any{}); resp.StatusCode != 403 {
+	if resp, _ := install(viewer, "acme-text", map[string]any{}); resp.StatusCode != 403 {
 		t.Fatalf("viewer: %d", resp.StatusCode)
 	}
-	if resp, _ := install("", "text-tools", map[string]any{}); resp.StatusCode != 401 {
+	if resp, _ := install("", "acme-text", map[string]any{}); resp.StatusCode != 401 {
 		t.Fatalf("anonymous: %d", resp.StatusCode)
 	}
 	// Connectors are for admins: an editor may not add one.
-	if resp, b := install(editor, "text-tools", map[string]any{}); resp.StatusCode != 403 {
+	if resp, b := install(editor, "acme-text", map[string]any{}); resp.StatusCode != 403 {
 		t.Fatalf("editor: %d %v", resp.StatusCode, b)
 	}
 	if resp, _ := install(me.ann, "no-such-entry", map[string]any{}); resp.StatusCode != 404 {
 		t.Fatalf("unknown: %d", resp.StatusCode)
 	}
 
-	// The built-in plugin ships in the binary: no download.
-	resp, b := install(me.ann, "text-tools", map[string]any{"lang": "en"})
+	// A plugin from an index: downloaded, checked, installed.
+	resp, b := install(me.ann, "acme-text", map[string]any{"lang": "en"})
 	if resp.StatusCode != 201 || b["status"] != "installed" {
-		t.Fatalf("install built-in plugin: %d %v", resp.StatusCode, b)
+		t.Fatalf("install plugin: %d %v", resp.StatusCode, b)
 	}
 	c := b["connector"].(map[string]any)
-	if c["kind"] != "plugin" || c["name"] != "Text tools" || len(c["tools"].([]any)) == 0 {
+	if c["kind"] != "plugin" || c["name"] != "Acme text" || len(c["tools"].([]any)) == 0 {
 		t.Fatalf("connector: %v", c)
 	}
-	if _, resp2 := me.do(t, "GET", me.orbit+"/connectors/"+c["id"].(string), me.ann, nil); resp2["name"] != "Text tools" {
+	if _, resp2 := me.do(t, "GET", me.orbit+"/connectors/"+c["id"].(string), me.ann, nil); resp2["name"] != "Acme text" {
 		t.Fatalf("connector not stored: %v", resp2)
 	}
-	if in := me.entry(t, editor, "text-tools")["installed"].(map[string]any); in["version"] != "1.0.0" || in["ref_id"] != c["id"] || in["update_available"] != false {
+	if in := me.entry(t, editor, "acme-text")["installed"].(map[string]any); in["version"] != "1.0.0" || in["ref_id"] != c["id"] || in["update_available"] != false {
 		t.Fatalf("installed state: %v", in)
 	}
-	if resp, b := install(me.ann, "text-tools", map[string]any{}); resp.StatusCode != 409 {
+	if resp, b := install(me.ann, "acme-text", map[string]any{}); resp.StatusCode != 409 {
 		t.Fatalf("a second install: %d %v", resp.StatusCode, b)
 	}
 
@@ -232,7 +233,7 @@ func TestMarketplaceInstallPluginAndUpdate(t *testing.T) {
 	if resp, _ := me.do(t, "DELETE", me.orbit+"/connectors/"+c["id"].(string), me.ann, nil); resp.StatusCode != 204 {
 		t.Fatalf("delete connector: %d", resp.StatusCode)
 	}
-	if me.entry(t, me.ann, "text-tools")["installed"] != nil {
+	if me.entry(t, me.ann, "acme-text")["installed"] != nil {
 		t.Fatal("a deleted connector still counts as installed")
 	}
 
@@ -364,8 +365,14 @@ func TestMarketplaceTemplateAndBundle(t *testing.T) {
 		t.Fatal("use through /templates is not recorded")
 	}
 
-	// A bundle: the template is already there (skipped), the plugin is new.
+	// The built-in bundle holds templates only; both are there already.
 	resp, b = me.do(t, "POST", me.orbit+"/marketplace/support-starter/install", me.ann, map[string]any{})
+	if resp.StatusCode != 201 || b["status"] != "installed" || me.entry(t, me.ann, "support-starter")["installed"] == nil {
+		t.Fatalf("built-in bundle: %d %v", resp.StatusCode, b)
+	}
+
+	// A bundle from an index: the template is already there (skipped), the plugin is new.
+	resp, b = me.do(t, "POST", me.orbit+"/marketplace/acme-pack/install", me.ann, map[string]any{})
 	if resp.StatusCode != 201 || b["status"] != "installed" {
 		t.Fatalf("bundle: %d %v", resp.StatusCode, b)
 	}
@@ -375,21 +382,21 @@ func TestMarketplaceTemplateAndBundle(t *testing.T) {
 		m := it.(map[string]any)
 		st[m["id"].(string)] = m["status"].(string)
 	}
-	if st["support-kb"] != "already" || st["text-tools"] != "installed" {
+	if st["support-kb"] != "already" || st["acme-text"] != "installed" {
 		t.Fatalf("bundle items: %v", st)
 	}
-	if me.entry(t, me.ann, "support-starter")["installed"] == nil {
+	if me.entry(t, me.ann, "acme-pack")["installed"] == nil {
 		t.Fatal("bundle not recorded")
 	}
 	// An editor cannot install a bundle that holds a plugin: the plugin is reported, not forced.
 	me.do(t, "DELETE", me.orbit+"/connectors/"+me.firstConnector(t), me.ann, nil)
-	_, b = me.do(t, "POST", me.orbit+"/marketplace/support-starter/install", editor, map[string]any{})
+	_, b = me.do(t, "POST", me.orbit+"/marketplace/acme-pack/install", editor, map[string]any{})
 	st = map[string]string{}
 	for _, it := range b["items"].([]any) {
 		m := it.(map[string]any)
 		st[m["id"].(string)] = m["status"].(string)
 	}
-	if b["status"] != "partial" || st["text-tools"] != "failed" {
+	if b["status"] != "partial" || st["acme-text"] != "failed" {
 		t.Fatalf("editor bundle: %v", b)
 	}
 }

@@ -229,7 +229,9 @@ export function Marketplace({
             </p>
           )}
           {!cat && !error && <p className="muted">{x.loading}</p>}
-          {cat && cat.data.length === 0 && <p className="muted empty-line">{x.empty}</p>}
+          {cat && cat.data.length === 0 && (
+            <p className="muted empty-line">{tab === "plugins" && !query.trim() && !tag && !kind ? x.pluginsEmpty : x.empty}</p>
+          )}
 
           <ul className="mp-grid">
             {(cat?.data ?? []).map((e, i) => (

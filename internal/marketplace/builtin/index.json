@@ -3,66 +3,29 @@
   "name": "Mercury",
   "entries": [
     {
-      "id": "text-tools",
-      "kind": "plugin",
-      "name": {"ru": "Текстовые инструменты", "en": "Text tools"},
-      "description": {
-        "ru": "Пример WASM-плагина: считает слова, делает слаги из заголовков и достаёт адреса почты из текста. Работает в песочнице, без сети и настроек.",
-        "en": "A sample WASM plugin: counts words, makes slugs from titles and extracts e-mail addresses from text. Runs in the sandbox, no network and no settings."
-      },
-      "author": "Mercury",
-      "version": "1.0.0",
-      "tags": ["text", "example", "wasm"],
-      "icon": "🔤",
-      "source": {
-        "file": "plugins/texttools.wasm",
-        "sha256": "8591303b0e8dd169d443477990b6e99841cb5a9ac68889ac3fdc5bf8772c84bd",
-        "size": 4423919,
-        "tools": [
-          {"name": "word_count", "description": "Counts words, characters and lines in a text."},
-          {"name": "slugify", "description": "Turns a title into a URL slug (Cyrillic is transliterated)."},
-          {"name": "extract_emails", "description": "Finds e-mail addresses in a text."}
-        ]
-      }
-    },
-    {
-      "id": "http-fetch",
-      "kind": "plugin",
-      "name": {"ru": "HTTP-запрос к разрешённым сайтам", "en": "HTTP fetch"},
-      "description": {
-        "ru": "Пример WASM-плагина: читает страницу или API только с тех сайтов, которые перечислены в его разрешениях (в примере это example.com). Ключ API необязателен.",
-        "en": "A sample WASM plugin: reads a page or API only from the hosts listed in its permissions (example.com in the sample). The API key is optional."
-      },
-      "author": "Mercury",
-      "version": "1.0.0",
-      "tags": ["http", "example", "wasm"],
-      "icon": "🌐",
-      "source": {
-        "file": "plugins/httpget.wasm",
-        "sha256": "37706b4fc757bf733a6ff03ee936853f9e8462e1b17f9a98394cddef86c3c944",
-        "size": 4395604,
-        "tools": [
-          {"name": "fetch", "description": "GET a URL and return the status and the first part of the body."}
-        ],
-        "hosts": ["example.com", "*.example.org"],
-        "config": [
-          {"key": "api_key", "label": "API key sent as the X-Api-Key header (optional)", "secret": true}
-        ]
-      }
-    },
-    {
       "id": "support-starter",
       "kind": "bundle",
-      "name": {"ru": "Стартовый набор для поддержки", "en": "Support starter kit"},
+      "name": {
+        "ru": "Стартовый набор для поддержки",
+        "en": "Support starter kit"
+      },
       "description": {
-        "ru": "Бот поддержки по базе знаний и плагин с текстовыми инструментами: ставятся одним нажатием.",
-        "en": "A knowledge-base support bot and the text tools plugin, installed in one click."
+        "ru": "Бот поддержки по базе знаний и процесс разбора обращений: ставятся одним нажатием.",
+        "en": "A knowledge-base support bot and a ticket triage flow, installed in one click."
       },
       "author": "Mercury",
       "version": "1.0.0",
-      "tags": ["support", "starter"],
+      "tags": [
+        "support",
+        "starter"
+      ],
       "icon": "🎁",
-      "source": {"items": ["support-kb", "text-tools"]}
+      "source": {
+        "items": [
+          "support-kb",
+          "ticket-triage"
+        ]
+      }
     }
   ]
 }

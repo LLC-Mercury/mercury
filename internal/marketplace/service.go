@@ -23,7 +23,7 @@ import (
 	"mercury/internal/store"
 )
 
-//go:embed builtin/index.json builtin/plugins/*.wasm
+//go:embed builtin/index.json
 var builtinFS embed.FS
 
 // Origins of an item.
@@ -158,17 +158,6 @@ func (s *Service) loadBuiltin() ([]Item, error) {
 			return
 		}
 		for _, e := range idx.Entries {
-			if e.Source.File != "" {
-				b, err := builtinFS.ReadFile("builtin/" + e.Source.File)
-				if err != nil {
-					s.builtinErr = fmt.Errorf("built-in index: %s: %w", e.ID, err)
-					return
-				}
-				if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != e.Source.SHA256 {
-					s.builtinErr = fmt.Errorf("built-in index: %s: %w", e.ID, ErrChecksum)
-					return
-				}
-			}
 			s.builtin = append(s.builtin, Item{Entry: e, Origin: OriginBuiltin})
 		}
 		// The gallery's templates are entries too: they are not written out twice.
@@ -429,8 +418,6 @@ func (s *Service) Artifact(ctx context.Context, e Entry) ([]byte, error) {
 	var data []byte
 	var err error
 	switch {
-	case e.Source.File != "":
-		data, err = builtinFS.ReadFile("builtin/" + e.Source.File)
 	case e.Source.URL != "":
 		limit := int64(MaxPluginBytes)
 		if e.Kind == KindTemplate {

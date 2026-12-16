@@ -30,17 +30,12 @@ func TestBuiltinIndexIsValid(t *testing.T) {
 			t.Errorf("%s: origin %s", it.ID, it.Origin)
 		}
 	}
-	if kinds[KindPlugin] < 2 || kinds[KindTemplate] != 12 || kinds[KindBundle] < 1 {
+	if kinds[KindTemplate] != 12 || kinds[KindBundle] < 1 {
 		t.Fatalf("built-in kinds: %v", kinds)
 	}
-	// Every embedded file is read and matches its sha256.
-	for _, it := range items {
-		if it.Kind != KindPlugin {
-			continue
-		}
-		if _, err := s.Artifact(context.Background(), it.Entry); err != nil {
-			t.Errorf("%s: %v", it.ID, err)
-		}
+	// Plugins come from extra indexes: none ship in the binary.
+	if kinds[KindPlugin] != 0 {
+		t.Fatal("the built-in index must not ship plugins")
 	}
 }
 
@@ -121,10 +116,6 @@ func TestParseIndexEntries(t *testing.T) {
 		`{"id":"ok","kind":"mcp","name":"y","description":"d","author":"a","version":"1","source":{"url":"https://x.example.com"}}]}`), base, false)
 	if len(idx.Entries) != 1 || len(rej) != 2 {
 		t.Errorf("mixed index: %d entries, %v", len(idx.Entries), rej)
-	}
-	// The built-in index may name embedded files.
-	if _, rej, _ := ParseIndex([]byte(`{"version":1,"entries":[`+bad["plugin file"]+`]}`), nil, true); len(rej) != 0 {
-		t.Errorf("builtin file source rejected: %v", rej)
 	}
 }
 

@@ -94,14 +94,13 @@ type ConfigHint struct {
 // Source says where the thing comes from and how it is installed. Which
 // fields are used depends on the entry's kind:
 //
-//	plugin    url (or file in the built-in index), sha256, size; hints: tools, hosts, config
+//	plugin    url, sha256, size; hints: tools, hosts, config
 //	template  url, sha256 (or template: the id of a template this server already has)
 //	mcp       url (+ auth) for a remote server, or transport "stdio" with command, args, env
 //	openapi   spec_url, optional url (the API's base address), auth
 //	bundle    items: ids of other entries of the catalog
 type Source struct {
 	URL    string `json:"url,omitempty"`
-	File   string `json:"file,omitempty"` // built-in index only: a file inside the binary
 	SHA256 string `json:"sha256,omitempty"`
 	Size   int64  `json:"size,omitempty"`
 
@@ -335,15 +334,8 @@ func (s *Source) normalize(kind string, base *url.URL, builtin bool) error {
 	}
 	switch kind {
 	case KindPlugin:
-		switch {
-		case s.File != "":
-			if !builtin {
-				return bad("file is for the index inside the binary")
-			}
-		default:
-			if s.URL, err = resolve(base, s.URL); err != nil {
-				return err
-			}
+		if s.URL, err = resolve(base, s.URL); err != nil {
+			return err
 		}
 		if s.SHA256 == "" {
 			return bad("sha256 of the plugin file is required")
