@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"mercury/internal/identity"
 	"mercury/internal/varspec"
 )
 
@@ -300,16 +301,130 @@ func csvSafe(v string) string {
 	return v
 }
 
-// ---- starting, running ----
+// ---- who a batch belongs to ----
 
-// StartBatch checks the rows against the form and starts running them in the
-// background. Rows that do not fit their field are recorded as failed and not
-// run. One batch per visitor and app runs at a time.
-func (s *Service) StartBatch(ctx context.Context, v Visitor, fileName string, columns []string, rows []map[string]string) (*BatchProgress, error) {
-	rt, err := s.endUser(ctx, v)
+// batchSubject says whose batches these are and how their rows run: a person on
+// the public page, an end user of a Service API key, or a console member (who
+// runs the draft). Every batch call goes through one.
+type batchSubject struct {
+	rt runtime
+	// o is who the rows run as (their conversations belong to it).
+	o owner
+	// endUser is what the batch is stored under; it decides who may read it.
+	endUser string
+	// keyID is the API key behind a Service API call. The number of batches
+	// running at once is limited per key; the rest are limited per endUser.
+	keyID string
+	// reload gives the settings the rows run with when the batch is resumed.
+	reload func(ctx context.Context) (*runtime, error)
+}
+
+// visitorSubject resolves the public page or API key of v (the live version).
+func (s *Service) visitorSubject(ctx context.Context, v Visitor) (*batchSubject, error) {
+	load := func(ctx context.Context) (*runtime, error) { return s.endUser(ctx, v) }
+	rt, err := load(ctx)
 	if err != nil {
 		return nil, err
 	}
+	sub := &batchSubject{rt: *rt, o: owner{endUser: v.user, source: v.source()}, endUser: v.user, reload: load}
+	if v.code == "" {
+		if err := s.db.R.QueryRowContext(ctx, `SELECT id FROM api_keys WHERE key_hash = ?`, v.keyHash).Scan(&sub.keyID); err != nil {
+			return nil, ErrBadAPIKey
+		}
+	}
+	return sub, nil
+}
+
+// consoleSubject resolves a console member's batches of a text generator: they
+// run the DRAFT settings (what the try-it pane shows), so a change can be tried
+// on a whole file before it is published. Editors and above only: a batch
+// spends the orbit's model budget.
+func (s *Service) consoleSubject(ctx context.Context, orbitID, actor, assistantID string) (*batchSubject, error) {
+	if _, err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
+		return nil, err
+	}
+	load := func(ctx context.Context) (*runtime, error) {
+		a, err := s.assistant(ctx, orbitID, assistantID)
+		if err != nil {
+			return nil, err
+		}
+		if a.Config.Kind != KindCompletion {
+			return nil, errNotTextGenerator()
+		}
+		return &runtime{orbitID: orbitID, assistantID: a.ID, config: a.Config, specs: a.VariableSpecs}, nil
+	}
+	rt, err := load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &batchSubject{rt: *rt, o: owner{accountID: actor, source: "console"}, endUser: "a:" + actor, reload: load}, nil
+}
+
+// ---- starting, running ----
+
+// runningCount counts the subject's batches that are really running: a batch
+// that a restart cut off does not block the next one.
+func (s *Service) runningCount(ctx context.Context, sub *batchSubject) (int, error) {
+	var n int
+	var err error
+	if sub.keyID != "" {
+		err = s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM completion_batches WHERE assistant_id = ? AND key_id = ? AND status = ?`,
+			sub.rt.assistantID, sub.keyID, BatchRunning).Scan(&n)
+	} else {
+		err = s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM completion_batches WHERE assistant_id = ? AND end_user = ? AND status = ?`,
+			sub.rt.assistantID, sub.endUser, BatchRunning).Scan(&n)
+	}
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	var where string
+	var args []any
+	if sub.keyID != "" {
+		where, args = `assistant_id = ? AND key_id = ? AND status = ?`, []any{sub.rt.assistantID, sub.keyID, BatchRunning}
+	} else {
+		where, args = `assistant_id = ? AND end_user = ? AND status = ?`, []any{sub.rt.assistantID, sub.endUser, BatchRunning}
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT `+batchColumns+` FROM completion_batches WHERE `+where, args...)
+	if err != nil {
+		return 0, err
+	}
+	var list []Batch
+	for rows.Next() {
+		b, err := s.scanBatch(rows)
+		if err != nil {
+			rows.Close()
+			return 0, err
+		}
+		list = append(list, *b)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	n = 0
+	for i := range list {
+		s.settleBatch(ctx, &list[i])
+		if list[i].Status == BatchRunning {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// StartBatch checks the rows against the form and starts running them in the
+// background. Rows that do not fit their field are recorded as failed and not
+// run. One batch per visitor and app runs at a time (per API key for the
+// Service API).
+func (s *Service) StartBatch(ctx context.Context, v Visitor, fileName string, columns []string, rows []map[string]string) (*BatchProgress, error) {
+	sub, err := s.visitorSubject(ctx, v)
+	if err != nil {
+		return nil, err
+	}
+	return s.startBatch(ctx, sub, fileName, columns, rows)
+}
+
+func (s *Service) startBatch(ctx context.Context, sub *batchSubject, fileName string, columns []string, rows []map[string]string) (*BatchProgress, error) {
+	rt, o := sub.rt, sub.o
 	if rt.config.Kind != KindCompletion {
 		return nil, errNotTextGenerator()
 	}
@@ -319,27 +434,10 @@ func (s *Service) StartBatch(ctx context.Context, v Visitor, fileName string, co
 	if rt.config.CredentialID == "" || rt.config.Model == "" {
 		return nil, ErrNotConfigured
 	}
-	o := owner{endUser: v.user, source: v.source()}
-	var running int
-	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM completion_batches WHERE assistant_id = ? AND end_user = ? AND status = ?`,
-		rt.assistantID, o.endUser, BatchRunning).Scan(&running); err != nil {
+	if n, err := s.runningCount(ctx, sub); err != nil {
 		return nil, err
-	}
-	if running > 0 {
-		// A batch that a restart cut off does not block the next one.
-		list, err := s.visitorBatches(ctx, rt.assistantID, o.endUser)
-		if err != nil {
-			return nil, err
-		}
-		running = 0
-		for _, b := range list {
-			if b.Status == BatchRunning {
-				running++
-			}
-		}
-		if running > 0 {
-			return nil, ErrBatchBusy
-		}
+	} else if n > 0 {
+		return nil, ErrBatchBusy
 	}
 
 	id := newID()
@@ -352,13 +450,13 @@ func (s *Service) StartBatch(ctx context.Context, v Visitor, fileName string, co
 	now := s.now()
 	b := &BatchProgress{Batch: Batch{ID: id, Status: BatchRunning, FileName: truncateRunes(fileName, 200), Total: len(rows), Columns: columns, CreatedAt: now}}
 	pending := make([]int, 0, len(rows))
-	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		// The transaction may run again after a serialization conflict: start
 		// every attempt from nothing, or the counts and rows would double.
 		b.Done, b.Failed, b.Rows = 0, 0, nil
 		pending = pending[:0]
-		if _, err := tx.ExecContext(ctx, `INSERT INTO completion_batches(id, orbit_id, assistant_id, end_user, source, file_name, status, total, done, failed, columns_json, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`, id, rt.orbitID, rt.assistantID, o.endUser, o.source, b.FileName, BatchRunning, len(rows), string(colsJSON), now.UnixMilli()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO completion_batches(id, orbit_id, assistant_id, end_user, key_id, source, file_name, status, total, done, failed, columns_json, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`, id, rt.orbitID, rt.assistantID, sub.endUser, sub.keyID, o.source, b.FileName, BatchRunning, len(rows), string(colsJSON), now.UnixMilli()); err != nil {
 			return err
 		}
 		for i, row := range rows {
@@ -385,8 +483,8 @@ func (s *Service) StartBatch(ctx context.Context, v Visitor, fileName string, co
 		s.batches.remove(id)
 		return nil, err
 	}
-	s.pruneBatches(ctx, rt.assistantID, o.endUser)
-	go s.runBatch(bctx, cancel, *rt, o, id, rows, pending)
+	s.pruneBatches(ctx, rt.assistantID, sub.endUser)
+	go s.runBatch(bctx, cancel, rt, o, id, rows, pending)
 	return b, nil
 }
 
@@ -452,6 +550,10 @@ func (s *Service) runBatchRow(ctx context.Context, rt runtime, o owner, id strin
 	if err != nil && status == RowDone {
 		status = RowFailed
 	}
+	if status == RowFailed && ctx.Err() != nil {
+		// Cut short by stop (or shutdown), not failed: "run the rest" runs it again.
+		status, answer = RowStopped, ""
+	}
 	if status == RowFailed {
 		msg = batchErrorText(err)
 	}
@@ -514,7 +616,8 @@ func (s *Service) scanBatch(r scanner) (*Batch, error) {
 const batchColumns = `id, status, file_name, total, done, failed, columns_json, created_at, finished_at`
 
 // settleBatch marks a batch that claims to run but is not running in this
-// process (the server was restarted) as interrupted.
+// process (the server was restarted) as interrupted. Its unfinished rows are
+// marked stopped; "run the rest" picks them up again.
 func (s *Service) settleBatch(ctx context.Context, b *Batch) {
 	if b.Status != BatchRunning || s.batches.has(b.ID) {
 		return
@@ -525,9 +628,9 @@ func (s *Service) settleBatch(ctx context.Context, b *Batch) {
 	b.Status, b.FinishedAt = BatchInterrupted, &now
 }
 
-func (s *Service) visitorBatches(ctx context.Context, assistantID, endUser string) ([]Batch, error) {
+func (s *Service) listBatches(ctx context.Context, sub *batchSubject) ([]Batch, error) {
 	rows, err := s.db.R.QueryContext(ctx, `SELECT `+batchColumns+` FROM completion_batches
-		WHERE assistant_id = ? AND end_user = ? ORDER BY created_at DESC, id DESC LIMIT ?`, assistantID, endUser, maxBatchesKept)
+		WHERE assistant_id = ? AND end_user = ? ORDER BY created_at DESC, id DESC LIMIT ?`, sub.rt.assistantID, sub.endUser, maxBatchesKept)
 	if err != nil {
 		return nil, err
 	}
@@ -562,22 +665,26 @@ func (s *Service) pruneBatches(ctx context.Context, assistantID, endUser string)
 
 // AppBatches lists the visitor's recent batches for the app, newest first.
 func (s *Service) AppBatches(ctx context.Context, v Visitor) ([]Batch, error) {
-	rt, err := s.endUser(ctx, v)
+	sub, err := s.visitorSubject(ctx, v)
 	if err != nil {
 		return nil, err
 	}
-	return s.visitorBatches(ctx, rt.assistantID, v.user)
+	return s.listBatches(ctx, sub)
 }
 
 // AppBatch returns one of the visitor's batches with its rows. Answers are
 // cut to an excerpt unless full is set.
 func (s *Service) AppBatch(ctx context.Context, v Visitor, id string, full bool) (*BatchProgress, error) {
-	rt, err := s.endUser(ctx, v)
+	sub, err := s.visitorSubject(ctx, v)
 	if err != nil {
 		return nil, err
 	}
+	return s.getBatch(ctx, sub, id, full)
+}
+
+func (s *Service) getBatch(ctx context.Context, sub *batchSubject, id string, full bool) (*BatchProgress, error) {
 	b, err := s.scanBatch(s.db.R.QueryRowContext(ctx, `SELECT `+batchColumns+` FROM completion_batches WHERE id = ? AND assistant_id = ? AND end_user = ?`,
-		id, rt.assistantID, v.user))
+		id, sub.rt.assistantID, sub.endUser))
 	if err != nil {
 		return nil, notFound(err)
 	}
@@ -610,10 +717,185 @@ func (s *Service) AppBatch(ctx context.Context, v Visitor, id string, full bool)
 // AppStopBatch stops the visitor's running batch: rows that have not started
 // are not run, and rows being answered are cut short.
 func (s *Service) AppStopBatch(ctx context.Context, v Visitor, id string) error {
-	p, err := s.AppBatch(ctx, v, id, false)
+	sub, err := s.visitorSubject(ctx, v)
+	if err != nil {
+		return err
+	}
+	return s.stopBatch(ctx, sub, id)
+}
+
+func (s *Service) stopBatch(ctx context.Context, sub *batchSubject, id string) error {
+	p, err := s.getBatch(ctx, sub, id, false)
 	if err != nil {
 		return err
 	}
 	s.batches.cancel(p.ID)
 	return nil
+}
+
+// ErrNothingToResume means a batch has no row left to run, or is still running.
+var ErrNothingToResume = errors.New("this batch has nothing left to run")
+
+// AppResumeBatch runs the rest of a batch that was stopped or cut off by a
+// restart: only the rows that are not finished run again; finished rows, and
+// rows that did not fit the form, keep what they have.
+func (s *Service) AppResumeBatch(ctx context.Context, v Visitor, id string) (*BatchProgress, error) {
+	sub, err := s.visitorSubject(ctx, v)
+	if err != nil {
+		return nil, err
+	}
+	return s.resumeBatch(ctx, sub, id)
+}
+
+func (s *Service) resumeBatch(ctx context.Context, sub *batchSubject, id string) (*BatchProgress, error) {
+	p, err := s.getBatch(ctx, sub, id, false)
+	if err != nil {
+		return nil, err
+	}
+	if p.Status != BatchInterrupted && p.Status != BatchStopped {
+		return nil, ErrNothingToResume
+	}
+	// The rest runs with the settings as they are now (the live version, or the
+	// draft in the console), like a batch started now.
+	rt, err := sub.reload(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if rt.config.CredentialID == "" || rt.config.Model == "" {
+		return nil, ErrNotConfigured
+	}
+	sub = &batchSubject{rt: *rt, o: sub.o, endUser: sub.endUser, keyID: sub.keyID, reload: sub.reload}
+	if n, err := s.runningCount(ctx, sub); err != nil {
+		return nil, err
+	} else if n > 0 {
+		return nil, ErrBatchBusy
+	}
+	bctx, cancel := context.WithCancel(context.Background())
+	if !s.batches.add(id, cancel) {
+		cancel()
+		return nil, ErrBatchBusy
+	}
+	rows := make([]map[string]string, p.Total)
+	var pending []int
+	var done, failed int
+	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		// Safe to run twice: every statement sets a state, and what is read back
+		// starts from nothing on each attempt.
+		pending, done, failed = pending[:0], 0, 0
+		for i := range rows {
+			rows[i] = nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE completion_batch_rows SET status = ?, answer = '', error = '', message_id = '' WHERE batch_id = ? AND status IN (?, ?, ?)`,
+			RowPending, id, RowPending, RowRunning, RowStopped); err != nil {
+			return err
+		}
+		res, err := tx.QueryContext(ctx, `SELECT idx, inputs_json, status FROM completion_batch_rows WHERE batch_id = ? ORDER BY idx`, id)
+		if err != nil {
+			return err
+		}
+		defer res.Close()
+		for res.Next() {
+			var idx int
+			var in, status string
+			if err := res.Scan(&idx, &in, &status); err != nil {
+				return err
+			}
+			switch status {
+			case RowPending:
+				if idx >= 0 && idx < len(rows) {
+					var m map[string]string
+					_ = json.Unmarshal([]byte(in), &m)
+					rows[idx] = m
+					pending = append(pending, idx)
+				}
+			case RowFailed:
+				done++
+				failed++
+			case RowDone:
+				done++
+			}
+		}
+		if err := res.Err(); err != nil {
+			return err
+		}
+		res.Close()
+		if len(pending) == 0 {
+			return ErrNothingToResume
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE completion_batches SET status = ?, finished_at = NULL, done = ?, failed = ? WHERE id = ?`, BatchRunning, done, failed, id)
+		return err
+	})
+	if err != nil {
+		cancel()
+		s.batches.remove(id)
+		return nil, err
+	}
+	go s.runBatch(bctx, cancel, sub.rt, sub.o, id, rows, pending)
+	return s.getBatch(ctx, sub, id, false)
+}
+
+// ---- console ----
+
+// ConsoleBatchForm is the form of a text generator's draft, which the console's
+// batches run (the CSV's columns).
+func (s *Service) ConsoleBatchForm(ctx context.Context, orbitID, actor, assistantID string) ([]varspec.Spec, error) {
+	sub, err := s.consoleSubject(ctx, orbitID, actor, assistantID)
+	if err != nil {
+		return nil, err
+	}
+	return sub.rt.specs, nil
+}
+
+// ConsoleStartBatch starts a batch of the draft's form for a console member.
+func (s *Service) ConsoleStartBatch(ctx context.Context, orbitID, actor, assistantID, fileName string, columns []string, rows []map[string]string) (*BatchProgress, error) {
+	sub, err := s.consoleSubject(ctx, orbitID, actor, assistantID)
+	if err != nil {
+		return nil, err
+	}
+	return s.startBatch(ctx, sub, fileName, columns, rows)
+}
+
+// ConsoleBatches lists the member's own recent batches of the app.
+func (s *Service) ConsoleBatches(ctx context.Context, orbitID, actor, assistantID string) ([]Batch, error) {
+	sub, err := s.consoleSubject(ctx, orbitID, actor, assistantID)
+	if err != nil {
+		return nil, err
+	}
+	return s.listBatches(ctx, sub)
+}
+
+// ConsoleBatch returns one of the member's batches with its rows.
+func (s *Service) ConsoleBatch(ctx context.Context, orbitID, actor, assistantID, id string, full bool) (*BatchProgress, error) {
+	sub, err := s.consoleSubject(ctx, orbitID, actor, assistantID)
+	if err != nil {
+		return nil, err
+	}
+	return s.getBatch(ctx, sub, id, full)
+}
+
+// ConsoleStopBatch stops one of the member's batches.
+func (s *Service) ConsoleStopBatch(ctx context.Context, orbitID, actor, assistantID, id string) error {
+	sub, err := s.consoleSubject(ctx, orbitID, actor, assistantID)
+	if err != nil {
+		return err
+	}
+	return s.stopBatch(ctx, sub, id)
+}
+
+// ConsoleResumeBatch runs the rest of one of the member's stopped or interrupted batches.
+func (s *Service) ConsoleResumeBatch(ctx context.Context, orbitID, actor, assistantID, id string) (*BatchProgress, error) {
+	sub, err := s.consoleSubject(ctx, orbitID, actor, assistantID)
+	if err != nil {
+		return nil, err
+	}
+	return s.resumeBatch(ctx, sub, id)
+}
+
+// VisitorOrbit is the orbit behind a public page or an API key.
+func (s *Service) VisitorOrbit(ctx context.Context, v Visitor) (string, error) {
+	rt, _, _, err := s.resolve(ctx, v)
+	if err != nil {
+		return "", err
+	}
+	return rt.orbitID, nil
 }

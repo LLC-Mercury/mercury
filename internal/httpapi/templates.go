@@ -98,7 +98,10 @@ func validateTemplate(t *blueprint.Template) error {
 	}
 	if t.Kind == "assistant" {
 		cfg := studio.NewConfig()
-		return json.Unmarshal(body, &cfg)
+		if err := json.Unmarshal(body, &cfg); err != nil {
+			return err
+		}
+		return validateAssistantKind(cfg)
 	}
 	g, err := flow.ParseGraph(body)
 	if err != nil {
@@ -114,6 +117,29 @@ func validateTemplate(t *blueprint.Template) error {
 				return fmt.Errorf("%s: %s", i.Node, i.Message)
 			}
 		}
+	}
+	return nil
+}
+
+// validateAssistantKind checks the kind of an imported assistant config: an
+// ordinary assistant, an agent or a text generator, and only the settings that
+// belong to that kind.
+func validateAssistantKind(cfg studio.Config) error {
+	switch cfg.Kind {
+	case "":
+		if cfg.Profile != nil || cfg.Completion != nil {
+			return errors.New("a profile or text generator settings need a kind")
+		}
+	case studio.KindAgent:
+		if cfg.Completion != nil {
+			return errors.New("an agent has no text generator settings")
+		}
+	case studio.KindCompletion:
+		if mv := cfg.Completion; mv != nil && mv.MainVariable != "" && !contains(studio.Variables(cfg.Prompt), mv.MainVariable) {
+			return errors.New("the main variable is not a field of the prompt")
+		}
+	default:
+		return fmt.Errorf("unknown assistant kind %q", cfg.Kind)
 	}
 	return nil
 }
@@ -237,6 +263,8 @@ var setupMessages = map[string]blueprint.Text{
 	"embedding_model": {RU: "Выберите модель эмбеддингов, чтобы создать базу знаний.", EN: "Choose an embedding model to create the knowledge base."},
 	"knowledge_base":  {RU: "Подключите базу знаний: создайте её на вкладке «Базы знаний» и выберите в настройках.", EN: "Connect a knowledge base: create one on the Knowledge bases tab and pick it in the settings."},
 	"library_created": {RU: "Создана пустая база знаний «%s»: загрузите в неё документы.", EN: "An empty knowledge base “%s” was created: upload documents to it."},
+	"skill":           {RU: "Не нашлось навыка «%s»: создайте его на вкладке «Навыки» и подключите к агенту.", EN: "The skill “%s” was not found: create it on the Skills tab and attach it to the agent."},
+	"agent_file":      {RU: "Файл «%s» не переносится вместе с приложением: прикрепите его к агенту заново.", EN: "The file “%s” does not travel with the app: attach it to the agent again."},
 	"connector":       {RU: "Не нашлось подключения «%s»: добавьте его на вкладке «Инструменты» и выберите в настройках.", EN: "The connection “%s” was not found: add it on the Tools tab and pick it in the settings."},
 }
 
@@ -397,8 +425,13 @@ func (s *Server) useTemplate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, wn := range p.Warnings {
-		if wn.What == "connector" && wn.MatchedName == "" {
+		switch {
+		case wn.What == "connector" && wn.MatchedName == "":
 			setup = append(setup, note(lang, "connector", wn.Name))
+		case wn.What == "skill" && wn.MatchedName == "":
+			setup = append(setup, note(lang, "skill", wn.Name))
+		case wn.What == "file":
+			setup = append(setup, note(lang, "agent_file", wn.Name))
 		}
 	}
 	for _, sn := range t.Setup {

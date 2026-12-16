@@ -29,13 +29,15 @@ export function Libraries(props: {
   const catalog = useCatalog();
   const [creating, setCreating] = useState<false | "local" | "external">(false);
   const st = useShellText();
-  const canManage = orbit.role === "owner" || orbit.role === "admin";
 
   const search = useSearch();
-  const view = search.get("view") === "external" || search.get("view") === "api" ? search.get("view")! : "bases";
+  // External knowledge APIs are set up by editors; viewers see the bases and
+  // how to reach them over the API.
+  const asked = search.get("view");
+  const view = (asked === "external" && canEdit) || asked === "api" ? asked : "bases";
   const views = [
     ["bases", st.libTabBases],
-    ["external", st.libExternalApis],
+    ...(canEdit ? ([["external", st.libExternalApis]] as const) : []),
     ["api", st.libTabApi],
   ] as const;
 

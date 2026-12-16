@@ -345,7 +345,9 @@ func (s *Server) apiGuard(next http.Handler) http.Handler {
 			ct := r.Header.Get("Content-Type")
 			upload := (isUpload(r) || isPluginUpload(r) || isAgentUpload(r) || isBrandingUpload(r) || isKnowledgeUpload(r)) && strings.HasPrefix(ct, "multipart/form-data")
 			recording := isRecording(r) && strings.HasPrefix(ct, "audio/")
-			if r.ContentLength != 0 && !upload && !recording && !strings.HasPrefix(ct, "application/json") {
+			// The Service API takes a batch CSV as a plain CSV body or a form; it needs the Bearer header like everything there.
+			csvBody := isServiceBatchUpload(r) && (strings.HasPrefix(ct, "text/csv") || strings.HasPrefix(ct, "multipart/form-data"))
+			if r.ContentLength != 0 && !upload && !recording && !csvBody && !strings.HasPrefix(ct, "application/json") {
 				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "use application/json")
 				return
 			}

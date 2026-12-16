@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, api, type Assistant, type Orbit, type Provider } from "../api";
 import { VarEditor } from "../components/VarEditor";
 import { errorText } from "../errors";
@@ -11,8 +11,9 @@ import { ModelPicker } from "../pages/ModelPicker";
 import { Link, navigate, useTitle } from "../router";
 import { NotFound } from "../router/NotFound";
 import "../agents/agents.css";
+import { BatchRunner } from "./BatchRunner";
 import { CompletionRunner } from "./CompletionRunner";
-import { textGenApi, textGenPath, type TextGenApp, type TextGenConfig } from "./textGenApi";
+import { consoleBatchClient, textGenApi, textGenPath, type TextGenApp, type TextGenConfig } from "./textGenApi";
 import { addVariable, mainVariable, specsOf } from "./textGenForm";
 import { useTextGenText } from "./textGenStrings";
 import "./textgen.css";
@@ -48,6 +49,7 @@ export function TextGenStudio(props: {
   const [publishing, setPublishing] = useState(false);
   const [newField, setNewField] = useState("");
   const [fieldProblem, setFieldProblem] = useState<string | null>(null);
+  const [tryTab, setTryTab] = useState<"one" | "batch">("one");
   const canEdit = orbit.role !== "viewer";
   const pane: View = props.view === "access" || props.view === "site" ? "access" : props.view === "logs" ? "logs" : props.view === "monitoring" ? "monitoring" : "configure";
 
@@ -108,6 +110,12 @@ export function TextGenStudio(props: {
   };
   const setConfig = (patch: Partial<TextGenConfig>) => update((d) => ({ ...d, config: { ...d.config, ...patch } }));
   const setProfile = (patch: Partial<NonNullable<TextGenConfig["profile"]>>) => setConfig({ profile: { ...draft?.config.profile, ...patch } });
+
+  // The batch tab runs the draft: save what is typed before a batch starts.
+  const batchClient = useMemo(() => {
+    const base = consoleBatchClient(orbit.id, appId);
+    return { ...base, startBatch: async (name: string, csv: string) => (await flush(), base.startBatch(name, csv)) };
+  }, [orbit.id, appId, flush]);
 
   const tabs: { id: View; label: string }[] = [
     { id: "configure", label: x.secConfigure },
@@ -407,16 +415,34 @@ export function TextGenStudio(props: {
 
         <section className="studio-chat textgen-preview" aria-label={x.preview}>
           <h2 className="textgen-preview-title">{x.preview}</h2>
-          <p className="field-hint">{x.previewHint}</p>
-          {specs.length === 0 && <p className="field-hint">{x.noFieldsToRun}</p>}
-          <CompletionRunner
-            specs={specs}
-            run={textGenApi.run(orbit.id, appId)}
-            rate={(id, rating) => launchApi.rate(orbit.id, appId, id, rating)}
-            ready={ready && c.prompt.trim() !== ""}
-            notReady={x.notReady}
-            beforeRun={flush}
-          />
+          {canEdit && (
+            <div className="tabs textgen-try-tabs" role="tablist" aria-label={x.preview}>
+              {(["one", "batch"] as const).map((id) => (
+                <button key={id} role="tab" aria-selected={tryTab === id} onClick={() => setTryTab(id)}>
+                  {id === "one" ? x.one : x.batch}
+                </button>
+              ))}
+            </div>
+          )}
+          {/* Both stay mounted, so a run or a batch in progress is not lost by switching. */}
+          <div hidden={tryTab !== "one" && canEdit}>
+            <p className="field-hint">{x.previewHint}</p>
+            {specs.length === 0 && <p className="field-hint">{x.noFieldsToRun}</p>}
+            <CompletionRunner
+              specs={specs}
+              run={textGenApi.run(orbit.id, appId)}
+              rate={(id, rating) => launchApi.rate(orbit.id, appId, id, rating)}
+              ready={ready && c.prompt.trim() !== ""}
+              notReady={x.notReady}
+              beforeRun={flush}
+            />
+          </div>
+          {canEdit && (
+            <div hidden={tryTab !== "batch"}>
+              <p className="field-hint">{x.batchDraftNote}</p>
+              {specs.length === 0 ? <p className="field-hint">{x.noFieldsToRun}</p> : !ready || c.prompt.trim() === "" ? <p className="field-hint">{x.notReady}</p> : <BatchRunner specs={specs} client={batchClient} />}
+            </div>
+          )}
         </section>
       </div>
     </main>

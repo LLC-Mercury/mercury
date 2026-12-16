@@ -374,4 +374,21 @@ func TestTagsBlueprintAndDuplicate(t *testing.T) {
 	if got := e.tagIDs(t, "/flows/"+b["id"].(string)); len(got) != 1 || got[0] != tb {
 		t.Fatalf("flow copy tags = %v", got)
 	}
+
+	// An agent copied from the Studio list stays an agent and keeps its tags.
+	_, ag := e.do(t, "POST", e.orbit+"/agents", e.owner, map[string]string{"name": "Scout", "role": "Researcher"})
+	agent := ag["id"].(string)
+	e.do(t, "PUT", e.orbit+"/assistants/"+agent+"/tags", e.owner, map[string]any{"tag_ids": []string{ta}})
+	resp2, b = e.do(t, "POST", e.orbit+"/apps/"+agent+"/duplicate", e.owner, nil)
+	if resp2.StatusCode != 201 {
+		t.Fatalf("duplicate agent: %d %v", resp2.StatusCode, b)
+	}
+	copyID := b["id"].(string)
+	_, full := e.do(t, "GET", e.orbit+"/assistants/"+copyID, e.owner, nil)
+	if cfg, _ := full["config"].(map[string]any); cfg["kind"] != "agent" {
+		t.Fatalf("agent copy lost its kind: %v", full["config"])
+	}
+	if ids := e.tagIDs(t, "/assistants/"+copyID); len(ids) != 1 || ids[0] != ta {
+		t.Fatalf("agent copy tags = %v", ids)
+	}
 }

@@ -153,6 +153,15 @@ func (s *Server) applyTags(ctx context.Context, orbitID, actor, appID string, p 
 // rule as an export), so the copy may need them entered again.
 func (s *Server) duplicateApp(w http.ResponseWriter, r *http.Request) {
 	orbitID, actor, appID := r.PathValue("orbitID"), accountID(r), r.PathValue("appID")
+	// An assistant of any kind is copied whole (its agent files and page
+	// included) by the assistant duplicate, which also keeps its tags.
+	if s.d.Studio != nil {
+		if _, err := s.d.Studio.GetAssistant(r.Context(), orbitID, actor, appID); err == nil {
+			r.SetPathValue("assistantID", appID)
+			s.duplicateAssistant(w, r)
+			return
+		}
+	}
 	if !s.planGate(w, r, orbitID, billing.LimitAssistants, 1) {
 		return
 	}

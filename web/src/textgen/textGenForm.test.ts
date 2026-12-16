@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addVariable,
+  canResume,
   checkValues,
   defaultsOf,
   inputsOf,
@@ -11,6 +12,7 @@ import {
   parseCsvRows,
   specsOf,
   templateCsv,
+  unfinishedRows,
   variablesOf,
 } from "./textGenForm.ts";
 
@@ -109,4 +111,16 @@ test("a batch CSV is refused for the same reasons as on the server", () => {
   assert.deepEqual(m, { ok: false, reason: "missing_column", column: "product" });
   // a field with a default does not need its column
   assert.equal(parseBatchCsv([{ name: "a", required: true, default: "z" }, { name: "b" }], "b\n1").ok, true);
+});
+
+test("run the rest is offered for a stopped or cut-off batch with rows left", () => {
+  const rows = (...status: string[]) => ({ rows: status.map((s) => ({ status: s })) });
+  assert.equal(unfinishedRows(rows("done", "failed", "pending", "running", "stopped")), 3);
+  assert.equal(unfinishedRows(rows("done", "failed")), 0);
+  assert.equal(canResume({ status: "interrupted", ...rows("done", "stopped") }), true);
+  assert.equal(canResume({ status: "stopped", ...rows("done", "pending") }), true);
+  // nothing left, still running, or finished: no action
+  assert.equal(canResume({ status: "interrupted", ...rows("done", "failed") }), false);
+  assert.equal(canResume({ status: "running", ...rows("pending") }), false);
+  assert.equal(canResume({ status: "done", ...rows("done") }), false);
 });

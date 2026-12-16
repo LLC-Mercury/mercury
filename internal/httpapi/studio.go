@@ -69,6 +69,8 @@ func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) 
 		writeError(w, http.StatusUnprocessableEntity, "agent_step_limit", err.Error())
 	case errors.Is(err, studio.ErrNotPublished):
 		writeError(w, http.StatusConflict, "assistant_not_published", "publish the assistant first")
+	case errors.Is(err, studio.ErrNothingToResume):
+		writeError(w, http.StatusConflict, "nothing_to_resume", "only a stopped or interrupted batch with rows left can be resumed")
 	case errors.Is(err, studio.ErrBatchBusy):
 		writeError(w, http.StatusConflict, "batch_running", "a batch is already running: wait for it or stop it first")
 	case errors.Is(err, studio.ErrBadAPIKey):

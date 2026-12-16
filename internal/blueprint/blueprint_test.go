@@ -2,6 +2,7 @@ package blueprint
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -74,5 +75,71 @@ func TestTagsRoundTrip(t *testing.T) {
 	file, _ = Export("assistant", "A", "", json.RawMessage(`{"prompt":"hi"}`), nil, Orbit{})
 	if strings.Contains(string(file), "tags") {
 		t.Fatalf("untagged export mentions tags:\n%s", file)
+	}
+}
+
+// An agent's skills travel by name; its files are listed and never included.
+func TestAgentRoundTripKeepsKindSkillsAndNamesFiles(t *testing.T) {
+	cfg := `{"kind":"agent","profile":{"role":"Researcher","icon":"x"},"prompt":"p",
+		"agent":{"strategy":"react","max_steps":4,"skills":["sk-1","sk-gone","sk-2"]}}`
+	from := Orbit{Skills: []Item{{ID: "sk-1", Name: "refunds"}, {ID: "sk-2", Name: "tone"}}, AppFiles: []string{"notes.md", "prices.csv"}}
+	out, err := Export("assistant", "Scout", "", json.RawMessage(cfg), nil, from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	for _, leak := range []string{"sk-1", "sk-2", "sk-gone"} {
+		if strings.Contains(text, leak) {
+			t.Fatalf("export keeps the skill id %s:\n%s", leak, text)
+		}
+	}
+	for _, want := range []string{"kind: agent", "strategy: react", "name: refunds", "name: notes.md", "name: prices.csv"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("export lacks %q:\n%s", want, text)
+		}
+	}
+	// Another orbit has only one of the two skills, under another id and case.
+	p, err := Import(out, Orbit{Skills: []Item{{ID: "S9", Name: "Refunds"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(p.Body)
+	if !strings.Contains(body, `"kind":"agent"`) || !strings.Contains(body, `"skills":["S9"]`) || !strings.Contains(body, `"strategy":"react"`) || !strings.Contains(body, `"role":"Researcher"`) {
+		t.Fatalf("imported body %s", body)
+	}
+	var skill, files []string
+	for _, w := range p.Warnings {
+		switch w.What {
+		case "skill":
+			skill = append(skill, w.Name)
+		case "file":
+			files = append(files, w.Name)
+		}
+	}
+	if len(skill) != 1 || skill[0] != "tone" || len(files) != 2 || files[0] != "notes.md" {
+		t.Fatalf("warnings %+v", p.Warnings)
+	}
+}
+
+func TestTextGeneratorRoundTripKeepsItsForm(t *testing.T) {
+	cfg := `{"kind":"completion","profile":{"description":"slogans"},"prompt":"Slogan for {{product}} ({{tone}})",
+		"variables":[{"name":"product","required":true},{"name":"tone","type":"select","options":["fun","serious"],"default":"fun"}],
+		"completion":{"main_variable":"product"}}`
+	out, err := Export("assistant", "Slogans", "", json.RawMessage(cfg), nil, Orbit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Import(out, Orbit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want map[string]any
+	json.Unmarshal(p.Body, &got)
+	json.Unmarshal([]byte(cfg), &want)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("round trip changed the config:\n got  %v\n want %v", got, want)
+	}
+	if len(p.Warnings) != 0 {
+		t.Fatalf("warnings %+v", p.Warnings)
 	}
 }

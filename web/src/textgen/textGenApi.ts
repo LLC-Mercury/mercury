@@ -1,8 +1,9 @@
 // The text generator's calls: the console's (create, list, save, try) and the
 // shapes shared with the public page (a run's events, a batch's progress).
-import { ApiError, api, apiCall, currentToken, refresh, type Assistant, type AssistantConfig } from "../api";
+import { ApiError, api, apiCall, currentToken, readResponse, refresh, type Assistant, type AssistantConfig } from "../api";
 import type { VarSpec } from "../components/VarForm";
 import type { KeyOps } from "../pages/Access";
+import type { BatchClient } from "./BatchRunner";
 import { specsOf } from "./textGenForm";
 
 /** What only a text generator's config has. */
@@ -107,6 +108,33 @@ export const textGenApi = {
   /** run tries the form on the draft; the answer streams. */
   run: (orbitId: string, id: string): CompletionRun => (body, on, signal) => streamRun(`${o(orbitId)}/assistants/${id}/completion`, body, on, signal),
 };
+
+/** authedText reads a text answer (a CSV) of the console, with its suggested file name. */
+async function authedText(path: string): Promise<{ text: string; name: string }> {
+  const send = () => fetch(path, { headers: { Authorization: `Bearer ${currentToken()}` }, credentials: "same-origin" });
+  let res = await send();
+  if (res.status === 401 && (await refresh())) res = await send();
+  if (!res.ok) await readResponse(res);
+  const m = /filename="?([^";]+)"?/.exec(res.headers.get("Content-Disposition") ?? "");
+  return { text: await res.text(), name: m ? m[1] : "results.csv" };
+}
+
+/**
+ * The console's batches of a text generator: they run the DRAFT (what the
+ * try-it pane runs), belong to the signed-in member, and need an editor role.
+ */
+export function consoleBatchClient(orbitId: string, id: string): BatchClient {
+  const base = `${o(orbitId)}/assistants/${id}/completion`;
+  return {
+    batches: () => apiCall<{ data: BatchInfo[] }>("GET", `${base}/batches`),
+    startBatch: (fileName, csv) => apiCall<BatchProgress>("POST", `${base}/batches`, { file_name: fileName, csv }),
+    batch: (batchId) => apiCall<BatchProgress>("GET", `${base}/batches/${batchId}`),
+    stopBatch: (batchId) => apiCall<void>("POST", `${base}/batches/${batchId}/stop`, {}),
+    resumeBatch: (batchId) => apiCall<BatchProgress>("POST", `${base}/batches/${batchId}/resume`, {}),
+    results: (batchId) => authedText(`${base}/batches/${batchId}/results.csv`),
+    template: () => authedText(`${base}/template.csv`),
+  };
+}
 
 /** createTextGenerator makes a blank text generator for the Studio's create menu. */
 export function createTextGenerator(orbitId: string, name: string): Promise<TextGenApp> {
