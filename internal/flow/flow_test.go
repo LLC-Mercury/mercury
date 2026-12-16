@@ -989,3 +989,57 @@ func warnCodes(issues []Issue) string {
 	}
 	return strings.Join(out, ",")
 }
+
+func TestSaveRequiresNodesKey(t *testing.T) {
+	s, _, _ := setup(t)
+	ctx := context.Background()
+	g := &Graph{Nodes: []Node{node("start", "start", startNode{})}, Edges: []Edge{}}
+	id := create(t, s, "flow", g)
+	f, _ := s.Get(ctx, "o1", "ed", id)
+	_, err := s.Save(ctx, "o1", "ed", id, SaveInput{Graph: json.RawMessage(`{"edges":[]}`), Revision: f.Revision})
+	var ve *identity.ValidationError
+	if !errors.As(err, &ve) || ve.Field != "graph.nodes" {
+		t.Fatalf("want graph.nodes validation error, got %v", err)
+	}
+	if f2, _ := s.Get(ctx, "o1", "ed", id); f2.Nodes != 1 || f2.Revision != f.Revision {
+		t.Fatalf("draft changed: %d nodes, revision %d", f2.Nodes, f2.Revision)
+	}
+	if _, err := s.Save(ctx, "o1", "ed", id, SaveInput{Graph: json.RawMessage(`{"nodes":[],"edges":[]}`), Revision: f.Revision}); err != nil {
+		t.Fatalf("empty nodes list must be allowed: %v", err)
+	}
+}
+
+func TestPublishLayoutOnlyChange(t *testing.T) {
+	s, _, _ := setup(t)
+	ctx := context.Background()
+	g := &Graph{Nodes: []Node{node("start", "start", startNode{}), node("end", "end", endNode{})},
+		Edges: []Edge{edge("start", "", "end")}}
+	id := create(t, s, "flow", g)
+	first, err := s.Publish(ctx, "o1", "ed", id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Nodes[1].Position = Point{500, 300}
+	raw, _ := json.Marshal(g)
+	f, err := s.Save(ctx, "o1", "ed", id, SaveInput{Graph: raw, Revision: first.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Changed {
+		t.Fatal("a move is not a run change")
+	}
+	second, err := s.Publish(ctx, "o1", "ed", id, "moved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Live.Number != first.Live.Number+1 {
+		t.Fatalf("moved nodes must publish: %+v then %+v", first.Live, second.Live)
+	}
+	third, err := s.Publish(ctx, "o1", "ed", id, "again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Live.ID != second.Live.ID {
+		t.Fatalf("identical draft published: %+v", third.Live)
+	}
+}

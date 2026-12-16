@@ -547,11 +547,13 @@ func (s *Service) Save(ctx context.Context, orbitID, actor, id string, in SaveIn
 	graph := ""
 	// JSON null means the same as an omitted graph: keep the draft.
 	if t := bytes.TrimSpace(in.Graph); len(t) > 0 && !bytes.Equal(t, []byte("null")) {
-		var probe struct {
-			Nodes json.RawMessage `json:"nodes"`
-		}
+		var probe map[string]json.RawMessage
 		if json.Unmarshal(t, &probe) == nil {
-			if bytes.Equal(bytes.TrimSpace(probe.Nodes), []byte("null")) {
+			nodes, ok := probe["nodes"]
+			if !ok {
+				return nil, validation("graph.nodes", "required", "the graph needs a nodes list")
+			}
+			if bytes.Equal(bytes.TrimSpace(nodes), []byte("null")) {
 				return nil, validation("graph.nodes", "invalid", "nodes must be a list, not null")
 			}
 		}
@@ -624,11 +626,15 @@ func (s *Service) Publish(ctx context.Context, orbitID, actor, id, notes string)
 	if utf8.RuneCountInString(notes) > 500 {
 		return nil, validation("notes", "too_long", "at most 500 characters")
 	}
-	if f.Live != nil && !f.Changed {
-		// The draft equals the live version: nothing new to publish.
-		return f, nil
-	}
 	raw, _ := json.Marshal(f.Graph)
+	if f.Live != nil && !f.Changed {
+		// Same run shape; layout counts too, so only a draft whose stored JSON
+		// equals the live version's has nothing new to publish.
+		var liveJSON string
+		if err := s.db.R.QueryRowContext(ctx, `SELECT graph_json FROM flow_versions WHERE id = ?`, f.Live.ID).Scan(&liveJSON); err == nil && sameStored(string(raw), liveJSON) {
+			return f, nil
+		}
+	}
 	vid, now := newID(), s.now().UnixMilli()
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
 		var num int
@@ -1381,4 +1387,16 @@ func (s *Service) Validate(ctx context.Context, orbitID, actor, kind string, raw
 		issues = []Issue{}
 	}
 	return issues, nil
+}
+
+// sameStored reports whether two stored graphs are equal down to positions.
+func sameStored(a, b string) bool {
+	ga, err1 := ParseGraph([]byte(a))
+	gb, err2 := ParseGraph([]byte(b))
+	if err1 != nil || err2 != nil {
+		return a == b
+	}
+	ja, _ := json.Marshal(ga)
+	jb, _ := json.Marshal(gb)
+	return bytes.Equal(ja, jb)
 }
