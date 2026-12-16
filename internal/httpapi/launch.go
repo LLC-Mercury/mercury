@@ -198,6 +198,10 @@ func (s *Server) insightConversation(w http.ResponseWriter, r *http.Request) {
 		s.launchError(w, r, err)
 		return
 	}
+	if len(list) > 0 && !s.appVisible(r, list[0].AppID) {
+		writeError(w, http.StatusNotFound, "not_found", "not found")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": list})
 }
 

@@ -28,6 +28,7 @@ type env struct {
 	srv    *httptest.Server
 	client *http.Client
 	bus    *events.Bus
+	db     *store.DB
 }
 
 func newEnv(t *testing.T, opts ...func(*Deps)) *env {
@@ -61,7 +62,7 @@ func newEnv(t *testing.T, opts ...func(*Deps)) *env {
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	jar, _ := cookiejar.New(nil)
-	return &env{srv: srv, client: &http.Client{Jar: jar}, bus: bus}
+	return &env{srv: srv, client: &http.Client{Jar: jar}, bus: bus, db: db}
 }
 
 func (e *env) do(t *testing.T, method, path, token string, body any, headers ...string) (*http.Response, map[string]any) {

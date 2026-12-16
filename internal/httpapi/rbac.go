@@ -36,6 +36,10 @@ type rule struct {
 	creates []string
 	// filter is the area whose items a list response is cut down to.
 	filter string
+	// appQuery: the route reads one app from ?app= and reports across apps when
+	// it is empty. A role with assistant or flow item lists must name an
+	// allowed app, since the cross-app view would show the hidden ones.
+	appQuery bool
 }
 
 var (
@@ -50,6 +54,7 @@ var (
 
 func (r rule) creating(areas ...string) rule { r.creates = areas; return r }
 func (r rule) listing(area string) rule      { r.filter = area; return r }
+func (r rule) appFiltered() rule             { r.appQuery = true; return r }
 
 const (
 	aAssistants = identity.AreaAssistants
@@ -211,10 +216,10 @@ var orbitRules = map[string]rule{
 	"PUT /apps/{appID}/annotations/{annotationID}":    byVerb(aLaunch),
 	"DELETE /apps/{appID}/annotations/{annotationID}": byVerb(aLaunch),
 	"POST /apps/{appID}/feedback":                     anyView(aLaunch, aAssistants, aFlows),
-	"GET /insights/stats":                             byVerb(aLaunch),
-	"GET /insights/logs":                              byVerb(aLaunch),
+	"GET /insights/stats":                             byVerb(aLaunch).appFiltered(),
+	"GET /insights/logs":                              byVerb(aLaunch).appFiltered(),
 	"GET /insights/conversations/{convID}":            byVerb(aLaunch),
-	"GET /insights/export":                            byVerb(aLaunch),
+	"GET /insights/export":                            byVerb(aLaunch).appFiltered(),
 	"GET /insights/retention":                         byVerb(aLaunch),
 	"PUT /insights/retention":                         byVerb(aLaunch),
 
@@ -332,6 +337,14 @@ func (s *Server) roleGuard(mux *http.ServeMux) http.Handler {
 				return
 			}
 		}
+		if rl.appQuery && hasAppList(role) {
+			app := r.URL.Query().Get("app")
+			if app == "" {
+				writeError(w, http.StatusForbidden, "role_forbids", "your role is limited to chosen apps: pass ?app= with one of them")
+				return
+			}
+			params["appID"] = app
+		}
 		if !s.itemsAllowed(r.Context(), role, orbitID, params) {
 			writeError(w, http.StatusNotFound, "not_found", "not found")
 			return
@@ -387,6 +400,24 @@ func pathParams(pattern, path string) map[string]string {
 		}
 	}
 	return out
+}
+
+func hasAppList(role *identity.CustomRole) bool {
+	return len(role.Only[aAssistants]) > 0 || len(role.Only[aFlows]) > 0
+}
+
+// appVisible reports whether the signed-in member's custom role (if any)
+// lets them see the app. Handlers use it where the app is known only from the data.
+func (s *Server) appVisible(r *http.Request, appID string) bool {
+	orbitID := r.PathValue("orbitID")
+	role, err := s.memberRole(r.Context(), orbitID, accountID(r))
+	if err != nil {
+		return false
+	}
+	if role == nil || !hasAppList(role) {
+		return true
+	}
+	return s.itemsAllowed(r.Context(), role, orbitID, map[string]string{"appID": appID})
 }
 
 func toSet(ids []string) map[string]bool {
@@ -484,7 +515,7 @@ func eventArea(typ string) string {
 		return aSpend
 	case "plan", "settings", "provider", "channels":
 		return aSettings
-	case "member", "invite":
+	case "member", "invite", "role":
 		return aMembers
 	}
 	return ""

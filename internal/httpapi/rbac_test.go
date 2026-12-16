@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"testing"
+	"time"
 )
 
 func errCode(body map[string]any) string {
@@ -301,5 +302,66 @@ func TestRoleItemAllowList(t *testing.T) {
 		if resp, body := e.do(t, "GET", e.orbit+"/apps/"+id+"/annotations", tok, nil); resp.StatusCode != 200 {
 			t.Fatalf("app %s: %d %v", id, resp.StatusCode, body)
 		}
+	}
+}
+
+func TestInsightsHonourItemAllowList(t *testing.T) {
+	e := newRBACEnv(t)
+	var ids []string
+	for _, n := range []string{"Открытый", "Скрытый"} {
+		_, b := e.do(t, "POST", e.orbit+"/assistants", e.owner, map[string]string{"name": n})
+		ids = append(ids, b["id"].(string))
+	}
+	at := time.Now().UnixMilli()
+	for i, id := range ids {
+		conv := "conv-" + id
+		for _, q := range []string{
+			`INSERT INTO conversations(id, assistant_id, end_user, source, created_at, updated_at) VALUES (?1, ?2, 'v:x', 'web', ?3, ?3)`,
+			`INSERT INTO messages(id, conversation_id, query, answer, status, created_at) VALUES ('m-' || ?1, ?1, 'secret' || ?4, 'ans', 'done', ?3)`,
+		} {
+			if _, err := e.db.W.Exec(q, conv, id, at, i); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	role := e.makeRole(t, map[string]any{"name": "Один ассистент и запуск", "base_role": "editor",
+		"access": map[string]string{"assistants": "view", "launch": "view"},
+		"only":   map[string][]string{"assistants": {ids[0]}}})
+	tok := e.member(t, e.owner, e.orbit, "ed@example.com", "editor")
+	e.assign(t, e.accountID(t, tok), role)
+
+	// Cross-app views are refused; one named app must be allowed.
+	for _, p := range []string{"/insights/logs", "/insights/stats", "/insights/export", "/insights/logs?q=secret", "/insights/export?format=jsonl"} {
+		if resp, body := e.do(t, "GET", e.orbit+p, tok, nil); resp.StatusCode != 403 || errCode(body) != "role_forbids" {
+			t.Fatalf("%s without app: %d %v", p, resp.StatusCode, body)
+		}
+	}
+	for _, p := range []string{"/insights/logs", "/insights/stats", "/insights/export"} {
+		if resp, body := e.do(t, "GET", e.orbit+p+"?app="+ids[1], tok, nil); resp.StatusCode != 404 {
+			t.Fatalf("%s hidden app: %d %v", p, resp.StatusCode, body)
+		}
+		if resp, body := e.do(t, "GET", e.orbit+p+"?app="+ids[0], tok, nil); resp.StatusCode != 200 {
+			t.Fatalf("%s allowed app: %d %v", p, resp.StatusCode, body)
+		}
+	}
+	if resp, body := e.do(t, "GET", e.orbit+"/insights/conversations/conv-"+ids[1], tok, nil); resp.StatusCode != 404 {
+		t.Fatalf("hidden conversation: %d %v", resp.StatusCode, body)
+	}
+	if resp, body := e.do(t, "GET", e.orbit+"/insights/conversations/conv-"+ids[0], tok, nil); resp.StatusCode != 200 {
+		t.Fatalf("allowed conversation: %d %v", resp.StatusCode, body)
+	}
+	// Annotations and feedback are keyed by the app and path-checked.
+	if resp, _ := e.do(t, "POST", e.orbit+"/apps/"+ids[1]+"/feedback", tok, map[string]any{"target_id": "m-conv-" + ids[1], "rating": 1}); resp.StatusCode != 404 {
+		t.Fatalf("hidden app feedback: %d", resp.StatusCode)
+	}
+	// The owner still sees everything across apps.
+	if resp, _ := e.do(t, "GET", e.orbit+"/insights/logs", e.owner, nil); resp.StatusCode != 200 {
+		t.Fatalf("owner logs: %d", resp.StatusCode)
+	}
+}
+
+func TestRoleEventsNeedMembersArea(t *testing.T) {
+	if got := eventArea("role.updated"); got != aMembers {
+		t.Fatalf("role.updated area %q", got)
 	}
 }
