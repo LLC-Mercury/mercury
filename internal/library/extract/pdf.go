@@ -87,7 +87,13 @@ func pageText(p pdf.Page, bud *pdfBudget) (s string) {
 		}
 		fonts := map[string]*pdf.Font{}
 		var enc pdf.TextEncoding
-		var x, y float64
+		// x, y is the text position; lx, ly the start of the current line,
+		// which Td, TD, T* and the quote operators move.
+		var x, y, lx, ly, lead float64
+		move := func(tx, ty float64) {
+			lx, ly = lx+tx, ly+ty
+			x, y = lx, ly
+		}
 		show := func(raw string) {
 			if bud.spent() {
 				panic(pdfStop{})
@@ -128,6 +134,9 @@ func pageText(p pdf.Page, bud *pdfBudget) (s string) {
 				if len(args) < 1 {
 					panic("bad text operator")
 				}
+				if op != "Tj" {
+					move(0, -lead)
+				}
 				show(args[len(args)-1].RawString())
 			case "TJ":
 				if len(args) < 1 {
@@ -139,13 +148,29 @@ func pageText(p pdf.Page, bud *pdfBudget) (s string) {
 						show(e.RawString())
 					}
 				}
-			case "Td":
-				show("")
+			case "BT":
+				x, y, lx, ly = 0, 0, 0, 0
+			case "Td", "TD":
+				if len(args) < 2 {
+					panic("bad " + op)
+				}
+				if op == "TD" {
+					lead = -args[1].Float64()
+				}
+				move(args[0].Float64(), args[1].Float64())
+			case "T*":
+				move(0, -lead)
+			case "TL":
+				if len(args) < 1 {
+					panic("bad TL")
+				}
+				lead = args[0].Float64()
 			case "Tm":
 				if len(args) < 6 {
 					panic("bad Tm")
 				}
-				x, y = args[4].Float64(), args[5].Float64()
+				lx, ly = args[4].Float64(), args[5].Float64()
+				x, y = lx, ly
 			}
 		})
 		return nil
