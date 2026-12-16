@@ -1,10 +1,10 @@
 import { m } from "motion/react";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, type Orbit } from "../api";
 import { OrbitGlyph } from "../components/OrbitGlyph";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
-import { Link, navigate, orbitPath } from "../router";
+import { Link, navigate, orbitPath, setQuery } from "../router";
 import { Icon } from "./icons";
 import { useShellText } from "./shellStrings";
 
@@ -60,8 +60,12 @@ export function OrbitSwitcher(props: {
   current: Orbit | null;
   rail: boolean;
   onCreated: (o: Orbit) => void;
+  /** The person may invite (owners and admins): the menu offers the members tab of the settings. */
+  canInvite?: boolean;
+  /** Shown beside the button, as wide as it needs: the plan indicator. */
+  beside?: ReactNode;
 }) {
-  const { orbits, current, rail, onCreated } = props;
+  const { orbits, current, rail, onCreated, canInvite = false, beside } = props;
   const { t } = useI18n();
   const st = useShellText();
   const [open, setOpen] = useState(false);
@@ -109,6 +113,7 @@ export function OrbitSwitcher(props: {
         if (open && e.relatedTarget && !wrap.current?.contains(e.relatedTarget as Node)) close(false);
       }}
     >
+      <div className="switch-line">
       <button
         ref={button}
         type="button"
@@ -132,9 +137,43 @@ export function OrbitSwitcher(props: {
           </>
         )}
       </button>
+      {!rail && beside}
+      </div>
 
       {open && (
         <div className="switch-pop" id={popId} role="group" aria-label={t.orbits}>
+          {current && (
+            <ul className="switch-actions">
+              <li>
+                <button
+                  type="button"
+                  className="switch-act"
+                  onClick={() => {
+                    close(false);
+                    setQuery({ settings: canInvite ? "general" : "members" });
+                  }}
+                >
+                  <Icon name="settings" />
+                  {st.workspaceSettings}
+                </button>
+              </li>
+              {canInvite && (
+                <li>
+                  <button
+                    type="button"
+                    className="switch-act"
+                    onClick={() => {
+                      close(false);
+                      setQuery({ settings: "members" });
+                    }}
+                  >
+                    <Icon name="members" />
+                    {st.inviteMembers}
+                  </button>
+                </li>
+              )}
+            </ul>
+          )}
           <ul className="switch-list">
             {orbits?.map((o) => (
               <li key={o.id}>

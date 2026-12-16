@@ -129,6 +129,44 @@ const paths: Record<string, ReactNode> = {
       <path d="M13.8 11v5.5M11 13.8h5.5" />
     </>
   ),
+  home: <path d="M3.5 9.5 10 4l6.5 5.5M5 8.5V16h3.5v-4h3v4H15V8.5" />,
+  studio: (
+    <>
+      <rect x="3.5" y="3.5" width="5.5" height="5.5" rx="1.2" />
+      <rect x="11" y="3.5" width="5.5" height="5.5" rx="1.2" />
+      <rect x="3.5" y="11" width="5.5" height="5.5" rx="1.2" />
+      <rect x="11" y="11" width="5.5" height="5.5" rx="1.2" />
+    </>
+  ),
+  agents: (
+    <>
+      <rect x="4" y="7" width="12" height="9" rx="2.5" />
+      <path d="M10 7V4M8 4h4M7.5 11.2h.01M12.5 11.2h.01M8.5 14h3" />
+    </>
+  ),
+  integrations: <path d="M7.5 3.5v4M12.5 3.5v4M5.5 7.5h9v2.5a4.5 4.5 0 0 1-9 0zM10 14.5v2" />,
+  marketplace: (
+    <>
+      <path d="M3.5 7.5 5 3.5h10l1.5 4M3.5 7.5a2.2 2.2 0 0 0 4.2 0 2.2 2.2 0 0 0 4.6 0 2.2 2.2 0 0 0 4.2 0M4.5 10v6.5h11V10" />
+      <path d="M8.5 16.5v-3.5h3v3.5" />
+    </>
+  ),
+  help: (
+    <>
+      <circle cx="10" cy="10" r="7" />
+      <path d="M8 8.2a2 2 0 1 1 3 1.7c-.7.4-1 .8-1 1.6M10 13.6h.01" />
+    </>
+  ),
+  more: <path d="M5 10h.01M10 10h.01M15 10h.01" strokeWidth="2.6" />,
+  external: <path d="M8 4.5H5.5A1.5 1.5 0 0 0 4 6v8.5A1.5 1.5 0 0 0 5.5 16H14a1.5 1.5 0 0 0 1.5-1.5V12M11 4h5v5M16 4l-6 6" />,
+  edit: <path d="M4 16h3l8-8-3-3-8 8zM11 6l3 3" />,
+  trash: <path d="M4.5 6h11M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.5 9v4M11.5 9v4" />,
+  download: <path d="M10 3.5v9M6.5 9.5 10 13l3.5-3.5M4 16h12" />,
+  upload: <path d="M10 13.5v-9M6.5 7.5 10 4l3.5 3.5M4 16h12" />,
+  chevron: <path d="m6 8 4 4 4-4" />,
+  link: <path d="M8.5 11.5a3 3 0 0 0 4.2 0l2.5-2.5a3 3 0 0 0-4.2-4.2l-.8.8M11.5 8.5a3 3 0 0 0-4.2 0L4.8 11a3 3 0 0 0 4.2 4.2l.8-.8" />,
+  annotate: <path d="M4 4.5h12v8H9.5L6 16v-3.5H4zM7 8h6" />,
+  tool: <path d="M12.5 3.5a3.5 3.5 0 0 0-3.2 4.9l-5.4 5.4a1.6 1.6 0 0 0 2.3 2.3l5.4-5.4a3.5 3.5 0 0 0 4.9-3.2l-2.2 2.2-2-.5-.5-2z" />,
   drop: <path d="M10 2.5C12.5 6 15.5 8.5 15.5 12a5.5 5.5 0 0 1-11 0C4.5 8.5 7.5 6 10 2.5z" />,
 };
 

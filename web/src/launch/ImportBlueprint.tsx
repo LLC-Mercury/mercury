@@ -1,12 +1,24 @@
 import { AnimatePresence, m } from "motion/react";
-import { useState } from "react";
+import { useState, type Ref } from "react";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { launchApi, type ImportResult } from "./client";
 import { useLaunchText } from "./strings";
 
 /** ImportBlueprint creates an app from a blueprint file and says what it could not match. */
-export function ImportBlueprint({ orbitId, onDone }: { orbitId: string; onDone: () => void }) {
+export function ImportBlueprint({
+  orbitId,
+  onDone,
+  inputRef,
+  hideButton = false,
+}: {
+  orbitId: string;
+  onDone: () => void;
+  /** The file input, for a menu that opens the picker itself. */
+  inputRef?: Ref<HTMLInputElement>;
+  /** Show no button of its own: only the file input and the result. */
+  hideButton?: boolean;
+}) {
   const lt = useLaunchText();
   const { t } = useI18n();
   const [result, setResult] = useState<ImportResult | null>(null);
@@ -31,9 +43,16 @@ export function ImportBlueprint({ orbitId, onDone }: { orbitId: string; onDone: 
 
   return (
     <div className="blueprint-import">
-      <label className="btn-text file-pick" aria-disabled={busy}>
-        {lt.importBlueprint}
-        <input type="file" accept=".yaml,.yml,application/yaml,text/yaml" disabled={busy} onChange={(e) => (pick(e.target.files?.[0]), (e.target.value = ""))} />
+      <label className={hideButton ? "file-pick is-hidden" : "btn-text file-pick"} aria-disabled={busy}>
+        {!hideButton && lt.importBlueprint}
+        <input
+          ref={inputRef}
+          type="file"
+          aria-label={hideButton ? lt.importBlueprint : undefined}
+          accept=".yaml,.yml,application/yaml,text/yaml"
+          disabled={busy}
+          onChange={(e) => (pick(e.target.files?.[0]), (e.target.value = ""))}
+        />
       </label>
       <AnimatePresence>
         {result && (

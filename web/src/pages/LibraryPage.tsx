@@ -37,7 +37,7 @@ import {
 } from "./LibraryStructure";
 import { RerankBadge, RerankNote, RerankSettingsEditor, RerankToggle, reranks } from "./LibrarySearchSettings";
 import { DocMetadata, MetadataFilterEditor, useMetadataKeys } from "./MetadataFilter";
-import { orbitPath, useTitle } from "../router";
+import { knowledgePath, useTitle } from "../router";
 import { AppFrame, type AppNavProps } from "../shell/AppNav";
 import { useShellText } from "../shell/shellStrings";
 import { EmbeddingFallbackPicker, fallbackOf, fallbackToSend } from "./EmbeddingFallback";
@@ -63,16 +63,16 @@ export function LibraryPage(props: {
   const st = useShellText();
   const pane: Pane = view === "search" || view === "settings" ? view : "documents";
   const [loadError, setLoadError] = useState<string | null>(null);
-  const base = orbitPath(orbit.id, "libraries", libraryId);
+  const base = knowledgePath(orbit.id, libraryId);
   const sections = [
     { id: "documents", to: base, label: st.secDocs, icon: "file" },
-    { id: "search", to: `${base}/search`, label: st.secSearch, icon: "search" },
-    { id: "settings", to: `${base}/settings`, label: st.secSettings, icon: "settings" },
+    { id: "search", to: knowledgePath(orbit.id, libraryId, "search"), label: st.secSearch, icon: "search" },
+    { id: "settings", to: knowledgePath(orbit.id, libraryId, "settings"), label: st.secSettings, icon: "settings" },
   ] as const;
   const label = sections.find((x) => x.id === pane)!.label;
   useTitle(library ? `${label} — ${library.name}` : undefined);
   const navFor = (name?: string): AppNavProps => ({
-    back: { to: orbitPath(orbit.id, "libraries"), label: st.backLibraries },
+    back: { to: knowledgePath(orbit.id), label: st.backKnowledge },
     glyph: "libraries",
     name,
     kind: st.kindLibrary,

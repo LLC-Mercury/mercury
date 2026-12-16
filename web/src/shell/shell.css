@@ -343,36 +343,261 @@
   padding: 0;
 }
 
-/* ---------- Bottom: the person, theme, language, sign out ---------- */
+/* ---------- Bottom: the account menu and the help menu ---------- */
 
 .side-foot {
   flex: none;
-  display: grid;
+  display: flex;
+  align-items: center;
   gap: 2px;
   padding: 8px 12px 12px;
   border-top: 1px solid var(--line);
 }
 
-.side-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
+.side-foot .menu-wrap:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
-.side-tools .side-btn {
-  height: 36px;
-  padding: 0 8px;
-  gap: 8px;
+.side-account {
+  width: 100%;
+  min-width: 0;
 }
 
-.shell.is-rail .side-tools {
+.side-help {
+  width: 40px;
+  padding: 0;
+  justify-content: center;
+}
+
+.shell.is-rail .side-foot {
   flex-direction: column;
   align-items: stretch;
 }
 
-.shell.is-rail .side-tools .side-btn {
-  height: 40px;
+.shell.is-rail .side-foot .menu-wrap:first-child {
+  flex: none;
+}
+
+.shell.is-rail .side-help {
+  width: auto;
+}
+
+/* In the rail the lists open beside it, over the page. */
+.shell.is-rail .side-foot .menu-pop {
+  left: calc(100% + 6px);
+  right: auto;
+  bottom: 0;
+  top: auto;
+}
+
+/* ---------- Menus ---------- */
+
+.menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.menu-pop {
+  position: absolute;
+  z-index: 40;
+  min-width: 232px;
+  max-width: min(320px, 90vw);
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px var(--qs-shadow);
+}
+
+.menu-pop[data-place="down"] {
+  top: calc(100% + 6px);
+}
+
+.menu-pop[data-place="up"] {
+  bottom: calc(100% + 6px);
+}
+
+.menu-pop[data-align="start"] {
+  left: 0;
+}
+
+.menu-pop[data-align="end"] {
+  right: 0;
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: color-mix(in oklab, var(--ink) 7%, transparent);
+}
+
+.menu-item.is-danger {
+  color: var(--danger);
+}
+
+.menu-item[aria-disabled="true"] {
+  color: var(--muted);
+  cursor: default;
+}
+
+.menu-item[aria-disabled="true"]:hover {
+  background: none;
+}
+
+.menu-ico {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: var(--muted);
+}
+
+.menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.menu-hint {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.menu-sep {
+  height: 1px;
+  margin: 4px 2px;
+  border: 0;
+  background: var(--line);
+}
+
+.app-more {
+  flex: none;
+}
+
+/* ---------- Web apps under the menu ---------- */
+
+.side-webapps {
+  margin-top: 16px;
+}
+
+.side-webapps .side-link {
+  height: 36px;
+}
+
+.side-ext {
+  display: grid;
+  margin-left: auto;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.side-ext svg {
+  width: 16px;
+  height: 16px;
+}
+
+.side-link:hover .side-ext,
+.side-link:focus-visible .side-ext {
+  opacity: 1;
+}
+
+.shell.is-rail .side-webapps {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+/* ---------- Orbit switcher: the actions and the plan ring ---------- */
+
+.switch-line {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.switch-line .switch-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.plan-chip {
+  flex: none;
+  display: grid;
+  place-items: center;
+  gap: 0;
+  width: 52px;
+  padding: 4px 2px 3px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.plan-chip:hover {
+  color: var(--ink);
+  border-color: var(--qs-2);
+}
+
+.plan-chip-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  line-height: 1.1;
+}
+
+.switch-actions {
+  list-style: none;
+  margin: 0 0 4px;
+  padding: 0 0 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.switch-act {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 38px;
+  padding: 0 8px;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.switch-act svg {
+  color: var(--muted);
+}
+
+.switch-act:hover {
+  background: color-mix(in oklab, var(--ink) 6%, transparent);
 }
 
 /* ---------- Content column ---------- */
