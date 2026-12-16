@@ -4793,3 +4793,41 @@ button.insight-tile:hover {
   font-size: 0.75rem;
   color: var(--muted);
 }
+
+/* ---------- Links that look like the buttons they replaced ---------- */
+a.orbit-row,
+a.assistant-row,
+.tabs a,
+a.topbar-brand,
+a.btn-text {
+  text-decoration: none;
+}
+
+a.orbit-row,
+a.assistant-row,
+a.topbar-brand {
+  color: inherit;
+}
+
+.tabs a {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  color: var(--muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.tabs a:hover,
+.tabs a[aria-selected="true"] {
+  color: var(--ink);
+}
+
+.not-found {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  padding: 24px 0;
+}

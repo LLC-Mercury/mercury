@@ -2,6 +2,7 @@ import { AnimatePresence, m } from "motion/react";
 import { useState, type FormEvent } from "react";
 import { api, type Flow, type FlowKind, type Orbit } from "../api";
 import { errorText } from "../errors";
+import { Link, orbitPath } from "../router";
 import { useI18n } from "../i18n";
 
 /** The orbit's flows, and a form to start one. */
@@ -47,7 +48,7 @@ export function Flows(props: { orbit: Orbit; flows: Flow[]; onOpen: (id: string)
           <AnimatePresence initial={false}>
             {flows.map((fl) => (
               <m.li key={fl.id} layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                <button className="assistant-row" onClick={() => onOpen(fl.id)}>
+                <Link className="assistant-row" to={orbitPath(orbit.id, "flows", fl.id)}>
                   <FlowMark kind={fl.kind} />
                   <span className="assistant-row-text">
                     <span className="assistant-row-name">{fl.name}</span>
@@ -57,7 +58,7 @@ export function Flows(props: { orbit: Orbit; flows: Flow[]; onOpen: (id: string)
                     </span>
                   </span>
                   <span className="muted assistant-row-date">{when.format(new Date(fl.updated_at))}</span>
-                </button>
+                </Link>
               </m.li>
             ))}
           </AnimatePresence>

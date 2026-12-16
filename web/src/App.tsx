@@ -2,12 +2,15 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { api, refresh, setSignedOutHandler, type Account } from "./api";
 import { Droplet } from "./components/Droplet";
 import { useBillingText } from "./billing/strings";
+import { useAccountText } from "./pages/accountStrings";
 import { useI18n } from "./i18n";
 import { Account as AccountPage } from "./pages/Account";
 import { Auth } from "./pages/Auth";
 import { InvitePage } from "./pages/InvitePage";
 import { PublicApp } from "./launch/PublicApp";
-import { loadMeta } from "./signin";
+import { NotFound, NotFoundPage } from "./router/NotFound";
+import { Link, navigate, orbitPath, safeNext, useRoute, useTitle } from "./router";
+import { loadMeta, takeSignInReturn } from "./signin";
 import { useTheme } from "./theme";
 
 // The console loads apart, so a public app page or the widget stays light.
@@ -75,17 +78,17 @@ function takeOAuthResult(): string | null {
 
 function Console() {
   const { t } = useI18n();
+  const at = useAccountText();
+  const bt = useBillingText();
   const [oauthResult, setOAuthResult] = useState<string | null>(takeOAuthResult);
   const [state, setState] = useState<State>({ phase: "loading" });
   const [invite, setInvite] = useState<string | null>(inviteToken);
-  const [focus, setFocus] = useState<string | undefined>();
   const [allowSignup, setAllowSignup] = useState(true);
-  const [operatorView, setOperatorView] = useState(false);
-  const [accountView, setAccountView] = useState(false);
+  const route = useRoute();
+  useTitle(route.kind === "account" ? at.account : route.kind === "operator" ? bt.opTab : null);
 
   const leaveInvite = (orbitId?: string) => {
-    history.replaceState(null, "", "/");
-    setFocus(orbitId);
+    navigate(orbitId ? orbitPath(orbitId) : "/", { replace: true });
     setInvite(null);
   };
 
@@ -98,6 +101,15 @@ function Console() {
       setState(account ? { phase: "in", account } : { phase: "out", allowSignup });
     });
   }, []);
+
+  // Signed in with a destination waiting: a ?next= link, or the page a single
+  // sign-on round trip started from.
+  const signedIn = state.phase === "in";
+  useEffect(() => {
+    if (!signedIn || invite) return;
+    const dest = safeNext(new URLSearchParams(location.search).get("next")) ?? takeSignInReturn();
+    if (dest) navigate(dest, { replace: true });
+  }, [signedIn, invite]);
 
   if (state.phase === "loading") {
     return (
@@ -140,8 +152,8 @@ function Console() {
     <>
       <TopBar
         account={state.account}
-        onOperator={state.account.operator ? () => setOperatorView((v) => !v) : undefined}
-        onAccount={() => setAccountView((v) => !v)}
+        operatorTo={state.account.operator ? (route.kind === "operator" ? "/" : "/operator") : undefined}
+        accountTo={route.kind === "account" ? "/" : "/account"}
         onSignOut={async () => {
           await api.logout();
           setState({ phase: "out", allowSignup: true });
@@ -162,12 +174,20 @@ function Console() {
           </div>
         }
       >
-        {accountView ? (
-          <AccountPage account={state.account} onClose={() => setAccountView(false)} />
-        ) : operatorView && state.account.operator ? (
-          <Operator onClose={() => setOperatorView(false)} />
+        {route.kind === "account" ? (
+          <AccountPage account={state.account} onClose={() => navigate("/")} />
+        ) : route.kind === "operator" ? (
+          state.account.operator ? (
+            <Operator onClose={() => navigate("/")} />
+          ) : (
+            <main className="orbits">
+              <NotFound what="page" />
+            </main>
+          )
+        ) : route.kind === "missing" ? (
+          <NotFoundPage />
         ) : (
-          <Orbits key={focus ?? "home"} account={state.account} focus={focus} />
+          <Orbits account={state.account} />
         )}
       </Suspense>
     </>
@@ -177,13 +197,13 @@ function Console() {
 function TopBar({
   account,
   onSignOut,
-  onOperator,
-  onAccount,
+  operatorTo,
+  accountTo,
 }: {
   account?: Account;
   onSignOut?: () => void;
-  onOperator?: () => void;
-  onAccount?: () => void;
+  operatorTo?: string;
+  accountTo?: string;
 }) {
   const { t, lang, setLang } = useI18n();
   const { choice, cycle } = useTheme();
@@ -191,7 +211,15 @@ function TopBar({
   const themeLabel = { system: t.themeSystem, light: t.themeLight, dark: t.themeDark }[choice];
   return (
     <header className="topbar">
-      {account ? <span className="topbar-brand">Mercury</span> : <span />}
+      {account && accountTo ? (
+        <Link className="topbar-brand" to="/">
+          Mercury
+        </Link>
+      ) : account ? (
+        <span className="topbar-brand">Mercury</span>
+      ) : (
+        <span />
+      )}
       <nav className="topbar-actions">
         <button className="btn-icon" onClick={cycle} title={themeLabel} aria-label={themeLabel}>
           <ThemeIcon choice={choice} />
@@ -201,15 +229,15 @@ function TopBar({
         </button>
         {account && (
           <>
-            {onOperator && (
-              <button className="btn-text" onClick={onOperator}>
+            {operatorTo && (
+              <Link className="btn-text" to={operatorTo}>
                 {bt.opTab}
-              </button>
+              </Link>
             )}
-            {onAccount ? (
-              <button className="btn-text topbar-account" onClick={onAccount}>
+            {accountTo ? (
+              <Link className="btn-text topbar-account" to={accountTo}>
                 {account.name}
-              </button>
+              </Link>
             ) : (
               <span className="topbar-user">{account.name}</span>
             )}

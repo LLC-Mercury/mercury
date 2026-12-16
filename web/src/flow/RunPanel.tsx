@@ -5,6 +5,7 @@ import { codeText, errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { fmtMs, Glyph } from "./NodeCard";
 import { useFlowText, type FlowText } from "./strings";
+import { navigate, orbitPath, useRoute } from "../router";
 import { VarInspector } from "./VarInspector";
 import { OpenWaits, RunWaits } from "./Waits";
 
@@ -28,7 +29,17 @@ export function RunPanel(props: {
   const { orbitId, flow, graph, blocked, beforeRun, view, onView, onFocusNode, canRespond = false } = props;
   const ft = useFlowText();
   const { t } = useI18n();
-  const [tab, setTab] = useState<"run" | "history" | "vars">("run");
+  // The history (and the run opened in it) is in the URL; the other two tabs are local.
+  const route = useRoute();
+  const [localTab, setLocalTab] = useState<"run" | "vars">("run");
+  const inHistory = route.kind === "orbit" && route.view === "runs";
+  const tab: "run" | "history" | "vars" = inHistory ? "history" : localTab;
+  const flowPath = orbitPath(orbitId, "flows", flow.id);
+  const setTab = (next: "run" | "history" | "vars") => {
+    if (next === "history") return navigate(`${flowPath}/runs`);
+    setLocalTab(next);
+    if (inHistory) navigate(flowPath);
+  };
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [runId, setRunId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -197,6 +208,8 @@ export function RunPanel(props: {
           orbitId={orbitId}
           flowId={flow.id}
           ft={ft}
+          runId={route.kind === "orbit" ? (route.run ?? null) : null}
+          onSelect={(id) => navigate(`${flowPath}/runs/${encodeURIComponent(id)}`)}
           onOpen={(d) => onView({ nodes: d.nodes, result: d, live: false })}
           view={view}
           onFocusNode={onFocusNode}
@@ -567,20 +580,37 @@ function History(props: {
   flowId: string;
   ft: FlowText;
   view: RunView;
+  /** The run named in the URL, if any. */
+  runId: string | null;
+  onSelect: (id: string) => void;
   onOpen: (d: FlowRunDetail) => void;
   onFocusNode: (id: string) => void;
   extra?: ReactNode;
 }) {
-  const { orbitId, flowId, ft, view, onOpen, onFocusNode, extra } = props;
+  const { orbitId, flowId, ft, view, runId: current, onSelect, onOpen, onFocusNode, extra } = props;
   const { t, lang } = useI18n();
   const [runs, setRuns] = useState<FlowRunSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [current, setCurrent] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null);
   const when = new Intl.DateTimeFormat(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   useEffect(() => {
     api.flowRuns(orbitId, flowId).then(setRuns, (e) => setError(errorText(t, e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orbitId, flowId]);
+  // A run named in the URL opens whether it came from a click, a reload or a shared link.
+  useEffect(() => {
+    setOpenError(null);
+    if (!current) return;
+    let live = true;
+    api.flowRun(orbitId, flowId, current).then(
+      (d) => live && onOpen(d),
+      (e) => live && setOpenError(errorText(t, e)),
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orbitId, flowId, current]);
   if (error) return <p className="form-error">{error}</p>;
   if (!runs) return <p className="muted" aria-busy="true" />;
   if (runs.length === 0) return <p className="muted">{ft.historyEmpty}</p>;
@@ -592,10 +622,7 @@ function History(props: {
             <button
               className="history-row"
               aria-current={current === r.id || undefined}
-              onClick={() => {
-                setCurrent(r.id);
-                api.flowRun(orbitId, flowId, r.id).then(onOpen, (e) => setError(errorText(t, e)));
-              }}
+              onClick={() => onSelect(r.id)}
             >
               <span className="run-status" data-status={r.status}>
                 {ft.status[r.status] ?? r.status}
@@ -612,7 +639,8 @@ function History(props: {
           </li>
         ))}
       </ul>
-      {current && view.result && (
+      {openError && <p className="form-error">{openError}</p>}
+      {current && view.result && ("run_id" in view.result ? view.result.run_id : view.result.id) === current && (
         <>
           <RunResult view={view} kind={view.result && "answer" in view.result && view.result.answer ? "chat" : "flow"} ft={ft} />
           {extra}

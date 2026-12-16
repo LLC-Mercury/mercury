@@ -34,6 +34,7 @@ import { saveDraft } from "./collab/net";
 import { PeerBar, RemoteCursors } from "./collab/Presence";
 import { CollabRoom, type PeerView, type RoomEvents } from "./collab/room";
 import { useCollabText } from "./collab/strings";
+import { useTitle } from "../router";
 
 type Props = { orbit: Orbit; flowId: string; providers: Provider[]; onClose: () => void };
 type SaveState = "idle" | "saving" | "saved" | "error" | "conflict";
@@ -74,6 +75,7 @@ function Editor({ orbit, flowId, providers, onClose }: Props) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [graph, setGraph] = useState<FlowGraph>(emptyGraph);
   const [name, setName] = useState("");
+  useTitle(name);
   const lastCommit = useRef<{ key: string; at: number } | null>(null);
   const [, setHistoryTick] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
