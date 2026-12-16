@@ -856,3 +856,29 @@ func TestToolOpenAPIStatusLine(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 }
+
+func TestSaveNullGraph(t *testing.T) {
+	s, _, _ := setup(t)
+	ctx := context.Background()
+	g := &Graph{Nodes: []Node{node("start", "start", startNode{})}, Edges: []Edge{}}
+	id := create(t, s, "flow", g)
+	f, _ := s.Get(ctx, "o1", "ed", id)
+	bb, _ := json.Marshal(f.Graph)
+	before := string(bb)
+	f, err := s.Save(ctx, "o1", "ed", id, SaveInput{Graph: json.RawMessage("null"), Revision: f.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ab, _ := json.Marshal(f.Graph); string(ab) != before {
+		t.Fatalf("null graph changed the draft: %s", ab)
+	}
+	_, err = s.Save(ctx, "o1", "ed", id, SaveInput{Graph: json.RawMessage(`{"nodes":null,"edges":null}`), Revision: f.Revision})
+	var ve *identity.ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("want validation error, got %v", err)
+	}
+	f, _ = s.Get(ctx, "o1", "ed", id)
+	if ab, _ := json.Marshal(f.Graph); string(ab) != before {
+		t.Fatalf("draft changed: %s", ab)
+	}
+}
