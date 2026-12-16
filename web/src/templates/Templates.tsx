@@ -18,10 +18,12 @@ type Props = {
   onOpen: (kind: TemplateCard["kind"], id: string) => void;
   /** Called after something was created, so the lists refresh. */
   onCreated: () => void;
+  /** Shown as a page of the console instead of a sheet over it: no scrim, no close button. */
+  inline?: boolean;
 };
 
-/** The template gallery: a sheet over the console with a card grid and a preview drawer. */
-export function TemplateGallery({ orbit, providers, onClose, onOpen, onCreated }: Props) {
+/** The template gallery: a sheet over the console (or, inline, a page) with a card grid and a preview drawer. */
+export function TemplateGallery({ orbit, providers, onClose, onOpen, onCreated, inline = false }: Props) {
   const x = useTemplateText();
   const { t, lang } = useI18n();
   const [list, setList] = useState<TemplateList | null>(null);
@@ -47,13 +49,15 @@ export function TemplateGallery({ orbit, providers, onClose, onOpen, onCreated }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      // A page has nothing to close; Escape only dismisses the preview drawer.
+      if (inline && !picked) return;
       e.stopPropagation();
       if (picked) setPicked(null);
       else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [picked, onClose]);
+  }, [picked, onClose, inline]);
 
   const all = useMemo(() => [...(list?.data ?? []), ...own], [list, own]);
   const shown = useMemo(() => {
@@ -71,19 +75,19 @@ export function TemplateGallery({ orbit, providers, onClose, onOpen, onCreated }
 
   return (
     <m.div
-      className="tpl-scrim"
-      initial={{ opacity: 0 }}
+      className={inline ? "tpl-page" : "tpl-scrim"}
+      initial={inline ? false : { opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.15 }}
-      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+      onMouseDown={(e) => !inline && e.target === e.currentTarget && onClose()}
     >
       <m.div
         className="tpl-sheet"
-        role="dialog"
-        aria-modal="true"
+        role={inline ? undefined : "dialog"}
+        aria-modal={inline ? undefined : "true"}
         aria-labelledby="tpl-title"
-        initial={{ opacity: 0, y: 16 }}
+        initial={inline ? false : { opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
         exit={{ opacity: 0, y: 12 }}
         transition={{ duration: 0.2, ease: "easeOut" }}
@@ -93,17 +97,19 @@ export function TemplateGallery({ orbit, providers, onClose, onOpen, onCreated }
             <h2 id="tpl-title">{x.title}</h2>
             <p className="muted">{x.lead}</p>
           </div>
-          <button className="btn-icon" onClick={onClose} aria-label={x.close}>
-            <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-              <path d="M4 4l10 10M14 4L4 14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-            </svg>
-          </button>
+          {!inline && (
+            <button className="btn-icon" onClick={onClose} aria-label={x.close}>
+              <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+                <path d="M4 4l10 10M14 4L4 14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+          )}
         </header>
 
         <div className="tpl-tools">
           <label className="field tpl-search">
             <span className="sr-only">{x.search}</span>
-            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={x.searchPlaceholder} autoFocus />
+            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={x.searchPlaceholder} autoFocus={!inline} />
           </label>
           <div className="segmented" role="group" aria-label={x.title}>
             <button aria-selected={category === ""} onClick={() => setCategory("")}>

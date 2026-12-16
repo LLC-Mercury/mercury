@@ -40,6 +40,35 @@ export function Insights({ orbit, apps }: { orbit: Orbit; apps: AppRef[] }) {
   );
 }
 
+/** The logs of one app: the orbit's list, fixed to this app. */
+export function AppLogs({ orbit, appId }: { orbit: Orbit; appId: string }) {
+  return (
+    <div className="insights">
+      <Logs orbit={orbit} app={appId} />
+    </div>
+  );
+}
+
+/** The numbers of one app, with the days picker; no app switch, since the app is fixed. */
+export function AppMetrics({ orbit, appId }: { orbit: Orbit; appId: string }) {
+  const lt = useLaunchText();
+  const [days, setDays] = useState(30);
+  return (
+    <div className="insights">
+      <div className="insights-bar">
+        <div className="segmented" role="radiogroup" aria-label={lt.period}>
+          {[7, 30, 90].map((d) => (
+            <button key={d} role="radio" aria-checked={days === d} onClick={() => setDays(d)}>
+              {lt.days(d)}
+            </button>
+          ))}
+        </div>
+      </div>
+      <Dashboard orbitId={orbit.id} days={days} app={appId} onPickApp={() => {}} />
+    </div>
+  );
+}
+
 function ExportMenu({ orbitId, days, app, canExport }: { orbitId: string; days: number; app: string; canExport: boolean }) {
   const lt = useLaunchText();
   const { t } = useI18n();

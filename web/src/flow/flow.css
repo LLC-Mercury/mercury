@@ -39,7 +39,11 @@
 /* ---------- layout ---------- */
 
 .flow-studio .studio-head {
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.flow-body[hidden] {
+  display: none;
 }
 
 .flow-banner {
@@ -1392,11 +1396,11 @@
 
 /* ---------- small screens: the panel becomes a sheet under the canvas ---------- */
 
-/* With five header buttons and a long publish status the name field would
-   shrink to nothing: below this width the buttons get their own row. */
-@media (max-width: 1240px) {
+/* The rail and the app panel take 296px: below this width the name field would
+   shrink to nothing next to the status and Publish, so those get their own row. */
+@media (max-width: 1100px) {
   .flow-studio .studio-head {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 
   .flow-studio .publish-box {
@@ -1410,7 +1414,7 @@
 
 @media (max-width: 860px) {
   .flow-studio .studio-head {
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .flow-studio .save-state {
@@ -2279,4 +2283,29 @@ span.var-fold {
   .peer-cursor {
     transition: none;
   }
+}
+
+/* ---------- sections that are pages (triggers, API, app page, versions) ---------- */
+
+/* These panels were popovers over the canvas; on a page they are plain content. */
+.flow-page .flow-pop,
+.flow-page .flow-pop.versions,
+.flow-page .flow-pop.flow-api,
+.flow-page .flow-pop.flow-triggers,
+.flow-page .flow-pop.flow-share,
+.flow-page .flow-pop.versions[data-compare] {
+  position: static;
+  width: auto;
+  max-width: 760px;
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.flow-page .flow-pop.versions[data-compare] {
+  max-width: 880px;
 }
