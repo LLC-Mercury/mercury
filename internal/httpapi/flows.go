@@ -32,6 +32,7 @@ func (s *Server) flowRoutes(api routeMux) {
 	api.HandleFunc("POST "+one+"/versions/{versionID}/restore", s.authed(s.restoreFlow))
 	api.HandleFunc("POST "+one+"/run", s.authed(s.runFlow))
 	api.HandleFunc("GET "+one+"/runs", s.authed(s.flowRuns))
+	api.HandleFunc("GET "+one+"/draft-run", s.authed(s.flowDraftRun))
 	api.HandleFunc("GET "+one+"/runs/{runID}", s.authed(s.flowRun))
 	api.HandleFunc("POST "+one+"/runs/{runID}/stop", s.authed(s.stopFlowRun))
 	api.HandleFunc("GET "+one+"/runs/{runID}/nodes/{nodeRunID}/outputs", s.authed(s.flowNodeOutputs))
@@ -389,6 +390,17 @@ func (s *Server) flowRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+}
+
+// flowDraftRun returns the caller's latest console test run of the draft, for
+// the variable inspector: {"run": null} when there is none.
+func (s *Server) flowDraftRun(w http.ResponseWriter, r *http.Request) {
+	d, err := s.d.Flows.LatestDraftRun(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("flowID"))
+	if err != nil {
+		s.flowError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": d})
 }
 
 func (s *Server) flowRun(w http.ResponseWriter, r *http.Request) {

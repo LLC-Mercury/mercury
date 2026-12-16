@@ -7,6 +7,7 @@ import { fmtMs, Glyph } from "./NodeCard";
 import { useFlowText, type FlowText } from "./strings";
 import { setQuery as setAddressQuery, useSearch } from "../router";
 import { VarInspector } from "./VarInspector";
+import type { Overrides } from "./varModel";
 import { OpenWaits, RunWaits } from "./Waits";
 
 type InputDef = { name: string; label: string; type: string; required: boolean; options?: string[] };
@@ -25,8 +26,12 @@ export function RunPanel(props: {
   onFocusNode: (id: string) => void;
   /** Editors may answer a «Ждать человека» form from here. */
   canRespond?: boolean;
+  /** Values changed in the variable inspector, for single-step runs. */
+  overrides?: Overrides;
+  onOverrides?: (next: Overrides) => void;
+  onClearVars?: () => void;
 }) {
-  const { orbitId, flow, graph, blocked, beforeRun, view, onView, onFocusNode, canRespond = false } = props;
+  const { orbitId, flow, graph, blocked, beforeRun, view, onView, onFocusNode, canRespond = false, overrides, onOverrides, onClearVars } = props;
   const ft = useFlowText();
   const { t } = useI18n();
   // The open tab and the run opened in the history are in the address (?panel=history&run=...),
@@ -197,7 +202,17 @@ export function RunPanel(props: {
       )}
 
       {tab === "vars" ? (
-        <VarInspector flow={flow} graph={graph} view={view} />
+        <VarInspector
+          orbitId={orbitId}
+          flow={flow}
+          graph={graph}
+          view={view}
+          onFocusNode={onFocusNode}
+          overrides={overrides}
+          onOverrides={onOverrides}
+          onClear={onClearVars}
+          canEdit={canRespond}
+        />
       ) : tab === "history" ? (
         <History
           orbitId={orbitId}

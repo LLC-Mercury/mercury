@@ -182,6 +182,7 @@ var orbitRules = map[string]rule{
 	"POST /flows/{flowID}/nodes/{nodeID}/run":                    asEdit(aFlows),
 	"POST /flows/{flowID}/run":                                   asView(aFlows),
 	"GET /flows/{flowID}/runs":                                   byVerb(aFlows),
+	"GET /flows/{flowID}/draft-run":                              byVerb(aFlows),
 	"GET /flows/{flowID}/runs/{runID}":                           byVerb(aFlows),
 	"POST /flows/{flowID}/runs/{runID}/stop":                     asView(aFlows),
 	"GET /flows/{flowID}/runs/{runID}/nodes/{nodeRunID}/outputs": byVerb(aFlows),

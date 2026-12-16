@@ -1451,6 +1451,31 @@ func (s *Service) RunTrace(ctx context.Context, orbitID, actor, id, runID string
 	return d, rows.Err()
 }
 
+// LatestDraftRun returns the actor's latest test run of the flow's draft from
+// the console, with every node it ran, or nil when there is none. The
+// variable inspector shows its values after a reload. Outputs are the stored
+// ones: secrets are already hidden, and a big output is a preview with a link
+// to the whole.
+func (s *Service) LatestDraftRun(ctx context.Context, orbitID, actor, id string) (*RunDetail, error) {
+	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	if _, err := s.get(ctx, orbitID, id); err != nil {
+		return nil, err
+	}
+	var runID string
+	err := s.db.R.QueryRowContext(ctx, `SELECT id FROM flow_runs
+		WHERE flow_id = ? AND orbit_id = ? AND source = 'console' AND version_id IS NULL AND account_id = ?
+		ORDER BY created_at DESC, id DESC LIMIT 1`, id, orbitID, actor).Scan(&runID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.RunTrace(ctx, orbitID, actor, id, runID)
+}
+
 // Validate checks a graph without saving it.
 func (s *Service) Validate(ctx context.Context, orbitID, actor, kind string, raw json.RawMessage) ([]Issue, error) {
 	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {

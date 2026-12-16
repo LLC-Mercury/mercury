@@ -276,10 +276,21 @@ type redactor struct {
 func newRedactor(vals []string) *redactor {
 	var keep []string
 	seen := map[string]bool{}
-	for _, v := range vals {
+	add := func(v string) {
 		if v != "" && !seen[v] {
 			seen[v] = true
 			keep = append(keep, v)
+		}
+	}
+	for _, v := range vals {
+		add(v)
+	}
+	// Then the encoded forms of each secret that is long enough to have them.
+	for _, v := range vals {
+		if len(v) >= minFormLen {
+			for _, f := range secretForms(v) {
+				add(f)
+			}
 		}
 	}
 	if len(keep) == 0 {
@@ -353,8 +364,25 @@ func (d *redactor) feed(chunk string) string {
 			}
 		}
 	}
-	// do not cut a multi-byte character
 	cut := len(d.pend) - hold
+	// A whole secret may end inside the held tail (when another secret starts
+	// there): move the cut past it so it is hidden in one piece.
+	for moved := true; moved; {
+		moved = false
+		for _, v := range d.vals {
+			for from := max(0, cut-len(v)+1); from < cut; {
+				i := strings.Index(d.pend[from:], v)
+				if i < 0 || from+i >= cut {
+					break
+				}
+				if end := from + i + len(v); end > cut {
+					cut, moved = end, true
+				}
+				from += i + 1
+			}
+		}
+	}
+	// do not cut a multi-byte character
 	for cut > 0 && cut < len(d.pend) && !utf8.RuneStart(d.pend[cut]) {
 		cut--
 	}
