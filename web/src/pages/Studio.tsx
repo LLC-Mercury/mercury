@@ -4,7 +4,8 @@ import { api, type Assistant, type Flow, type FlowKind, type Orbit, type Provide
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { ImportBlueprint } from "../launch/ImportBlueprint";
-import { Link, appPath, orbitPath } from "../router";
+import { Link, appPath, navigate, orbitPath } from "../router";
+import { createTextGenerator, textGenPath } from "../textgen/textGenApi";
 import { Icon } from "../shell/icons";
 import { Menu } from "../shell/Menu";
 import { useShellText } from "../shell/shellStrings";
@@ -12,7 +13,7 @@ import { TemplateGallery } from "../templates/Templates";
 import { FirstRun } from "./FirstRun";
 import "./console.css";
 
-type Kind = "assistant" | "flow" | "chat";
+type Kind = "assistant" | "textgen" | "flow" | "chat";
 type Row = { id: string; kind: Kind; name: string; sub: string; updated: string };
 
 /** Three linked beads: a flow; a speech tail on the last one for a chat flow. */
@@ -69,7 +70,11 @@ export function Studio(props: {
     const list: Row[] = [];
     if (showAssistants)
       // Agents have a section of their own.
-      for (const a of assistants) if ((a.config as { kind?: string }).kind !== "agent") list.push({ id: a.id, kind: "assistant", name: a.name, sub: a.config.model || t.notConfigured, updated: a.updated_at });
+      for (const a of assistants) {
+        const k = (a.config as { kind?: string }).kind;
+        if (k === "agent") continue;
+        list.push({ id: a.id, kind: k === "completion" ? "textgen" : "assistant", name: a.name, sub: a.config.model || t.notConfigured, updated: a.updated_at });
+      }
     if (showFlows)
       for (const f of flows) {
         const live = f.live ? (f.changed ? `${t.flows.live(f.live.number)}, ${t.flows.changed}` : t.flows.live(f.live.number)) : t.flows.draft;
@@ -80,7 +85,7 @@ export function Studio(props: {
 
   const q = query.trim().toLowerCase();
   const shown = rows.filter((r) => (filter === "all" || r.kind === filter) && (!q || r.name.toLowerCase().includes(q)));
-  const kindName: Record<Kind, string> = { assistant: st.kindAssistant, flow: st.kindFlow, chat: st.kindChatFlow };
+  const kindName: Record<Kind, string> = { assistant: st.kindAssistant, textgen: st.kindTextGen, flow: st.kindFlow, chat: st.kindChatFlow };
 
   const showFirstRun = canManage && showAssistants && (firstRun || (loaded && providers.length === 0 && assistants.length === 0 && flows.length === 0));
   if (showFirstRun) {
@@ -117,7 +122,7 @@ export function Studio(props: {
           {(
             [
               ["all", st.filterAll],
-              ...(showAssistants ? ([["assistant", st.filterAssistant]] as const) : []),
+              ...(showAssistants ? ([["assistant", st.filterAssistant], ["textgen", st.filterTextGen]] as const) : []),
               ...(showFlows
                 ? ([
                     ["flow", st.filterFlow],
@@ -159,8 +164,8 @@ export function Studio(props: {
           <AnimatePresence initial={false}>
             {shown.map((r) => (
               <m.li key={r.id} layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                <Link className="assistant-row" to={appPath(orbit.id, r.id)}>
-                  {r.kind === "assistant" ? (
+                <Link className="assistant-row" to={r.kind === "textgen" ? textGenPath(orbit.id, r.id) : appPath(orbit.id, r.id)}>
+                  {r.kind === "assistant" || r.kind === "textgen" ? (
                     <span className="assistant-bead" aria-hidden="true" data-ready={r.sub !== t.notConfigured || undefined} />
                   ) : (
                     <FlowMark kind={r.kind === "chat" ? "chat" : "flow"} />
@@ -240,7 +245,12 @@ function CreateApp(props: {
   }, [onClose]);
 
   const options: { k: Kind; name: string; hint: string }[] = [
-    ...(showAssistants ? [{ k: "assistant" as const, name: st.typeAssistant, hint: st.typeAssistantHint }] : []),
+    ...(showAssistants
+      ? [
+          { k: "assistant" as const, name: st.typeAssistant, hint: st.typeAssistantHint },
+          { k: "textgen" as const, name: st.typeTextGen, hint: st.typeTextGenHint },
+        ]
+      : []),
     ...(showFlows
       ? [
           { k: "flow" as const, name: t.flows.kind.flow, hint: t.flows.kindHint.flow },
@@ -258,11 +268,15 @@ function CreateApp(props: {
     try {
       if (kind === "assistant") {
         onCreated({ kind: "assistant", value: await api.createAssistant(orbit.id, name) });
+      } else if (kind === "textgen") {
+        const app = await createTextGenerator(orbit.id, name);
+        onClose();
+        navigate(textGenPath(orbit.id, app.id));
       } else {
         const settings = await api.settings(orbit.id).catch(() => null);
         const f = await api.createFlow(orbit.id, {
           name,
-          kind,
+          kind: kind === "chat" ? "chat" : "flow",
           credential_id: settings?.default_credential_id || undefined,
           model: settings?.default_model || undefined,
           locale: lang,
@@ -302,7 +316,7 @@ function CreateApp(props: {
             {options.map((o) => (
               <label key={o.k} className="flow-kind" data-on={kind === o.k || undefined}>
                 <input type="radio" name="kind" value={o.k} checked={kind === o.k} onChange={() => setKind(o.k)} />
-                {o.k === "assistant" ? <span className="assistant-bead" aria-hidden="true" data-ready /> : <FlowMark kind={o.k} />}
+                {o.k === "assistant" || o.k === "textgen" ? <span className="assistant-bead" aria-hidden="true" data-ready /> : <FlowMark kind={o.k} />}
                 <span>
                   <span className="flow-kind-name">{o.name}</span>
                   <span className="muted">{o.hint}</span>

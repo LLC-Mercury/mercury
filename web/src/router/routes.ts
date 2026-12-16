@@ -23,7 +23,7 @@
 // Every URL of the earlier console (/o/x/assistants/a1/site, /o/x/flows/f1/runs/r1,
 // /o/x/libraries/l1, /o/x/members ...) still works: legacyRedirect gives its new place.
 
-export const TABS = ["home", "studio", "snippets", "agents", "knowledge", "integrations", "marketplace", "apps"] as const;
+export const TABS = ["home", "studio", "snippets", "text-generators", "agents", "knowledge", "integrations", "marketplace", "apps"] as const;
 export type Tab = (typeof TABS)[number];
 
 /**
@@ -91,18 +91,19 @@ export function parseRoute(pathname: string): Route {
   if (!(TABS as readonly string[]).includes(tab)) return missing;
   const r: OrbitRoute = { kind: "orbit", orbit, tab: tab as Tab };
   if (item === undefined) return tab === "apps" ? missing : r;
-  if (view !== undefined && tab !== "apps" && tab !== "knowledge" && tab !== "agents") return missing;
+  if (view !== undefined && tab !== "apps" && tab !== "knowledge" && tab !== "agents" && tab !== "text-generators") return missing;
   switch (tab) {
     case "integrations":
       if (!(INTEGRATION_SUBS as readonly string[]).includes(item)) return missing;
       return { ...r, item };
     case "apps":
     case "agents":
+    case "text-generators":
     case "knowledge": {
       if (!id.test(item)) return missing;
       r.item = item;
       if (view === undefined) return r;
-      const views: readonly string[] = tab === "apps" ? APP_VIEWS : tab === "agents" ? AGENT_VIEWS : LIBRARY_VIEWS;
+      const views: readonly string[] = tab === "apps" ? APP_VIEWS : tab === "agents" || tab === "text-generators" ? AGENT_VIEWS : LIBRARY_VIEWS;
       return views.includes(view) ? { ...r, view } : missing;
     }
     default:

@@ -22,6 +22,8 @@ test("parses every console path and serializes it back", () => {
     "/o/x/marketplace",
     "/o/x/snippets",
     "/o/x/agents/ag1",
+    "/o/x/text-generators/tg1",
+    "/o/x/text-generators/tg1/logs",
     "/o/x/agents/ag1/access",
     "/o/x/agents/ag1/logs",
     "/o/x/agents/ag1/monitoring",

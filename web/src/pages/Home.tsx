@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { Account, Assistant, Flow, Orbit, Provider } from "../api";
 import { useI18n } from "../i18n";
 import { Link, appPath, orbitPath } from "../router";
+import { textGenPath } from "../textgen/textGenApi";
 import { useShellText } from "../shell/shellStrings";
 import { TemplateGallery } from "../templates/Templates";
 import { FlowMark } from "./Studio";
@@ -33,8 +34,8 @@ export function Home(props: {
   const recent = useMemo(
     () =>
       [
-        ...assistants.filter((a) => (a.config as { kind?: string }).kind !== "agent").map((a) => ({ id: a.id, name: a.name, kind: "assistant" as const, sub: st.kindAssistant, updated: a.updated_at })),
-        ...flows.map((f) => ({ id: f.id, name: f.name, kind: f.kind, sub: f.kind === "chat" ? st.kindChatFlow : st.kindFlow, updated: f.updated_at })),
+        ...assistants.filter((a) => (a.config as { kind?: string }).kind !== "agent").map((a) => ({ id: a.id, name: a.name, kind: "assistant" as const, text: (a.config as { kind?: string }).kind === "completion", sub: (a.config as { kind?: string }).kind === "completion" ? st.kindTextGen : st.kindAssistant, updated: a.updated_at })),
+        ...flows.map((f) => ({ id: f.id, name: f.name, kind: f.kind, text: false, sub: f.kind === "chat" ? st.kindChatFlow : st.kindFlow, updated: f.updated_at })),
       ]
         .sort((a, b) => b.updated.localeCompare(a.updated))
         .slice(0, 6),
@@ -65,7 +66,7 @@ export function Home(props: {
           <ul className="recent-row">
             {recent.map((r) => (
               <li key={r.id}>
-                <Link className="recent-card" to={appPath(orbit.id, r.id)}>
+                <Link className="recent-card" to={r.text ? textGenPath(orbit.id, r.id) : appPath(orbit.id, r.id)}>
                   <span className="recent-glyph">{r.kind === "assistant" ? <span className="assistant-bead" aria-hidden="true" data-ready /> : <FlowMark kind={r.kind} />}</span>
                   <span className="recent-name">{r.name}</span>
                   <span className="muted recent-sub">

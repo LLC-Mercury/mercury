@@ -17,6 +17,7 @@ import { AssistantStudio } from "./AssistantStudio";
 import { AgentsPage } from "../agents/AgentsPage";
 import { AgentStrategies } from "../agents/AgentStrategies";
 import { SkillsPage } from "../agents/SkillsManager";
+import { TextGenStudio } from "../textgen/TextGenStudio";
 import { Connectors } from "./Connectors";
 import { Home } from "./Home";
 import { Integrations, type IntegrationSection } from "./Integrations";
@@ -347,9 +348,9 @@ function OrbitWorkspace(props: {
 
   // /o/{orbit} is the home page. An app or a knowledge base opens on a page of its own.
   const tab: Tab = route?.tab ?? "home";
-  const isItem = !!route?.item && (tab === "apps" || tab === "knowledge" || (tab === "agents" && perms.can("assistants")));
-  const navTab: Tab = tab === "apps" || tab === "snippets" ? "studio" : tab;
-  const tabAllowed = tab === "apps" || (tab === "snippets" ? perms.can("flows") : visible.some((s) => s.id === tab));
+  const isItem = !!route?.item && (tab === "apps" || tab === "knowledge" || ((tab === "agents" || tab === "text-generators") && perms.can("assistants")));
+  const navTab: Tab = tab === "apps" || tab === "snippets" || tab === "text-generators" ? "studio" : tab;
+  const tabAllowed = tab === "apps" || (tab === "snippets" ? perms.can("flows") : tab === "text-generators" ? perms.can("assistants") : visible.some((s) => s.id === tab));
   const tabLabel = sections.find((s) => s.id === navTab)?.label;
   const panel = (area: Area): Orbit => perms.orbitFor(orbit, area);
   const firstFlowOrAssistant = perms.can("assistants") ? "assistants" : "flows";
@@ -443,6 +444,15 @@ function OrbitWorkspace(props: {
           accountId={account.id}
           providers={providers}
         />
+      ) : isItem && tab === "text-generators" ? (
+        <TextGenStudio
+          orbit={panel("assistants")}
+          appId={route!.item!}
+          view={route!.view}
+          insights={perms.can("launch") ? perms.orbitFor(orbit, "launch") : undefined}
+          providers={providers}
+          onClose={() => navigate(orbitPath(orbit.id, "studio"))}
+        />
       ) : isItem ? (
         <ItemPage orbit={orbit} perms={perms} route={route!} assistants={assistants} flows={flows} />
       ) : (
@@ -481,6 +491,7 @@ function OrbitWorkspace(props: {
             />
           )}
           {tabAllowed && tab === "snippets" && <SnippetsPage orbit={panel("flows")} />}
+          {tabAllowed && tab === "text-generators" && <Redirect to={orbitPath(orbit.id, "studio")} />}
           {tabAllowed && tab === "agents" && <AgentsPage orbit={panel("assistants")} accountId={account.id} providers={providers} />}
           {tabAllowed && tab === "knowledge" && (
             <Libraries orbit={panel("libraries")} libraries={libraries} providers={providers} onOpen={(id) => navigate(orbitPath(orbit.id, "knowledge", id))} onChanged={loadLibraries} />
@@ -511,5 +522,11 @@ function OrbitWorkspace(props: {
 
 function PageTitle({ value }: { value: string }) {
   useTitle(value);
+  return null;
+}
+
+/** Moves to `to` once rendered: a list address that has no page of its own. */
+function Redirect({ to }: { to: string }) {
+  useEffect(() => navigate(to, { replace: true }), [to]);
   return null;
 }
