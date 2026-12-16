@@ -220,8 +220,8 @@ func (s *Service) Register(ctx context.Context, in RegisterInput, meta ClientMet
 	var sess *Session
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
 		ms := now.UnixMilli()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(id, email, password_hash, name, locale, created_at, password_set_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			acc.ID, acc.Email, hash, acc.Name, acc.Locale, ms, ms); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(id, email, password_hash, name, locale, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			acc.ID, acc.Email, hash, acc.Name, acc.Locale, ms); err != nil {
 			if store.IsUniqueViolation(err) {
 				return ErrEmailTaken
 			}

@@ -15,15 +15,15 @@ const maxUserAgent = 200
 // sign-in is switched off on this server.
 var ErrPasswordLoginOff = errors.New("password sign-in is disabled")
 
-// HasPassword tells whether the person chose a password. Accounts created by
-// single sign-on have none until they set one.
+// HasPassword tells whether the account has a password. Accounts created by
+// single sign-on, or linked to it, have an empty hash until they set one.
 func (s *Service) HasPassword(ctx context.Context, accountID string) (bool, error) {
-	var set sql.NullInt64
-	err := s.db.R.QueryRowContext(ctx, `SELECT password_set_at FROM accounts WHERE id = ?`, accountID).Scan(&set)
+	var hash string
+	err := s.db.R.QueryRowContext(ctx, `SELECT password_hash FROM accounts WHERE id = ?`, accountID).Scan(&hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrNotFound
 	}
-	return set.Valid, err
+	return hash != "", err
 }
 
 // ChangePassword sets a new password and ends every other session of the
@@ -32,15 +32,15 @@ func (s *Service) HasPassword(ctx context.Context, accountID string) (bool, erro
 // its first, and only when passwordLogin is on.
 func (s *Service) ChangePassword(ctx context.Context, accountID, keepSession, current, next string, passwordLogin bool) error {
 	var hash string
-	var set sql.NullInt64
-	err := s.db.R.QueryRowContext(ctx, `SELECT password_hash, password_set_at FROM accounts WHERE id = ?`, accountID).Scan(&hash, &set)
+	err := s.db.R.QueryRowContext(ctx, `SELECT password_hash FROM accounts WHERE id = ?`, accountID).Scan(&hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if set.Valid {
+	hasPassword := hash != ""
+	if hasPassword {
 		if current == "" {
 			return &ValidationError{"current_password", "required", "required"}
 		}
@@ -63,7 +63,7 @@ func (s *Service) ChangePassword(ctx context.Context, accountID, keepSession, cu
 	}
 	return s.db.Tx(ctx, func(tx *sql.Tx) error {
 		ms := s.now().UnixMilli()
-		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET password_hash = ?, password_set_at = ? WHERE id = ?`, newHash, ms, accountID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET password_hash = ? WHERE id = ?`, newHash, accountID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = ?
@@ -71,7 +71,7 @@ func (s *Service) ChangePassword(ctx context.Context, accountID, keepSession, cu
 			return err
 		}
 		action := "account.password"
-		if !set.Valid {
+		if !hasPassword {
 			action = "account.password.set"
 		}
 		return audit(ctx, tx, "", accountID, action, accountID, ms)

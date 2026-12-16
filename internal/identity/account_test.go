@@ -138,8 +138,8 @@ func TestSSOAccountSetsFirstPassword(t *testing.T) {
 	ctx := context.Background()
 	sess := register(t, s, "sso@example.com")
 	id := sess.Account.ID
-	// What single sign-on leaves behind: an unusable hash and no password date.
-	if _, err := s.db.W.Exec(`UPDATE accounts SET password_set_at = NULL WHERE id = ?`, id); err != nil {
+	// What single sign-on leaves behind: an empty hash.
+	if _, err := s.db.W.Exec(`UPDATE accounts SET password_hash = '' WHERE id = ?`, id); err != nil {
 		t.Fatal(err)
 	}
 	if has, _ := s.HasPassword(ctx, id); has {
