@@ -220,24 +220,18 @@ func (s *Service) embedRows(ctx context.Context, d *Document, lib *Library, batc
 		if err := s.models.CheckBudget(ctx, d.orbitID); err != nil {
 			return 0, &DocumentError{Code: "spend_limit_reached"}
 		}
-		emb, err := s.models.Embedder(ctx, d.orbitID, lib.CredentialID)
-		if err != nil {
-			return 0, s.providerError(err)
-		}
 		texts := make([]string, len(missing))
 		for j, i := range missing {
 			texts[j] = batch[i].Content
 		}
-		vecs, usage, err := emb.Embed(ctx, lib.EmbeddingModel, texts, llm.ForDocument)
+		vecs, _, usedKey, err := s.embedTexts(ctx, lib, texts, llm.ForDocument, dims)
 		if err != nil {
 			return 0, s.providerError(err)
 		}
 		if len(vecs) != len(texts) {
 			return 0, &DocumentError{Code: "provider_error", Detail: "wrong number of embeddings"}
 		}
-		if err := s.models.ChargeEmbedding(context.WithoutCancel(ctx), d.orbitID, lib.ID, lib.CredentialID, lib.EmbeddingModel, usage.InputTokens); err != nil {
-			s.opt.Log.Error("charge embeddings", "library", lib.ID, "err", err)
-		}
+		key = usedKey
 		for j, i := range missing {
 			if len(vecs[j]) == 0 {
 				return 0, &DocumentError{Code: "provider_error", Detail: "empty embedding"}

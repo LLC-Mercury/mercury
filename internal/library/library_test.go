@@ -66,6 +66,10 @@ type fakeModels struct {
 	// chat answers Provider; usage counts what ChargeLibrary recorded.
 	chat  llm.Provider
 	usage llm.Usage
+	// byCred answers Embedder for other credentials than the default one;
+	// chargedBy counts embedding tokens per credential.
+	byCred    map[string]llm.Embedder
+	chargedBy map[string]int
 }
 
 func (m *fakeModels) Provider(context.Context, string, string) (llm.Provider, error) {
@@ -82,7 +86,12 @@ func (m *fakeModels) ChargeLibrary(_ context.Context, _, _, _, _ string, u llm.U
 	return nil
 }
 
-func (m *fakeModels) Embedder(context.Context, string, string) (llm.Embedder, error) {
+func (m *fakeModels) Embedder(_ context.Context, _, cred string) (llm.Embedder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e, ok := m.byCred[cred]; ok {
+		return e, nil
+	}
 	return m.emb, nil
 }
 func (m *fakeModels) CheckBudget(context.Context, string) error {
@@ -91,8 +100,12 @@ func (m *fakeModels) CheckBudget(context.Context, string) error {
 	}
 	return nil
 }
-func (m *fakeModels) ChargeEmbedding(_ context.Context, _, _, _, _ string, tokens int) error {
+func (m *fakeModels) ChargeEmbedding(_ context.Context, _, _, cred, _ string, tokens int) error {
 	m.mu.Lock()
+	if m.chargedBy == nil {
+		m.chargedBy = map[string]int{}
+	}
+	m.chargedBy[cred] += tokens
 	m.charged += tokens
 	m.mu.Unlock()
 	return nil
