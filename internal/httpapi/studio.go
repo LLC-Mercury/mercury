@@ -39,7 +39,7 @@ func (s *Server) registerStudio(api routeMux) {
 func (s *Server) studioError(w http.ResponseWriter, r *http.Request, err error) {
 	var pf *studio.ProviderFailure
 	switch {
-	case s.writePlanLimit(w, err):
+	case s.writePlanLimit(w, r, err):
 	case errors.As(err, &pf):
 		status := http.StatusBadGateway
 		switch pf.Code {
@@ -369,7 +369,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, run chatRunn
 	}
 	if err != nil {
 		var pf *studio.ProviderFailure
-		pl, isPlan := planLimitEvent(err)
+		pl, isPlan := planLimitEvent(r, err)
 		switch {
 		case isPlan:
 			send("error", pl)

@@ -364,6 +364,9 @@ func TestPlanSpendCapAndRunsBeforeModelCalls(t *testing.T) {
 		json.NewDecoder(resp.Body).Decode(&body)
 		return resp.StatusCode, errBody(body)
 	}
+	e.do(t, "POST", asst+"/publish", owner, map[string]string{})
+	_, pub := e.do(t, "PUT", asst+"/public", owner, map[string]any{"enabled": true})
+	code := pub["public"].(map[string]any)["code"].(string)
 	cap := e.makePlan(t, ops, map[string]any{"name": "Capped", "max_spend": 0.05})
 	e.do(t, "PUT", "/api/v1/operator/orbits/"+orbitID+"/plan", ops, map[string]string{"plan_id": cap})
 	if st, eb := chat(); st != 200 {
@@ -372,6 +375,28 @@ func TestPlanSpendCapAndRunsBeforeModelCalls(t *testing.T) {
 	st, eb := chat()
 	if st != 402 || eb["code"] != "plan_limit" || eb["limit"] != "spend" || eb["max"] != 0.05 || eb["used"].(float64) < 0.05 {
 		t.Fatalf("second answer over the cap: %d %v", st, eb)
+	}
+	// A visitor of the public page learns only that a limit was hit: no numbers, no plan name.
+	req, _ := http.NewRequest("POST", e.srv.URL+"/api/v1/public/"+code+"/chat", strings.NewReader(`{"query":"hi"}`))
+	req.Header.Set("Content-Type", "application/json")
+	presp, err := e.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pbody map[string]any
+	json.NewDecoder(presp.Body).Decode(&pbody)
+	presp.Body.Close()
+	pe := errBody(pbody)
+	if presp.StatusCode != 402 || pe["code"] != "plan_limit" || pe["message"] == "" {
+		t.Fatalf("public chat over the cap: %d %v", presp.StatusCode, pbody)
+	}
+	for _, k := range []string{"limit", "used", "max", "plan"} {
+		if _, has := pe[k]; has {
+			t.Fatalf("public answer leaks %q: %v", k, pe)
+		}
+	}
+	if strings.Contains(pe["message"].(string), "0.05") || strings.Contains(pe["message"].(string), "Capped") {
+		t.Fatalf("public message leaks the plan: %v", pe)
 	}
 	// The orbit's own budget keeps its own code.
 	e.do(t, "PUT", "/api/v1/operator/orbits/"+orbitID+"/plan", ops, map[string]string{"plan_id": ""})
@@ -397,12 +422,21 @@ func TestPlanSpendCapAndRunsBeforeModelCalls(t *testing.T) {
 func TestStreamedChatReportsPlanLimit(t *testing.T) {
 	// A refused answer before the stream starts is a plain 402 (covered
 	// above); this checks the shared event shape used when it happens later.
-	ev, ok := planLimitEvent(&billing.LimitError{Limit: "runs", Used: 3, Max: 3, Plan: "P"})
-	if !ok || ev["code"] != "plan_limit" || ev["limit"] != "runs" {
+	le := &billing.LimitError{Limit: "runs", Used: 3, Max: 3, Plan: "P"}
+	console := httptest.NewRequest("POST", "/api/v1/orbits/o/assistants/a/chat", nil)
+	ev, ok := planLimitEvent(console, le)
+	if !ok || ev["code"] != "plan_limit" || ev["limit"] != "runs" || ev["plan"] != "P" {
 		t.Fatalf("event %v", ev)
 	}
-	if _, ok := planLimitEvent(io.EOF); ok {
+	if _, ok := planLimitEvent(console, io.EOF); ok {
 		t.Fatal("other errors are not plan limits")
+	}
+	// Service API keys and webhooks are outsiders too, as are public pages.
+	for _, path := range []string{"/api/v1/service/chat", "/api/v1/service/flows/f/run", "/api/v1/hooks/tok"} {
+		ev, ok := planLimitEvent(httptest.NewRequest("POST", path, nil), le)
+		if !ok || len(ev) != 2 || ev["code"] != "plan_limit" || ev["message"] == "" {
+			t.Fatalf("%s event %v", path, ev)
+		}
 	}
 }
 
