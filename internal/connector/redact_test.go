@@ -3,11 +3,14 @@ package connector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"mercury/internal/identity"
 )
 
 func TestQuerySecretNeverInErrors(t *testing.T) {
@@ -75,5 +78,38 @@ func TestScrubText(t *testing.T) {
 	}
 	if got := scrubText("token abcd1234 failed", "abcd1234"); strings.Contains(got, "abcd1234") {
 		t.Fatal(got)
+	}
+}
+
+func TestSecretDoesNotFollowANewAddress(t *testing.T) {
+	s, _ := setup(t, true)
+	ctx := context.Background()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer api.Close()
+	secret := "stays-with-the-old-address"
+	c, err := s.Create(ctx, "o1", "admin", Input{Kind: KindOpenAPI, Name: "Pets", Spec: petSpec, Secret: &secret,
+		Config: Config{URL: api.URL + "/v1", Auth: "header", AuthName: "X-Api-Key"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, cfg := range map[string]Config{
+		"url":       {URL: "http://127.0.0.1:1/v1", Auth: "header", AuthName: "X-Api-Key"},
+		"auth name": {URL: api.URL + "/v1", Auth: "header", AuthName: "X-Other"},
+		"auth type": {URL: api.URL + "/v1", Auth: "query", AuthName: "key"},
+	} {
+		_, err := s.Update(ctx, "o1", "admin", c.ID, Input{Name: "Pets", Config: cfg})
+		var ve *identity.ValidationError
+		if !errors.As(err, &ve) || ve.Field != "secret" {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	// Same address, or a new secret together with the change, is fine.
+	if _, err := s.Update(ctx, "o1", "admin", c.ID, Input{Name: "Pets 2", Config: c.Config}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	fresh := "a-new-secret-value"
+	if _, err := s.Update(ctx, "o1", "admin", c.ID, Input{Name: "Pets", Secret: &fresh,
+		Config: Config{URL: api.URL + "/v2", Auth: "header", AuthName: "X-Api-Key"}}); err != nil {
+		t.Fatalf("new secret: %v", err)
 	}
 }

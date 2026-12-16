@@ -383,6 +383,12 @@ func (s *Service) Update(ctx context.Context, orbitID, actor, id string, in Inpu
 	if err := s.apply(c, in, false); err != nil {
 		return nil, err
 	}
+	if in.Secret == nil && c.secret != "" && (c.Config.URL != before.URL || c.Config.SpecURL != before.SpecURL ||
+		c.Config.Auth != before.Auth || c.Config.AuthName != before.AuthName || c.Config.Username != before.Username) {
+		// The stored secret must not follow a new address or a new place to put it:
+		// an admin who never saw it could point the connector at their own server.
+		return nil, validation("secret", "reenter", "the address or sign-in settings changed: enter the key or token again")
+	}
 	if c.Config != before || c.spec != beforeSpec || c.secret != beforeSecret {
 		if err := s.check(ctx, c); err != nil {
 			s.mcp.drop(c.ID)

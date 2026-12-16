@@ -551,6 +551,7 @@ const dict = {
     reasons: {
       invalid: "значение некорректно",
       required: "заполните это поле",
+      reenter: "адрес или вход изменились: введите ключ или токен заново",
       too_short: "слишком коротко, нужно хотя бы 8 символов",
       too_long: "слишком длинно",
       taken: "такое название уже есть",
@@ -1097,6 +1098,7 @@ const dict = {
     reasons: {
       invalid: "the value is not valid",
       required: "this field is required",
+      reenter: "the address or sign-in changed: enter the key or token again",
       too_short: "too short, use at least 8 characters",
       too_long: "too long",
       taken: "this name is already used",
