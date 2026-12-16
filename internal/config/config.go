@@ -79,6 +79,13 @@ type Config struct {
 	PythonSidecarURL   string
 	PythonSidecarToken string
 
+	// MCPStdio turns on local MCP servers (processes run by Mercury);
+	// MCPStdioCommands is the allow-list orbits choose from, and
+	// MCPStdioMax caps the processes running at once.
+	MCPStdio         bool
+	MCPStdioCommands []string
+	MCPStdioMax      int
+
 	// MasterKey is the 32-byte root key: it wraps per-orbit data keys and
 	// derives the JWT signing key. Never logged.
 	MasterKey []byte
@@ -156,6 +163,9 @@ func Load(args []string) (*Config, error) {
 		return nil, err
 	}
 	if c.OIDC, err = loadOIDC(); err != nil {
+		return nil, err
+	}
+	if err := c.loadStdio(); err != nil {
 		return nil, err
 	}
 	c.TelegramAPIURL = strings.TrimSpace(os.Getenv("MERCURY_TELEGRAM_API_URL"))
@@ -329,4 +339,30 @@ func envBool(key string, def bool) bool {
 		return v
 	}
 	return def
+}
+
+// loadStdio reads MERCURY_MCP_STDIO, MERCURY_MCP_STDIO_COMMANDS and
+// MERCURY_MCP_STDIO_MAX. Local servers stay off unless the first is true; an
+// entry of the list is either a command name (found on PATH when started) or
+// an absolute path.
+func (c *Config) loadStdio() error {
+	c.MCPStdio = envBool("MERCURY_MCP_STDIO", false)
+	for _, e := range strings.Split(os.Getenv("MERCURY_MCP_STDIO_COMMANDS"), ",") {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		if strings.ContainsAny(e, `/\`) && !filepath.IsAbs(e) && !strings.HasPrefix(e, "/") {
+			return fmt.Errorf("MERCURY_MCP_STDIO_COMMANDS: %q is neither a command name nor an absolute path", e)
+		}
+		c.MCPStdioCommands = append(c.MCPStdioCommands, e)
+	}
+	c.MCPStdioMax = envInt("MERCURY_MCP_STDIO_MAX", 8)
+	if c.MCPStdio && len(c.MCPStdioCommands) == 0 {
+		return errors.New("MERCURY_MCP_STDIO is on but MERCURY_MCP_STDIO_COMMANDS is empty: list the commands orbits may run")
+	}
+	if !c.MCPStdio {
+		c.MCPStdioCommands = nil
+	}
+	return nil
 }

@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"mercury/internal/tsstrip"
 )
 
 // kinds maps a node type to a constructor of its settings.
@@ -411,7 +413,10 @@ func evalCondition(l any, op string, r any) bool {
 // ---- Code ----
 
 type codeNode struct {
-	Code      string       `json:"code"`
+	Code string `json:"code"`
+	// Language is javascript (the default) or typescript: the types are
+	// blanked out before the code runs (see internal/tsstrip).
+	Language  string       `json:"language,omitempty"`
 	Inputs    []NamedValue `json:"inputs"`
 	Outputs   []Output     `json:"outputs"`
 	TimeoutMS int          `json:"timeout_ms"`
@@ -419,6 +424,11 @@ type codeNode struct {
 
 func (k *codeNode) check(c *checker, n *cnode, cg *compiled) {
 	c.required(n.ID, "code", k.Code)
+	if k.Language != "" && k.Language != "javascript" && k.Language != "typescript" {
+		c.err("bad_language", n.ID, "language", "the language is javascript or typescript")
+	} else if _, err := k.source(); err != nil {
+		c.err("bad_typescript", n.ID, "code", err.Error())
+	}
 	if !strings.Contains(k.Code, "main") {
 		c.warn("no_main", n.ID, "code", "the code must define function main(input)")
 	}
@@ -428,6 +438,15 @@ func (k *codeNode) check(c *checker, n *cnode, cg *compiled) {
 			c.err("bad_name", n.ID, fmt.Sprintf("outputs.%d", i), "an output name is letters, digits and _")
 		}
 	}
+}
+
+// source is the JavaScript to run: TypeScript loses its types, with line
+// numbers kept.
+func (k *codeNode) source() (string, error) {
+	if k.Language != "typescript" {
+		return k.Code, nil
+	}
+	return tsstrip.Strip(k.Code)
 }
 
 func (k *codeNode) outputs(*cnode) []Output {
@@ -443,7 +462,11 @@ func (k *codeNode) run(ctx context.Context, x *exec) (*result, error) {
 	for _, v := range k.Inputs {
 		input[v.Name] = x.value(v.Value)
 	}
-	out, logs, err := x.r.svc.Code(ctx, k.Code, input, time.Duration(k.TimeoutMS)*time.Millisecond)
+	code, err := k.source()
+	if err != nil {
+		return &result{inputs: input}, &codedError{"code_syntax", err.Error()}
+	}
+	out, logs, err := x.r.svc.Code(ctx, code, input, time.Duration(k.TimeoutMS)*time.Millisecond)
 	res := &result{inputs: input, logs: logs}
 	if err != nil {
 		return res, err

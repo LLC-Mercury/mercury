@@ -8,6 +8,11 @@ const withDetail = new Set([
   "connector_server_error",
   "connector_unreachable",
   "connector_no_server",
+  "connector_oauth_metadata",
+  "connector_oauth_registration",
+  "connector_oauth_token",
+  "connector_stdio_crashed",
+  "connector_stdio_start",
 ]);
 
 /** Turns an API error into a sentence that tells the user what to do. */

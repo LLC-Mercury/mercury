@@ -131,8 +131,8 @@ func (s *Service) bound(c *Connector, t Tool) Bound {
 				defer cancel()
 			}
 			out, err := s.run(ctx, c, t, args)
-			out.Text = clip(hideSecret(out.Text, c.secret), maxOutput)
-			return out, scrubErr(err, c.secret)
+			out.Text = clip(hideSecret(out.Text, c.secrets()), maxOutput)
+			return out, scrubErr(err, c.secrets())
 		},
 	}
 }
@@ -143,7 +143,7 @@ func (s *Service) run(ctx context.Context, c *Connector, t Tool, args json.RawMe
 		return s.runBuiltin(ctx, t.Name, args)
 	case KindOpenAPI:
 		return s.callOperation(ctx, c, t, args)
-	case KindMCP:
+	case KindMCP, KindMCPStdio:
 		return s.callMCP(ctx, c, t.Name, args)
 	case KindWebSearch:
 		return s.search(ctx, c, args)

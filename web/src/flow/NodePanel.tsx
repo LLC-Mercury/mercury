@@ -213,6 +213,18 @@ function Settings({ node, ctx, kind }: { node: FlowNode; ctx: Ctx; kind: FlowKin
     case "python":
       return (
         <>
+          {node.type !== "python" && (
+            <label className="field">
+              <span className="field-label">{ft.codeLang}</span>
+              <select value={str(d.language) || "javascript"} onChange={(e) => set({ language: e.target.value === "typescript" ? "typescript" : "javascript" })}>
+                {Object.entries(ft.codeLangs).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="field">
             <span className="field-label">{node.type === "python" ? ft.pythonCode : ft.code}</span>
             <textarea
@@ -235,6 +247,7 @@ function Settings({ node, ctx, kind }: { node: FlowNode; ctx: Ctx; kind: FlowKin
               }}
             />
             <span className="field-hint">{node.type === "python" ? ft.pythonHint : ft.codeHint}</span>
+            {node.type !== "python" && str(d.language) === "typescript" && <span className="field-hint">{ft.codeTsHint}</span>}
           </label>
           <Section title={ft.codeInputs}>
             <NamedList items={arr<Named>(d.inputs)} onChange={(inputs) => set({ inputs })} ft={ft} field="inputs" bad={bad} />

@@ -130,7 +130,12 @@ func run(args []string) error {
 	flowTools := &flowRunner{} // flows are set up below; they call connectors too
 	connectorSvc := connector.New(db, keys, ids,
 		egress.NewClient(egress.Options{AllowPrivate: cfg.AllowPrivateEgress, RootCAs: roots}),
-		connector.Options{Log: log, Public: egress.NewClient(egress.Options{RootCAs: roots}), Flows: flowTools})
+		connector.Options{Log: log, Public: egress.NewClient(egress.Options{RootCAs: roots}), Flows: flowTools, PublicURL: cfg.PublicURL,
+			Stdio: connector.StdioOptions{Enabled: cfg.MCPStdio, Commands: cfg.MCPStdioCommands, Max: cfg.MCPStdioMax,
+				Dir: filepath.Join(cfg.DataDir, "mcp-stdio")}})
+	if cfg.MCPStdio {
+		log.Warn("local MCP servers are on: allowed commands run with this server's permissions", "commands", cfg.MCPStdioCommands)
+	}
 	defer connectorSvc.Close()
 	studioSvc.SetToolbox(toolbox{connectorSvc})
 	box, err := sandbox.New(filepath.Join(cfg.DataDir, "sandbox"), 4)

@@ -60,7 +60,21 @@ export function App() {
   return <Console />;
 }
 
+/** An MCP server's sign-in sends people back with ?oauth=ok or an error code. */
+function takeOAuthResult(): string | null {
+  const q = new URLSearchParams(location.search);
+  const r = q.get("oauth");
+  if (!r) return null;
+  q.delete("oauth");
+  q.delete("connector");
+  const rest = q.toString();
+  history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : ""));
+  return r;
+}
+
 function Console() {
+  const { t } = useI18n();
+  const [oauthResult, setOAuthResult] = useState<string | null>(takeOAuthResult);
   const [state, setState] = useState<State>({ phase: "loading" });
   const [invite, setInvite] = useState<string | null>(inviteToken);
   const [focus, setFocus] = useState<string | undefined>();
@@ -130,6 +144,14 @@ function Console() {
           setState({ phase: "out", allowSignup: true });
         }}
       />
+      {oauthResult && (
+        <div className="oauth-notice" role="status" data-bad={oauthResult !== "ok" || undefined}>
+          <span>{oauthResult === "ok" ? t.tools.oauth.ok : ((t.tools.oauth as Record<string, string>)[oauthResult] ?? t.tools.oauth.failed)}</span>
+          <button className="btn btn-quiet btn-small" onClick={() => setOAuthResult(null)}>
+            {t.tools.oauth.dismiss}
+          </button>
+        </div>
+      )}
       <Suspense
         fallback={
           <div className="splash" aria-busy="true">

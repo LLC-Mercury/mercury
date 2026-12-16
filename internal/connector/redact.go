@@ -15,9 +15,13 @@ import (
 var urlQuery = regexp.MustCompile(`(https?://[^\s"'?#]*)\?[^\s"'#]*`)
 
 // hideSecret replaces the secret, plain and URL-encoded.
+// secret may hold several values separated by NUL (an OAuth token set).
 func hideSecret(s, secret string) string {
-	if len(secret) >= 4 {
-		for _, v := range []string{secret, url.QueryEscape(secret), url.PathEscape(secret)} {
+	for _, one := range strings.Split(secret, "\x00") {
+		if len(one) < 4 {
+			continue
+		}
+		for _, v := range []string{one, url.QueryEscape(one), url.PathEscape(one)} {
 			s = strings.ReplaceAll(s, v, "[secret]")
 		}
 	}
