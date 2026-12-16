@@ -1,0 +1,503 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"mercury/internal/identity"
+)
+
+// Custom roles are an overlay on the fixed roles. The services keep checking
+// the member's base role; this middleware runs first and, for a member who
+// holds a custom role, refuses what the role does not allow (403 role_forbids)
+// or hides items outside its allow-list (404). It can only take permissions
+// away. Public, service-key, MCP and webhook routes never reach it: it only
+// looks at /api/v1/orbits/{orbitID}/....
+
+const orbitPrefix = "/api/v1/orbits/{orbitID}"
+
+// rule says what a route needs. areas are the areas it touches; the member's
+// custom role must reach level in every one of them (or in any one, when
+// anyOf). An empty level means "by method": view for GET and HEAD, edit
+// otherwise. A route with no areas is open to every member (the service still
+// checks the base role).
+type rule struct {
+	areas []string
+	anyOf bool
+	level string
+	// creates lists the areas in which the route makes new items. A role with
+	// an item allow-list in such an area cannot create, since the new item
+	// would be outside its list.
+	creates []string
+	// filter is the area whose items a list response is cut down to.
+	filter string
+}
+
+var (
+	open = rule{}
+	// use rules: reading or using something, whatever the method.
+	asView = func(areas ...string) rule { return rule{areas: areas, level: identity.AccessView} }
+	byVerb = func(areas ...string) rule { return rule{areas: areas} }
+	asEdit = func(areas ...string) rule { return rule{areas: areas, level: identity.AccessEdit} }
+	// anyView: seeing the thing is enough in any one of the areas (pickers).
+	anyView = func(areas ...string) rule { return rule{areas: areas, anyOf: true, level: identity.AccessView} }
+)
+
+func (r rule) creating(areas ...string) rule { r.creates = areas; return r }
+func (r rule) listing(area string) rule      { r.filter = area; return r }
+
+const (
+	aAssistants = identity.AreaAssistants
+	aFlows      = identity.AreaFlows
+	aLibraries  = identity.AreaLibraries
+	aTools      = identity.AreaTools
+	aLaunch     = identity.AreaLaunch
+	aSpend      = identity.AreaSpend
+	aMembers    = identity.AreaMembers
+	aSettings   = identity.AreaSettings
+)
+
+// orbitRules classifies every orbit route, keyed by "METHOD /path-after-the-orbit".
+// A test fails when a registered orbit route is missing here.
+//
+// Rule of thumb: using a thing (chat, run, search, read) is "view"; changing
+// its definition is "edit". The base role still decides who may use or change.
+var orbitRules = map[string]rule{
+	// The orbit itself and its live event stream: every member.
+	"GET ":             open,
+	"GET /events":      open, // filtered per event in orbitEvents
+	"GET /permissions": open,
+
+	// Members, invitations, custom roles.
+	"GET /members":                  byVerb(aMembers),
+	"PATCH /members/{accountID}":    byVerb(aMembers),
+	"DELETE /members/{accountID}":   byVerb(aMembers),
+	"PUT /members/{accountID}/role": byVerb(aMembers),
+	"GET /invites":                  byVerb(aMembers),
+	"POST /invites":                 byVerb(aMembers),
+	"DELETE /invites/{inviteID}":    byVerb(aMembers),
+	"GET /roles":                    byVerb(aMembers),
+	"POST /roles":                   byVerb(aMembers),
+	"PUT /roles/{roleID}":           byVerb(aMembers),
+	"DELETE /roles/{roleID}":        byVerb(aMembers),
+
+	// Orbit settings: providers and keys, notification channels, plan, audit.
+	"GET /settings":                  byVerb(aSettings),
+	"PUT /settings":                  byVerb(aSettings),
+	"GET /audit":                     byVerb(aSettings),
+	"GET /audit/export":              byVerb(aSettings),
+	"GET /plan":                      byVerb(aSettings),
+	"POST /billing/checkout":         asEdit(aSettings),
+	"POST /billing/portal":           asEdit(aSettings),
+	"GET /channels":                  byVerb(aSettings),
+	"PUT /channels/telegram":         byVerb(aSettings),
+	"DELETE /channels/telegram":      byVerb(aSettings),
+	"GET /channels/telegram/chats":   byVerb(aSettings),
+	"POST /channels/test":            asEdit(aSettings),
+	"GET /providers":                 anyView(aSettings, aAssistants, aFlows, aLibraries),
+	"POST /providers":                byVerb(aSettings),
+	"DELETE /providers/{credID}":     byVerb(aSettings),
+	"GET /providers/{credID}/models": anyView(aSettings, aAssistants, aFlows, aLibraries),
+
+	// Spend.
+	"GET /usage":  byVerb(aSpend),
+	"PUT /budget": byVerb(aSpend),
+	"GET /prices": byVerb(aSpend),
+	"PUT /prices": byVerb(aSpend),
+
+	// Assistants.
+	"GET /assistants":                                               byVerb(aAssistants).listing(aAssistants),
+	"POST /assistants":                                              byVerb(aAssistants).creating(aAssistants),
+	"GET /assistants/{assistantID}":                                 byVerb(aAssistants),
+	"PUT /assistants/{assistantID}":                                 byVerb(aAssistants),
+	"DELETE /assistants/{assistantID}":                              byVerb(aAssistants),
+	"GET /assistants/{assistantID}/conversations":                   byVerb(aAssistants),
+	"DELETE /assistants/{assistantID}/conversations/{convID}":       byVerb(aAssistants),
+	"GET /assistants/{assistantID}/conversations/{convID}/messages": byVerb(aAssistants),
+	"POST /assistants/{assistantID}/chat":                           asView(aAssistants),
+	"POST /assistants/{assistantID}/compare":                        asView(aAssistants),
+	"GET /assistants/{assistantID}/api-keys":                        byVerb(aAssistants),
+	"POST /assistants/{assistantID}/api-keys":                       byVerb(aAssistants),
+	"DELETE /assistants/{assistantID}/api-keys/{keyID}":             byVerb(aAssistants),
+	"POST /assistants/{assistantID}/publish":                        byVerb(aAssistants),
+	"PUT /assistants/{assistantID}/public":                          byVerb(aAssistants),
+	"GET /assistants/{assistantID}/versions":                        byVerb(aAssistants),
+	"POST /assistants/{assistantID}/versions/{versionID}/restore":   byVerb(aAssistants),
+
+	// Flows.
+	"GET /flows":                                                 byVerb(aFlows).listing(aFlows),
+	"POST /flows":                                                byVerb(aFlows).creating(aFlows),
+	"POST /flows/validate":                                       asView(aFlows),
+	"GET /flows/{flowID}":                                        byVerb(aFlows),
+	"PATCH /flows/{flowID}":                                      byVerb(aFlows),
+	"DELETE /flows/{flowID}":                                     byVerb(aFlows),
+	"POST /flows/{flowID}/publish":                               byVerb(aFlows),
+	"PUT /flows/{flowID}/public":                                 byVerb(aFlows),
+	"GET /flows/{flowID}/versions":                               byVerb(aFlows),
+	"GET /flows/{flowID}/versions/{versionID}":                   byVerb(aFlows),
+	"POST /flows/{flowID}/versions/{versionID}/restore":          byVerb(aFlows),
+	"POST /flows/{flowID}/nodes/{nodeID}/run":                    asEdit(aFlows),
+	"POST /flows/{flowID}/run":                                   asView(aFlows),
+	"GET /flows/{flowID}/runs":                                   byVerb(aFlows),
+	"GET /flows/{flowID}/runs/{runID}":                           byVerb(aFlows),
+	"POST /flows/{flowID}/runs/{runID}/stop":                     asView(aFlows),
+	"GET /flows/{flowID}/runs/{runID}/nodes/{nodeRunID}/outputs": byVerb(aFlows),
+	"GET /flows/{flowID}/conversations":                          byVerb(aFlows),
+	"DELETE /flows/{flowID}/conversations/{conversationID}":      byVerb(aFlows),
+	"GET /flows/{flowID}/api-keys":                               byVerb(aFlows),
+	"POST /flows/{flowID}/api-keys":                              byVerb(aFlows),
+	"DELETE /flows/{flowID}/api-keys/{keyID}":                    byVerb(aFlows),
+	"GET /flows/{flowID}/collab":                                 byVerb(aFlows),
+	"POST /flows/{flowID}/collab":                                byVerb(aFlows),
+	"GET /flows/{flowID}/triggers":                               byVerb(aFlows),
+	"POST /flows/{flowID}/triggers":                              byVerb(aFlows),
+	"PATCH /flows/{flowID}/triggers/{triggerID}":                 byVerb(aFlows),
+	"DELETE /flows/{flowID}/triggers/{triggerID}":                byVerb(aFlows),
+	"POST /flows/{flowID}/triggers/{triggerID}/rotate":           byVerb(aFlows),
+	"GET /flows/{flowID}/waits":                                  byVerb(aFlows),
+	"POST /flows/{flowID}/waits/{waitID}/respond":                asView(aFlows),
+
+	// Libraries.
+	"GET /libraries":                                                           byVerb(aLibraries).listing(aLibraries),
+	"POST /libraries":                                                          byVerb(aLibraries).creating(aLibraries),
+	"GET /libraries/{libraryID}":                                               byVerb(aLibraries),
+	"PUT /libraries/{libraryID}":                                               byVerb(aLibraries),
+	"DELETE /libraries/{libraryID}":                                            byVerb(aLibraries),
+	"POST /libraries/{libraryID}/search":                                       asView(aLibraries),
+	"GET /libraries/{libraryID}/metadata-keys":                                 byVerb(aLibraries),
+	"POST /libraries/{libraryID}/qa-import":                                    byVerb(aLibraries),
+	"GET /libraries/{libraryID}/documents":                                     byVerb(aLibraries),
+	"POST /libraries/{libraryID}/documents":                                    byVerb(aLibraries),
+	"GET /libraries/{libraryID}/documents/{documentID}":                        byVerb(aLibraries),
+	"PATCH /libraries/{libraryID}/documents/{documentID}":                      byVerb(aLibraries),
+	"DELETE /libraries/{libraryID}/documents/{documentID}":                     byVerb(aLibraries),
+	"POST /libraries/{libraryID}/documents/{documentID}/actions/{action}":      byVerb(aLibraries),
+	"POST /libraries/{libraryID}/documents/{documentID}/preview":               asView(aLibraries),
+	"GET /libraries/{libraryID}/documents/{documentID}/passages":               byVerb(aLibraries),
+	"PATCH /libraries/{libraryID}/documents/{documentID}/passages/{passageID}": byVerb(aLibraries),
+	"GET /libraries/{libraryID}/documents/{documentID}/parents":                byVerb(aLibraries),
+	"PATCH /libraries/{libraryID}/documents/{documentID}/parents/{parentID}":   byVerb(aLibraries),
+	"GET /libraries/{libraryID}/sources":                                       byVerb(aLibraries),
+	"POST /libraries/{libraryID}/sources":                                      byVerb(aLibraries),
+	"POST /libraries/{libraryID}/sources/preview":                              byVerb(aLibraries),
+	"PATCH /libraries/{libraryID}/sources/{sourceID}":                          byVerb(aLibraries),
+	"DELETE /libraries/{libraryID}/sources/{sourceID}":                         byVerb(aLibraries),
+	"POST /libraries/{libraryID}/sources/{sourceID}/sync":                      byVerb(aLibraries),
+
+	// Tools: connectors and plugins.
+	"GET /connectors":                                 anyView(aTools, aAssistants, aFlows),
+	"POST /connectors":                                byVerb(aTools),
+	"POST /connectors/preview":                        asEdit(aTools),
+	"GET /connectors/stdio-commands":                  byVerb(aTools),
+	"GET /connectors/{connectorID}":                   anyView(aTools, aAssistants, aFlows),
+	"PATCH /connectors/{connectorID}":                 byVerb(aTools),
+	"DELETE /connectors/{connectorID}":                byVerb(aTools),
+	"POST /connectors/{connectorID}/refresh":          asEdit(aTools),
+	"POST /connectors/{connectorID}/oauth/start":      asEdit(aTools),
+	"POST /connectors/{connectorID}/tools/{tool}/try": asEdit(aTools),
+
+	// Launch: public pages, insights, annotations, logs. {appID} is an
+	// assistant or a flow.
+	"GET /apps/{appID}/site":                          byVerb(aLaunch),
+	"PUT /apps/{appID}/site":                          byVerb(aLaunch),
+	"GET /apps/{appID}/annotations":                   byVerb(aLaunch),
+	"POST /apps/{appID}/annotations":                  byVerb(aLaunch),
+	"PUT /apps/{appID}/annotations/{annotationID}":    byVerb(aLaunch),
+	"DELETE /apps/{appID}/annotations/{annotationID}": byVerb(aLaunch),
+	"POST /apps/{appID}/feedback":                     anyView(aLaunch, aAssistants, aFlows),
+	"GET /insights/stats":                             byVerb(aLaunch),
+	"GET /insights/logs":                              byVerb(aLaunch),
+	"GET /insights/conversations/{convID}":            byVerb(aLaunch),
+	"GET /insights/export":                            byVerb(aLaunch),
+	"GET /insights/retention":                         byVerb(aLaunch),
+	"PUT /insights/retention":                         byVerb(aLaunch),
+
+	// Blueprints and templates build apps (and what they use) out of a file.
+	"GET /apps/{appID}/blueprint": byVerb(aAssistants, aFlows),
+	"POST /blueprints":            asEdit(aAssistants, aFlows).creating(aAssistants, aFlows, aLibraries),
+	"POST /templates/{id}/use":    asEdit(aAssistants, aFlows, aLibraries, aTools).creating(aAssistants, aFlows, aLibraries),
+}
+
+// orbitExempt are registered patterns that mention {orbitID} but are not
+// member routes of an orbit (the operator console has its own guard).
+var orbitExempt = map[string]bool{
+	"PUT /api/v1/operator/orbits/{orbitID}/plan": true,
+}
+
+// ruleKey turns a mux pattern into its key in orbitRules; ok is false for
+// patterns outside /api/v1/orbits/{orbitID}.
+func ruleKey(pattern string) (key string, ok bool) {
+	method, path, found := strings.Cut(pattern, " ")
+	if !found {
+		return "", false
+	}
+	rest, ok := strings.CutPrefix(path, orbitPrefix)
+	if !ok || (rest != "" && rest[0] != '/') {
+		return "", false
+	}
+	return method + " " + rest, true
+}
+
+// --- role cache -----------------------------------------------------------
+
+type roleEntry struct {
+	role *identity.CustomRole // nil: a plain role
+	ver  uint64
+	exp  time.Time
+}
+
+// roleCache keeps each member's custom role for a short time. Entries are
+// dropped at once when the orbit's roles version moves (any role, assignment
+// or membership change), so the TTL is only a backstop.
+type roleCache struct {
+	mu sync.Mutex
+	m  map[string]roleEntry
+}
+
+const roleCacheTTL = time.Minute
+
+func (s *Server) memberRole(ctx context.Context, orbitID, account string) (*identity.CustomRole, error) {
+	key := orbitID + "\x00" + account
+	ver := s.d.Identity.RolesVersion(orbitID)
+	now := time.Now()
+	s.roles.mu.Lock()
+	e, ok := s.roles.m[key]
+	s.roles.mu.Unlock()
+	if ok && e.ver == ver && now.Before(e.exp) {
+		return e.role, nil
+	}
+	role, err := s.d.Identity.MemberRole(ctx, orbitID, account)
+	if err != nil {
+		return nil, err
+	}
+	s.roles.mu.Lock()
+	if s.roles.m == nil || len(s.roles.m) > 4096 {
+		s.roles.m = map[string]roleEntry{}
+	}
+	s.roles.m[key] = roleEntry{role: role, ver: ver, exp: now.Add(roleCacheTTL)}
+	s.roles.mu.Unlock()
+	return role, nil
+}
+
+// --- the middleware -------------------------------------------------------
+
+func (s *Server) roleGuard(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/v1/orbits/") {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		_, pattern := mux.Handler(r)
+		key, ok := ruleKey(pattern)
+		if !ok {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		account, err := s.d.Identity.VerifyAccess(token)
+		if err != nil {
+			mux.ServeHTTP(w, r) // the handler answers 401
+			return
+		}
+		params := pathParams(pattern, r.URL.Path)
+		orbitID := params["orbitID"]
+		role, err := s.memberRole(r.Context(), orbitID, account)
+		if err != nil {
+			s.d.Log.Error("custom role lookup failed", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "internal error")
+			return
+		}
+		if role == nil {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		rl, known := orbitRules[key]
+		if !known {
+			writeError(w, http.StatusForbidden, "role_forbids", "your role does not allow this")
+			return
+		}
+		if !allowedByRole(role, rl, r.Method) {
+			writeError(w, http.StatusForbidden, "role_forbids", "your role does not allow this")
+			return
+		}
+		for _, area := range rl.creates {
+			if len(role.Only[area]) > 0 {
+				writeError(w, http.StatusForbidden, "role_forbids", "your role is limited to chosen items and cannot create new ones")
+				return
+			}
+		}
+		if !s.itemsAllowed(r.Context(), role, orbitID, params) {
+			writeError(w, http.StatusNotFound, "not_found", "not found")
+			return
+		}
+		if rl.filter != "" && len(role.Only[rl.filter]) > 0 {
+			fw := &filterWriter{ResponseWriter: w, keep: toSet(role.Only[rl.filter])}
+			mux.ServeHTTP(fw, r)
+			fw.finish()
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func levelFor(rl rule, method string) string {
+	if rl.level != "" {
+		return rl.level
+	}
+	if method == http.MethodGet || method == http.MethodHead {
+		return identity.AccessView
+	}
+	return identity.AccessEdit
+}
+
+func allowedByRole(role *identity.CustomRole, rl rule, method string) bool {
+	if len(rl.areas) == 0 {
+		return true
+	}
+	level := levelFor(rl, method)
+	for _, a := range rl.areas {
+		ok := role.AtLeast(a, level)
+		if rl.anyOf && ok {
+			return true
+		}
+		if !rl.anyOf && !ok {
+			return false
+		}
+	}
+	return !rl.anyOf
+}
+
+// pathParams reads the {name} segments of pattern out of the request path.
+func pathParams(pattern, path string) map[string]string {
+	_, p, _ := strings.Cut(pattern, " ")
+	ps, rs := strings.Split(p, "/"), strings.Split(path, "/")
+	out := map[string]string{}
+	for i, seg := range ps {
+		if i >= len(rs) {
+			break
+		}
+		if len(seg) > 2 && seg[0] == '{' && seg[len(seg)-1] == '}' {
+			out[seg[1:len(seg)-1]] = rs[i]
+		}
+	}
+	return out
+}
+
+func toSet(ids []string) map[string]bool {
+	m := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		m[id] = true
+	}
+	return m
+}
+
+// itemsAllowed applies the role's per-item allow-lists to the ids in the path.
+func (s *Server) itemsAllowed(ctx context.Context, role *identity.CustomRole, orbitID string, params map[string]string) bool {
+	check := func(area, id string) bool {
+		only := role.Only[area]
+		if len(only) == 0 || id == "" {
+			return true
+		}
+		for _, x := range only {
+			if x == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !check(aAssistants, params["assistantID"]) || !check(aFlows, params["flowID"]) || !check(aLibraries, params["libraryID"]) {
+		return false
+	}
+	if app := params["appID"]; app != "" && (len(role.Only[aAssistants]) > 0 || len(role.Only[aFlows]) > 0) {
+		area := aAssistants
+		var n int
+		if err := s.d.DB.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM flows WHERE id = ? AND orbit_id = ?`, app, orbitID).Scan(&n); err == nil && n > 0 {
+			area = aFlows
+		}
+		return check(area, app)
+	}
+	return true
+}
+
+// filterWriter holds a list response back and cuts "data" down to the allowed ids.
+type filterWriter struct {
+	http.ResponseWriter
+	keep   map[string]bool
+	status int
+	buf    bytes.Buffer
+}
+
+func (f *filterWriter) WriteHeader(code int) { f.status = code }
+func (f *filterWriter) Write(b []byte) (int, error) {
+	if f.status == 0 {
+		f.status = http.StatusOK
+	}
+	return f.buf.Write(b)
+}
+
+func (f *filterWriter) finish() {
+	if f.status == 0 {
+		f.status = http.StatusOK
+	}
+	body := f.buf.Bytes()
+	if f.status == http.StatusOK {
+		var env map[string]json.RawMessage
+		var items []json.RawMessage
+		if json.Unmarshal(body, &env) == nil && json.Unmarshal(env["data"], &items) == nil {
+			kept := make([]json.RawMessage, 0, len(items))
+			for _, it := range items {
+				var id struct {
+					ID string `json:"id"`
+				}
+				if json.Unmarshal(it, &id) == nil && f.keep[id.ID] {
+					kept = append(kept, it)
+				}
+			}
+			env["data"], _ = json.Marshal(kept)
+			body, _ = json.Marshal(env)
+		}
+	}
+	f.ResponseWriter.Header().Del("Content-Length")
+	f.ResponseWriter.WriteHeader(f.status)
+	f.ResponseWriter.Write(body)
+}
+
+// eventArea maps an orbit event to the area it reveals; "" means every member.
+func eventArea(typ string) string {
+	prefix, _, _ := strings.Cut(typ, ".")
+	switch prefix {
+	case "assistant":
+		return aAssistants
+	case "flow":
+		return aFlows
+	case "library":
+		return aLibraries
+	case "connector":
+		return aTools
+	case "budget":
+		return aSpend
+	case "plan", "settings", "provider", "channels":
+		return aSettings
+	case "member", "invite":
+		return aMembers
+	}
+	return ""
+}
+
+// eventVisible reports whether the member may see an orbit event.
+func (s *Server) eventVisible(ctx context.Context, orbitID, account, typ string) bool {
+	area := eventArea(typ)
+	if area == "" {
+		return true
+	}
+	role, err := s.memberRole(ctx, orbitID, account)
+	if err != nil || role == nil {
+		return err == nil
+	}
+	return role.AtLeast(area, identity.AccessView)
+}

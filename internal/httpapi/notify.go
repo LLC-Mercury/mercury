@@ -11,7 +11,7 @@ import (
 	"mercury/internal/notify"
 )
 
-func (s *Server) registerNotify(api *http.ServeMux) {
+func (s *Server) registerNotify(api routeMux) {
 	if s.d.Notify == nil {
 		return
 	}

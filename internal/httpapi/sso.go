@@ -48,7 +48,7 @@ type ssoFlow struct {
 
 var ssoNext = regexp.MustCompile(`^/(invite|c)/[A-Za-z0-9_-]{1,200}$`)
 
-func (s *Server) registerSSO(api *http.ServeMux) {
+func (s *Server) registerSSO(api routeMux) {
 	if s.d.SSO == nil {
 		return
 	}

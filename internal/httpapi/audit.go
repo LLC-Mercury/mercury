@@ -10,7 +10,7 @@ import (
 	"mercury/internal/identity"
 )
 
-func (s *Server) registerAudit(api *http.ServeMux) {
+func (s *Server) registerAudit(api routeMux) {
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/audit", s.authed(s.listAudit))
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/audit/export", s.authed(s.exportAudit))
 }

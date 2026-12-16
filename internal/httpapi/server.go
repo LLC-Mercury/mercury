@@ -85,10 +85,18 @@ type Server struct {
 	collab      *collab.Hub
 	collabLimit *rateLimiter // canvas collab messages per session
 	ssoLimit    *rateLimiter // single sign-on steps per IP; looser than passwords, since a company shares one address
+
+	routes *recordingMux // every API pattern, for the role overlay
+	roles  roleCache     // members' custom roles, per request
 }
 
 // New builds the root handler.
 func New(d Deps) http.Handler {
+	_, h := build(d)
+	return h
+}
+
+func build(d Deps) (*Server, http.Handler) {
 	if d.Launch == nil {
 		d.Launch = launch.New(d.DB, d.Identity, d.Log)
 		if d.Studio != nil {
@@ -108,7 +116,9 @@ func New(d Deps) http.Handler {
 		s.publicHost = u.Host
 	}
 
-	api := http.NewServeMux()
+	apiMux := http.NewServeMux()
+	api := &recordingMux{ServeMux: apiMux}
+	s.routes = api
 	api.HandleFunc("GET /api/v1/meta", s.meta)
 	api.HandleFunc("POST /api/v1/auth/register", s.passwordRoute(s.limited(s.register)))
 	api.HandleFunc("POST /api/v1/auth/login", s.passwordRoute(s.limited(s.login)))
@@ -128,6 +138,7 @@ func New(d Deps) http.Handler {
 	api.HandleFunc("GET /api/v1/invites/{token}", s.limited(s.previewInvite))
 	api.HandleFunc("POST /api/v1/invites/{token}/accept", s.limited(s.authed(s.acceptInvite)))
 	s.registerSSO(api)
+	s.registerRoles(api)
 	s.registerAudit(api)
 	s.registerBilling(api)
 	s.registerStudio(api)
@@ -157,10 +168,10 @@ func New(d Deps) http.Handler {
 	if d.Flows != nil {
 		s.publicWaitRoutes(root)
 	}
-	root.Handle("/api/", s.apiGuard(api))
+	root.Handle("/api/", s.apiGuard(s.roleGuard(apiMux)))
 	root.Handle("/", d.SPA)
 
-	return s.recoverer(s.accessLog(securityHeaders(root)))
+	return s, s.recoverer(s.accessLog(securityHeaders(root)))
 }
 
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {

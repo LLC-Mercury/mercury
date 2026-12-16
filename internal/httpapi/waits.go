@@ -22,7 +22,7 @@ func (s *Server) publicWaitRoutes(root *http.ServeMux) {
 	root.Handle("POST "+p, s.apiGuard(http.HandlerFunc(s.answerWait)))
 }
 
-func (s *Server) waitRoutes(api *http.ServeMux) {
+func (s *Server) waitRoutes(api routeMux) {
 	const one = "/api/v1/orbits/{orbitID}/flows/{flowID}"
 	api.HandleFunc("GET "+one+"/waits", s.authed(s.listWaits))
 	api.HandleFunc("POST "+one+"/waits/{waitID}/respond", s.authed(s.respondWait))

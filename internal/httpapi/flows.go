@@ -15,7 +15,7 @@ import (
 	"mercury/internal/flow"
 )
 
-func (s *Server) flowRoutes(api *http.ServeMux) {
+func (s *Server) flowRoutes(api routeMux) {
 	base := "/api/v1/orbits/{orbitID}/flows"
 	one := base + "/{flowID}"
 	api.HandleFunc("GET "+base, s.authed(s.listFlows))

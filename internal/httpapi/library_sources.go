@@ -11,7 +11,7 @@ import (
 // registerLibrarySources adds the website, Notion and Google Drive sources of a library.
 // Previews, syncs and new sources reach other servers: a small budget per
 // orbit keeps a script from crawling through Mercury.
-func (s *Server) registerLibrarySources(api *http.ServeMux) {
+func (s *Server) registerLibrarySources(api routeMux) {
 	if s.d.Library == nil {
 		return
 	}

@@ -2,7 +2,7 @@ package httpapi
 
 import "net/http"
 
-func (s *Server) registerSpend(api *http.ServeMux) {
+func (s *Server) registerSpend(api routeMux) {
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/usage", s.authed(s.getUsage))
 	api.HandleFunc("PUT /api/v1/orbits/{orbitID}/budget", s.authed(s.setBudget))
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/prices", s.authed(s.listPrices))

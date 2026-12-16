@@ -8,7 +8,7 @@ import (
 	"mercury/internal/studio"
 )
 
-func (s *Server) registerPublish(api *http.ServeMux) {
+func (s *Server) registerPublish(api routeMux) {
 	const a = "/api/v1/orbits/{orbitID}/assistants/{assistantID}"
 	api.HandleFunc("POST "+a+"/publish", s.authed(s.publish))
 	api.HandleFunc("GET "+a+"/versions", s.authed(s.listVersions))

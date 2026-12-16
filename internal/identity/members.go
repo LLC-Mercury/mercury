@@ -245,7 +245,7 @@ func (s *Service) ChangeRole(ctx context.Context, orbitID, actorID, targetID, ro
 	if _, ok := rank[role]; !ok || role == RoleOwner {
 		return &ValidationError{"role", "invalid", "role must be admin, editor or viewer"}
 	}
-	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		actorRole, targetRole, err := rolesTx(ctx, tx, orbitID, actorID, targetID)
 		if err != nil {
 			return err
@@ -254,7 +254,7 @@ func (s *Service) ChangeRole(ctx context.Context, orbitID, actorID, targetID, ro
 			return ErrForbidden
 		}
 		ms := s.now().UnixMilli()
-		if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET role = ? WHERE orbit_id = ? AND account_id = ?`, role, orbitID, targetID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE orbit_members SET role = ?, custom_role_id = NULL WHERE orbit_id = ? AND account_id = ?`, role, orbitID, targetID); err != nil {
 			return err
 		}
 		if rank[role] < rank[RoleAdmin] {
@@ -264,12 +264,16 @@ func (s *Service) ChangeRole(ctx context.Context, orbitID, actorID, targetID, ro
 		}
 		return audit(ctx, tx, orbitID, actorID, "member.role", targetID+":"+role, ms)
 	})
+	if err == nil {
+		s.bumpRoles(orbitID)
+	}
+	return err
 }
 
 // RemoveMember removes targetID from the orbit. Members may leave on their own;
 // removing someone else requires outranking them. The last owner cannot leave.
 func (s *Service) RemoveMember(ctx context.Context, orbitID, actorID, targetID string) error {
-	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
 		actorRole, targetRole, err := rolesTx(ctx, tx, orbitID, actorID, targetID)
 		if err != nil {
 			return err
@@ -295,6 +299,10 @@ func (s *Service) RemoveMember(ctx context.Context, orbitID, actorID, targetID s
 		}
 		return audit(ctx, tx, orbitID, actorID, "member.remove", targetID, ms)
 	})
+	if err == nil {
+		s.bumpRoles(orbitID)
+	}
+	return err
 }
 
 // revokeInvitesBy cancels the pending invites a member sent, when they leave or

@@ -233,6 +233,9 @@ func (s *Server) orbitEvents(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "event: reset\ndata: {}\n\n")
 	}
 	for _, ev := range sub.Replay {
+		if !s.eventVisible(r.Context(), orbitID, me, ev.Type) {
+			continue
+		}
 		fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, ev.Data)
 	}
 	flusher.Flush()
@@ -250,8 +253,10 @@ func (s *Server) orbitEvents(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return // too slow; the client reconnects and resumes
 			}
-			fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, ev.Data)
-			flusher.Flush()
+			if s.eventVisible(r.Context(), orbitID, me, ev.Type) {
+				fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, ev.Data)
+				flusher.Flush()
+			}
 			if ev.Type == "member.removed" && removedSelf(ev.Data, me) {
 				return // no longer a member: stop streaming this orbit
 			}
@@ -279,6 +284,10 @@ func (s *Server) identityError(w http.ResponseWriter, r *http.Request, err error
 		writeError(w, http.StatusForbidden, "invite_email_mismatch", "this invite was sent to a different email")
 	case errors.Is(err, identity.ErrAlreadyMember):
 		writeError(w, http.StatusConflict, "already_member", "this person is already a member")
+	case errors.Is(err, identity.ErrRoleNameTaken):
+		writeError(w, http.StatusConflict, "role_name_taken", "a role with this name already exists")
+	case errors.Is(err, identity.ErrTooManyRoles):
+		writeError(w, http.StatusConflict, "too_many_roles", "too many custom roles")
 	case errors.Is(err, identity.ErrLastOwner):
 		writeError(w, http.StatusConflict, "last_owner", "an orbit must keep at least one owner")
 	case errors.Is(err, identity.ErrForbidden):
