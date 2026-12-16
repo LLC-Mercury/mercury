@@ -9,18 +9,21 @@ import {
   type Orbit,
   type Provider,
 } from "../api";
-import { useTitle } from "../router";
+import { navigate, orbitPath, useTitle } from "../router";
+import { NotFound } from "../router/NotFound";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { VarEditor, specsOf, variablesOf } from "../components/VarEditor";
 import { Access } from "./Access";
 import { SitePanel } from "../launch/SitePanel";
-import { useLaunchText } from "../launch/strings";
 import { Chat } from "./Chat";
 import { Compare } from "./Compare";
 import { KnowledgePicker } from "./KnowledgePicker";
 import { ToolsPicker } from "./ToolsPicker";
 import { ModelPicker } from "./ModelPicker";
+import { AppFrame, type AppNavProps, type AppSection } from "../shell/AppNav";
+import { useShellText } from "../shell/shellStrings";
+import { AppLogsPage, AppMetricsPage } from "../launch/AppInsights";
 
 type Draft = { name: string; config: AssistantConfig };
 type SaveState =
@@ -30,24 +33,45 @@ type SaveState =
   | { kind: "error"; text: string; field?: string };
 
 
-/** Full-screen editor for one assistant: settings on the left, a live chat on the right. */
+type View = "setup" | "access" | "site" | "logs" | "monitoring";
+
+/**
+ * One assistant: its own panel of sections on the left (setup, access, page,
+ * conversations, metrics). Setup is the editor with a live chat beside it; the
+ * other sections are pages. The draft lives here, so it survives a section change.
+ */
 export function AssistantStudio(props: {
   orbit: Orbit;
   assistantId: string;
   providers: Provider[];
-  /** The open pane lives in the URL, so a reload or a shared link keeps it. */
-  pane: "setup" | "access" | "site";
-  onPane: (p: "setup" | "access" | "site") => void;
+  /** The section lives in the URL, so a reload or a shared link keeps it. Absent: setup. */
+  view?: string;
+  /** The orbit as the logs and metrics may see it; absent when the role has no access to them. */
+  insights?: Orbit;
   onClose: () => void;
 }) {
-  const { orbit, assistantId, providers, pane, onPane: setPane, onClose } = props;
+  const { orbit, assistantId, providers, view, insights, onClose } = props;
   const { t } = useI18n();
   const [assistant, setAssistant] = useState<Assistant | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [save, setSave] = useState<SaveState>({ kind: "idle" });
   const [loadError, setLoadError] = useState<string | null>(null);
-  const lt = useLaunchText();
-  useTitle(draft?.name);
+  const st = useShellText();
+  const pane = (view ?? "setup") as View;
+  const base = orbitPath(orbit.id, "assistants", assistantId);
+  const sections: (AppSection & { id: View })[] = [
+    { id: "setup", to: base, label: st.secSetup, icon: "settings" },
+    { id: "access", to: `${base}/access`, label: st.secAccess, icon: "key" },
+    { id: "site", to: `${base}/site`, label: st.secSite, icon: "site" },
+    ...(insights
+      ? ([
+          { id: "logs", to: `${base}/logs`, label: st.secLogs, icon: "chat" },
+          { id: "monitoring", to: `${base}/monitoring`, label: st.secMetrics, icon: "pulse" },
+        ] as const)
+      : []),
+  ];
+  const current = sections.find((x) => x.id === pane);
+  useTitle(draft?.name && current ? `${current.label} — ${draft.name}` : draft?.name);
   const [publishing, setPublishing] = useState(false);
   const [mode, setMode] = useState<"preview" | "compare">("preview");
   const canEdit = orbit.role !== "viewer";
@@ -112,17 +136,36 @@ export function AssistantStudio(props: {
   const setConfig = (patch: Partial<AssistantConfig>) =>
     update((d) => ({ ...d, config: { ...d.config, ...patch } }));
 
+  const navFor = (name?: string, status?: AppNavProps["status"]): AppNavProps => ({
+    back: { to: orbitPath(orbit.id, "assistants"), label: st.backAssistants, before: () => flush() },
+    glyph: "assistants",
+    name,
+    kind: st.kindAssistant,
+    status,
+    sections,
+    activeId: current?.id ?? "setup",
+    navLabel: st.appNavLabel,
+  });
+
   if (loadError) {
     return (
-      <main className="studio">
-        <p className="form-error studio-load-error">{loadError}</p>
-        <button className="btn btn-quiet" onClick={onClose}>
-          {t.back}
-        </button>
-      </main>
+      <AppFrame nav={navFor()}>
+        <main className="studio">
+          <p className="form-error studio-load-error">{loadError}</p>
+          <button className="btn btn-quiet" onClick={onClose}>
+            {t.back}
+          </button>
+        </main>
+      </AppFrame>
     );
   }
-  if (!assistant || !draft) return <main className="studio" aria-busy="true" />;
+  if (!assistant || !draft) {
+    return (
+      <AppFrame nav={navFor()}>
+        <main className="studio" aria-busy="true" />
+      </AppFrame>
+    );
+  }
 
   const c = draft.config;
   const bad = (field: string) =>
@@ -138,7 +181,7 @@ export function AssistantStudio(props: {
         name: a.name,
         config: { ...a.config, params: a.config.params ?? {} },
       });
-      setPane("setup");
+      navigate(base);
     }
     setAssistant(a);
   };
@@ -160,21 +203,12 @@ export function AssistantStudio(props: {
     : assistant.changed
       ? t.unpublished
       : t.liveVersion(assistant.live.number);
-  const tabs: ["setup" | "access" | "site", string][] = [
-    ["setup", t.tabSetup],
-    ["access", t.tabAccess],
-    ["site", lt.pageTitle],
-  ];
+  const live = Boolean(assistant.live) && !assistant.changed;
 
   return (
+    <AppFrame nav={navFor(draft.name, { live, label: status })}>
     <main className="studio">
       <header className="studio-head">
-        <button
-          className="btn-text studio-back"
-          onClick={() => flush().then(onClose)}
-        >
-          ← {t.back}
-        </button>
         <input
           className="studio-name"
           aria-label={t.assistantName}
@@ -217,42 +251,41 @@ export function AssistantStudio(props: {
         </div>
       </header>
 
-      <div
-        className={`studio-body ${mode === "compare" ? "is-comparing" : ""}`}
-      >
-        <section className="studio-config" aria-label={t.instructions}>
-          <div className="tabs studio-tabs" role="tablist">
-            {tabs.map(([id, label]) => (
-              <button
-                key={id}
-                role="tab"
-                aria-selected={pane === id}
-                onClick={() => flush().then(() => setPane(id))}
-              >
-                {label}
-                {pane === id && (
-                  <m.span
-                    className="tab-rule"
-                    layoutId="studio-tab-rule"
-                    transition={{ type: "spring", stiffness: 500, damping: 40 }}
-                  />
-                )}
-              </button>
-            ))}
-          </div>
-          {pane === "site" ? (
-            <SitePanel
-              orbitId={orbit.id}
-              appId={assistant.id}
-              kind="assistant"
-              canEdit={canEdit}
-              code={assistant.public.enabled ? assistant.public.code : undefined}
-              appName={assistant.name}
-            />
-          ) : pane === "access" ? (
-            <Access orbit={orbit} assistant={assistant} onChange={adopt} />
+      {pane !== "setup" && (
+        <div className="app-page">
+          {!current || ((pane === "logs" || pane === "monitoring") && !insights) ? (
+            <NotFound what="tab" back={base} />
           ) : (
             <>
+              <h2 className="app-page-title">{current.label}</h2>
+              {pane === "site" ? (
+                <SitePanel
+                  orbitId={orbit.id}
+                  appId={assistant.id}
+                  kind="assistant"
+                  canEdit={canEdit}
+                  code={assistant.public.enabled ? assistant.public.code : undefined}
+                  appName={assistant.name}
+                />
+              ) : pane === "access" ? (
+                <Access orbit={orbit} assistant={assistant} onChange={adopt} />
+              ) : pane === "logs" && insights ? (
+                <AppLogsPage orbit={insights} appId={assistant.id} />
+              ) : insights ? (
+                <AppMetricsPage orbit={insights} appId={assistant.id} />
+              ) : null}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Kept mounted while another section is open, so the preview chat is not lost. */}
+      <div
+        className={`studio-body ${mode === "compare" ? "is-comparing" : ""}`}
+        hidden={pane !== "setup"}
+      >
+        <section className="studio-config" aria-label={t.instructions}>
+          <>
               {!canEdit && <p className="muted">{t.readOnly}</p>}
               {save.kind === "error" && (
                 <p className="form-error" role="alert">
@@ -423,8 +456,7 @@ export function AssistantStudio(props: {
                   {t.deleteAssistant}
                 </button>
               )}
-            </>
-          )}
+          </>
         </section>
 
         <section
@@ -485,5 +517,6 @@ export function AssistantStudio(props: {
         </section>
       </div>
     </main>
+    </AppFrame>
   );
 }

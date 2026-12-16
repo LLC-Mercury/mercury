@@ -37,7 +37,9 @@ import {
 } from "./LibraryStructure";
 import { RerankBadge, RerankNote, RerankSettingsEditor, RerankToggle, reranks } from "./LibrarySearchSettings";
 import { DocMetadata, MetadataFilterEditor, useMetadataKeys } from "./MetadataFilter";
-import { useTitle } from "../router";
+import { orbitPath, useTitle } from "../router";
+import { AppFrame, type AppNavProps } from "../shell/AppNav";
+import { useShellText } from "../shell/shellStrings";
 import { EmbeddingFallbackPicker, fallbackOf, fallbackToSend } from "./EmbeddingFallback";
 import { OCRPicker, ocrFormatsNote, ocrOf, ocrToSend } from "./LibraryOCR";
 import { LibrarySources, SourceBadge, SourceFileBadge, isSourced } from "./LibrarySources";
@@ -50,15 +52,34 @@ export function LibraryPage(props: {
   orbit: Orbit;
   libraryId: string;
   providers: Provider[];
+  /** The section, from the URL: absent for the documents, else "search" or "settings". */
+  view?: string;
   onClose: () => void;
 }) {
-  const { orbit, libraryId, providers, onClose } = props;
+  const { orbit, libraryId, providers, view, onClose } = props;
   const { t } = useI18n();
   const [library, setLibrary] = useState<Library | null>(null);
   const [docs, setDocs] = useState<LibraryDocument[]>([]);
-  const [pane, setPane] = useState<Pane>("documents");
+  const st = useShellText();
+  const pane: Pane = view === "search" || view === "settings" ? view : "documents";
   const [loadError, setLoadError] = useState<string | null>(null);
-  useTitle(library?.name);
+  const base = orbitPath(orbit.id, "libraries", libraryId);
+  const sections = [
+    { id: "documents", to: base, label: st.secDocs, icon: "file" },
+    { id: "search", to: `${base}/search`, label: st.secSearch, icon: "search" },
+    { id: "settings", to: `${base}/settings`, label: st.secSettings, icon: "settings" },
+  ] as const;
+  const label = sections.find((x) => x.id === pane)!.label;
+  useTitle(library ? `${label} — ${library.name}` : undefined);
+  const navFor = (name?: string): AppNavProps => ({
+    back: { to: orbitPath(orbit.id, "libraries"), label: st.backLibraries },
+    glyph: "libraries",
+    name,
+    kind: st.kindLibrary,
+    sections: [...sections],
+    activeId: pane,
+    navLabel: st.libNavLabel,
+  });
   const refetch = useRef<number | undefined>(undefined);
 
   const loadLibrary = () =>
@@ -116,28 +137,28 @@ export function LibraryPage(props: {
 
   if (loadError && !library) {
     return (
-      <main className="studio">
-        <p className="form-error studio-load-error">{loadError}</p>
-        <button className="btn btn-quiet" onClick={onClose}>
-          {t.back}
-        </button>
-      </main>
+      <AppFrame nav={navFor()}>
+        <main className="studio">
+          <p className="form-error studio-load-error">{loadError}</p>
+          <button className="btn btn-quiet" onClick={onClose}>
+            {t.back}
+          </button>
+        </main>
+      </AppFrame>
     );
   }
-  if (!library) return <main className="studio" aria-busy="true" />;
-
-  const tabs: [Pane, string][] = [
-    ["documents", t.lib.tabDocuments],
-    ["search", t.lib.tabSearch],
-    ["settings", t.lib.tabSettings],
-  ];
+  if (!library) {
+    return (
+      <AppFrame nav={navFor()}>
+        <main className="studio" aria-busy="true" />
+      </AppFrame>
+    );
+  }
 
   return (
+    <AppFrame nav={navFor(library.name)}>
     <main className="library-page">
       <header className="library-head">
-        <button className="btn-text studio-back" onClick={onClose}>
-          ← {t.back}
-        </button>
         <div className="library-title">
           <LibraryMark busy={library.pending > 0} />
           <div>
@@ -146,33 +167,9 @@ export function LibraryPage(props: {
           </div>
         </div>
       </header>
-      <div className="tabs library-tabs" role="tablist">
-        {tabs.map(([id, label]) => (
-          <button
-            key={id}
-            role="tab"
-            aria-selected={pane === id}
-            aria-controls={`lib-panel-${id}`}
-            onClick={() => setPane(id)}
-          >
-            {label}
-            {id === "documents" && docs.length > 0 && (
-              <span className="tab-count">{docs.length}</span>
-            )}
-            {pane === id && (
-              <m.span
-                className="tab-rule"
-                layoutId="lib-tab-rule"
-                transition={{ type: "spring", stiffness: 500, damping: 40 }}
-              />
-            )}
-          </button>
-        ))}
-      </div>
       <section
         className="library-body"
-        role="tabpanel"
-        id={`lib-panel-${pane}`}
+        aria-label={label}
       >
         {pane === "documents" && (
           <LibrarySources orbit={orbit} library={library} docs={docs} onChanged={loadDocs} />
@@ -202,6 +199,7 @@ export function LibraryPage(props: {
         )}
       </section>
     </main>
+    </AppFrame>
   );
 }
 
