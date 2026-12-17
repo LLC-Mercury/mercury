@@ -1,0 +1,65 @@
+# Mercury as a plain binary under systemd. See docs/deploy-linux.md.
+#   sudo useradd --system --home-dir /var/lib/mercury --shell /usr/sbin/nologin mercury
+#   sudo install -m 0755 mercury /usr/local/bin/mercury
+#   sudo install -d -m 0750 -o root -g mercury /etc/mercury
+#   sudo install -m 0640 -o root -g mercury deploy/mercury.env.example /etc/mercury/mercury.env
+#   sudo install -m 0644 deploy/mercury.service /etc/systemd/system/mercury.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now mercury
+[Unit]
+Description=Mercury
+After=network-online.target
+Wants=network-online.target
+# With PostgreSQL on the same host add: After=postgresql.service
+
+[Service]
+Type=simple
+User=mercury
+Group=mercury
+# /var/lib/mercury is created and owned by the service user; it holds the database, master.key, files and the managed Python.
+StateDirectory=mercury
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/mercury
+Environment=MERCURY_DATA_DIR=/var/lib/mercury
+# Settings and secrets (MERCURY_PUBLIC_URL, MERCURY_MASTER_KEY, MERCURY_DB, ...). The "-" lets the service start without the file.
+EnvironmentFile=-/etc/mercury/mercury.env
+ExecStart=/usr/local/bin/mercury
+# SIGTERM: Mercury stops its HTTP server and workers within 8 s.
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+UMask=0077
+
+# Hardening. The built-in Python (docs/python.md) is installed under the data
+# directory and runs there as child processes, so the data directory stays
+# writable and executable. Plugins run in wazero, which compiles to machine
+# code: do not add MemoryDenyWriteExecute. Do not add a SystemCallFilter or
+# NoExecPaths either unless you tested Python and plugins with them.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mercury
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+# To listen on a port below 1024 without a proxy, set both of these instead of the two lines above:
+#   AmbientCapabilities=CAP_NET_BIND_SERVICE
+#   CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+# Optional limits:
+#MemoryHigh=2G
+#MemoryMax=3G
+
+[Install]
+WantedBy=multi-user.target
