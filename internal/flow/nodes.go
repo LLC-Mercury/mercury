@@ -902,7 +902,9 @@ feed:
 			if ne.Code == "step_limit" {
 				return &result{inputs: inputs}, firstErr
 			}
-			return &result{inputs: inputs}, fmt.Errorf("step %q failed: %w", ne.Title, ne.Err)
+			// %v on purpose: the loop fails as itself, so the inner step's error code
+			// (timeout, step_limit, ...) must not decide the loop's error branch.
+			return &result{inputs: inputs}, fmt.Errorf("step %q failed: %v", ne.Title, ne.Err) //nolint:errorlint // see above
 		}
 		return &result{inputs: inputs}, firstErr
 	}
