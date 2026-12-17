@@ -1,0 +1,59 @@
+# Mercury with PostgreSQL on one host.
+#   cp deploy/.env.example deploy/.env   # then fill in the values
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+# Without Postgres (SQLite in the data volume), run only the mercury service and
+# drop MERCURY_DB and depends_on.
+
+services:
+  mercury:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: mercury:local
+    # Mercury is not PID 1: processes left by a killed Python step are reaped (docs/python.md).
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      MERCURY_PUBLIC_URL: ${MERCURY_PUBLIC_URL:?set MERCURY_PUBLIC_URL}
+      MERCURY_MASTER_KEY: ${MERCURY_MASTER_KEY:?set MERCURY_MASTER_KEY (32 bytes in base64)}
+      MERCURY_DB: postgres://mercury:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/mercury?sslmode=disable
+      MERCURY_TRUST_PROXY: ${MERCURY_TRUST_PROXY:-false}
+      MERCURY_ALLOW_SIGNUP: ${MERCURY_ALLOW_SIGNUP:-true}
+      MERCURY_OPERATOR_EMAILS: ${MERCURY_OPERATOR_EMAILS:-}
+      MERCURY_SMTP_HOST: ${MERCURY_SMTP_HOST:-}
+      MERCURY_SMTP_PORT: ${MERCURY_SMTP_PORT:-}
+      MERCURY_SMTP_USER: ${MERCURY_SMTP_USER:-}
+      MERCURY_SMTP_PASSWORD: ${MERCURY_SMTP_PASSWORD:-}
+      MERCURY_SMTP_FROM: ${MERCURY_SMTP_FROM:-}
+      MERCURY_SMTP_TLS: ${MERCURY_SMTP_TLS:-}
+    volumes:
+      - mercury-data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    # Docker gives /dev/shm only 64 MB. PostgreSQL uses it for parallel scans of
+    # big tables (the word index of a large knowledge base): without this,
+    # parallel word searches fail with "could not resize shared memory segment".
+    shm_size: 1gb
+    command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=512MB"]
+    environment:
+      POSTGRES_USER: mercury
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: mercury
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mercury -d mercury"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  mercury-data:
+  postgres-data:

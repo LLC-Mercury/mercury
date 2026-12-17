@@ -23,6 +23,7 @@ master.key
 # Env files
 .env
 .env.*
+!.env.example
 
 
 # Editors / OS
