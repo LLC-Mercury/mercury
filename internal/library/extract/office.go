@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // maxUnpacked bounds everything read out of one Office file, summed over all
@@ -349,12 +350,33 @@ func sharedStrings(z *zipBox) ([]string, error) {
 				}
 			}
 		case xml.CharData:
-			if inT && cur.Len() < maxCell {
-				cur.Write(t)
+			if inT {
+				writeCapped(&cur, t, maxCell)
 			}
 		}
 	}
 	return out, nil
+}
+
+// writeCapped appends p to b but keeps b at no more than max bytes, cutting at
+// a character boundary. A single text token can be as large as the whole part
+// (the XML decoder hands over a long text in one piece), so checking the
+// length before the write bounds nothing.
+func writeCapped(b *strings.Builder, p []byte, max int) {
+	room := max - b.Len()
+	if room <= 0 || len(p) == 0 {
+		return
+	}
+	if len(p) > room {
+		p = p[:room]
+		for i := 0; i < utf8.UTFMax-1 && len(p) > 0; i++ { // drop a cut-off last character
+			if r, size := utf8.DecodeLastRune(p); r != utf8.RuneError || size != 1 {
+				break
+			}
+			p = p[:len(p)-1]
+		}
+	}
+	b.Write(p)
 }
 
 type sheetRef struct{ name, path string }
@@ -501,8 +523,8 @@ func sheetText(title string, b []byte, shared []string, limit int) string {
 				endRow()
 			}
 		case xml.CharData:
-			if inV && val.Len() < maxCell {
-				val.Write(t)
+			if inV {
+				writeCapped(&val, t, maxCell)
 			}
 		}
 	}

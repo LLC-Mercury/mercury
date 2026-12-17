@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mercury/internal/testenv"
 )
 
 func xlsxBomb(sharedLen, refs, wideRows int) []byte {
@@ -49,6 +51,13 @@ func TestXlsxAmplificationIsBounded(t *testing.T) {
 		"many refs":     xlsxBomb(50000, 20000, 0),
 		"wide and refs": xlsxBomb(1000, 2000, 5000),
 	}
+	// Nothing in this package runs in parallel, so TotalAlloc is this call's.
+	// Measured without the race detector: 61 MB for the "big shared" case (a
+	// 12 MB string: 12 MB for the unpacked part, about 32 MB for the XML
+	// decoder's text buffer, the rest for the output). The race-built run on
+	// CI measured about 1.5 times what the plain build does for the same code,
+	// so the bound is doubled there.
+	bound := testenv.Scale[uint64](100<<20, 2)
 	for name, data := range cases {
 		var d *Doc
 		var err error
@@ -56,8 +65,8 @@ func TestXlsxAmplificationIsBounded(t *testing.T) {
 		if err != nil && !errors.Is(err, ErrTruncated) {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if n > 100<<20 {
-			t.Errorf("%s: %d bytes of %d-byte file allocated %d MB", name, len(data), len(data), n>>20)
+		if n > bound {
+			t.Errorf("%s: %d-byte file allocated %d MB (bound %d MB)", name, len(data), n>>20, bound>>20)
 		}
 		if d == nil || len(d.Text()) > MaxChars+64 {
 			t.Errorf("%s: output not bounded", name)
