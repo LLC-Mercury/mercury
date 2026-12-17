@@ -419,16 +419,13 @@ func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, 
 		if s.inWriteTx != nil {
 			s.inWriteTx()
 		}
-		return nil
+		// The index version moves in the same transaction, as its last write:
+		// a document is never "ready" while searches cannot see it yet. At READ
+		// COMMITTED this only waits for the library row's lock until another
+		// document's commit (under SERIALIZABLE it failed them with 40001).
+		return bumpIndex(ctx, tx, lib.ID, d.ID)
 	})
 	if err != nil {
-		return err
-	}
-	// The index version moves after the passages are in, in a short transaction
-	// of its own: every document of a library bumps the same row, and inside
-	// the long one above, workers finishing together failed each other with
-	// 40001 (on 100k passages, 3 documents of 135 stayed in "error").
-	if err := s.db.TxCommitted(ctx, func(tx *sql.Tx) error { return bumpIndex(ctx, tx, lib.ID, d.ID) }); err != nil {
 		return err
 	}
 	s.notifyDocument(ctx, d)
