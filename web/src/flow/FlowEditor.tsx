@@ -22,7 +22,8 @@ import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { autoLayoutAsync } from "./layout";
 import { edgeId, handlesOf, KINDS, kindOf, LOOP_PAD, newNodeId, NODE_W, sortForCanvas } from "./model";
-import { Glyph, nodeTypes, type NoteData, type RunMark, type StepData } from "./NodeCard";
+import { markNodes } from "./runModel";
+import { Glyph, nodeTypes, type NoteData, type StepData } from "./NodeCard";
 import { NodePanel } from "./NodePanel";
 import { VersionCompare } from "./VersionCompare";
 import { RunPanel, type RunView } from "./RunPanel";
@@ -466,21 +467,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
     return m;
   }, [issues]);
 
-  const marks = useMemo(() => {
-    const out = new Map<string, RunMark & { handle?: string }>();
-    for (const n of view.nodes) {
-      const cur = out.get(n.node_id);
-      const status = cur?.status === "running" || n.status === "running" ? (n.status === "running" ? "running" : cur!.status) : n.status;
-      const count = (cur?.count ?? 0) + (n.status === "succeeded" || n.status === "failed" ? 1 : 0);
-      out.set(n.node_id, {
-        status: cur && cur.status === "failed" ? "failed" : status,
-        count,
-        ms: (cur?.ms ?? 0) + (n.ms || 0),
-        handle: n.handle ?? cur?.handle,
-      });
-    }
-    return out;
-  }, [view.nodes]);
+  const marks = useMemo(() => markNodes(view.nodes), [view.nodes]);
 
   const nodes: Node[] = useMemo(() => {
     const out: Node[] = sortForCanvas(graph.nodes).map((n) => {
@@ -1063,7 +1050,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
                 />
               )}
               {sectionId === "annotations" && <AnnotationsPage orbitId={orbit.id} appId={flow.id} canEdit={canEdit} />}
-              {sectionId === "logs" && insights && <AppLogsPage orbit={insights} appId={flow.id} />}
+              {sectionId === "logs" && insights && <AppLogsPage orbit={insights} appId={flow.id} kind={flow.kind === "flow" ? "flow" : "chat_flow"} />}
               {sectionId === "monitoring" && insights && <AppMetricsPage orbit={insights} appId={flow.id} />}
             </>
           )}

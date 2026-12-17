@@ -2,9 +2,10 @@ import { Handle, NodeResizer, Position, type Node, type NodeProps } from "@xyflo
 import { memo } from "react";
 import type { FlowNode, FlowNote } from "../api";
 import { handlesOf, kindOf, summaryOf } from "./model";
+import { isPartialFailure } from "./runModel";
 import { useFlowText } from "./strings";
 
-export type RunMark = { status: string; count: number; ms: number };
+export type RunMark = { status: string; count: number; failed?: number; ms: number };
 
 export type StepData = {
   node: FlowNode;
@@ -131,12 +132,13 @@ export function Glyph({ type }: { type: string }) {
 function RunBadge({ run }: { run?: RunMark }) {
   const ft = useFlowText();
   if (!run) return null;
+  const partial = isPartialFailure({ count: run.count, failed: run.failed ?? 0 });
   return (
     <span className="node-run" data-status={run.status}>
       {run.status === "running" ? <span className="node-run-spin" aria-hidden="true" /> : null}
       {run.status === "waiting" ? <span className="wait-dot" aria-hidden="true" /> : null}
-      {ft.status[run.status] ?? run.status}
-      {run.count > 1 ? ` ×${run.count}` : ""}
+      {partial ? ft.failedOf(run.failed!, run.count) : (ft.status[run.status] ?? run.status)}
+      {!partial && run.count > 1 ? ` ×${run.count}` : ""}
       {run.status !== "running" && run.status !== "skipped" && run.status !== "waiting" && run.ms > 0 ? `, ${fmtMs(run.ms)}` : ""}
     </span>
   );

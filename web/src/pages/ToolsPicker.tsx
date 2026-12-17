@@ -10,6 +10,8 @@ export function ToolsPicker(props: {
   onChange: (a: AgentConfig) => void;
   /** Hides the max-steps field when the page shows it elsewhere (the Agents section). */
   hideSteps?: boolean;
+  /** The page already has a heading with the same name (a collapsible section); the legend stays for screen readers. */
+  hideLegend?: boolean;
 }) {
   const { orbitId, onChange } = props;
   const value: AgentConfig = { ...props.value, tools: props.value?.tools ?? [] };
@@ -33,7 +35,7 @@ export function ToolsPicker(props: {
 
   return (
     <fieldset className="knowledge-block tools-block">
-      <legend className="field-label">{t.tools.picker}</legend>
+      <legend className={props.hideLegend ? "sr-only" : "field-label"}>{t.tools.picker}</legend>
       <span className="field-hint">{t.tools.pickerHint}</span>
       {connectors && (
         <ul className="knowledge-list">

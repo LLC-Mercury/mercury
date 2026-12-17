@@ -8,9 +8,10 @@ import { useFlowText, type FlowText } from "./strings";
 import { setQuery as setAddressQuery, useSearch } from "../router";
 import { VarInspector } from "./VarInspector";
 import type { Overrides } from "./varModel";
+import { withDefaults } from "./runModel";
 import { OpenWaits, RunWaits } from "./Waits";
 
-type InputDef = { name: string; label: string; type: string; required: boolean; options?: string[] };
+type InputDef = { name: string; label: string; type: string; required: boolean; options?: string[]; default?: string };
 type Turn = { query: string; answer: string; status: string; error?: string; runId?: string };
 
 export type RunView = { nodes: NodeRun[]; result?: FlowRunResult | FlowRunDetail; live: boolean };
@@ -50,6 +51,12 @@ export function RunPanel(props: {
   const start = graph.nodes.find((n) => n.type === "start" && !n.parent);
   const fields = (Array.isArray(start?.data.inputs) ? start!.data.inputs : []) as InputDef[];
   const running = view.live;
+  // The start form shows the defaults the server would apply, so the run matches what is on screen.
+  const defaultsKey = JSON.stringify(fields.map((f) => [f.name, f.type, f.default ?? "", f.options ?? []]));
+  useEffect(() => {
+    setValues((cur) => withDefaults(fields, cur));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaultsKey]);
 
   useEffect(() => () => abort.current?.abort(), []);
 

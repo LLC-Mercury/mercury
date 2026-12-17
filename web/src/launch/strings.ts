@@ -147,7 +147,7 @@ const ru = {
   downloadResults: "Скачать результаты",
   badCsv: "Не получилось прочитать CSV: нет нужных колонок или файл пустой.",
   tooManyRows: "В файле больше 200 строк. Разбейте его на части.",
-  status: { succeeded: "готово", failed: "ошибка", stopped: "остановлено", queued: "ждёт", running: "работает" } as Record<string, string>,
+  status: { succeeded: "готово", failed: "ошибка", stopped: "остановлено", queued: "ждёт", waiting: "ждёт", running: "работает" } as Record<string, string>,
   // Insights
   tab: "Аналитика",
   period: "Период",
@@ -173,7 +173,9 @@ const ru = {
   disliked: "Не понравилось",
   onlyErrors: "Только ошибки",
   searchLogs: "Найти в вопросах и ответах",
+  searchRuns: "Найти по входным данным",
   noLogs: "Записей нет.",
+  noRuns: "Запусков пока нет.",
   archivedNote: (from: string, through: string) =>
     `Записи с ${from} по ${through} перенесены в архив, поэтому здесь их нет. Цифры за эти дни в сводке остались.`,
   openArchive: "Открыть архив",
@@ -359,7 +361,7 @@ const en: typeof ru = {
   downloadResults: "Download results",
   badCsv: "Could not read the CSV: the columns are missing or the file is empty.",
   tooManyRows: "The file has more than 200 rows. Split it into parts.",
-  status: { succeeded: "done", failed: "error", stopped: "stopped", queued: "waiting", running: "running" },
+  status: { succeeded: "done", failed: "error", stopped: "stopped", queued: "waiting", waiting: "waiting", running: "running" },
   tab: "Insights",
   period: "Period",
   days: (n) => `${n} days`,
@@ -384,7 +386,9 @@ const en: typeof ru = {
   disliked: "Disliked",
   onlyErrors: "Errors only",
   searchLogs: "Search questions and answers",
+  searchRuns: "Search the inputs",
   noLogs: "No records.",
+  noRuns: "No runs yet.",
   archivedNote: (from: string, through: string) =>
     `Records from ${from} to ${through} were moved to the archive, so they are not listed here. Their numbers are still in the summary.`,
   openArchive: "Open the archive",
