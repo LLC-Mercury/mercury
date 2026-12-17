@@ -65,6 +65,16 @@ func adopt(cmd *exec.Cmd, memMB int) (*tree, error) {
 	return &tree{job: job}, nil
 }
 
+// memoryExit reports whether an exit code is the system's "no memory" status
+// (no memory, commitment limit, quota, insufficient resources).
+func memoryExit(code int) bool {
+	switch uint32(code) {
+	case 0xC0000017, 0xC000012D, 0xC0000044, 0xC000009A:
+		return true
+	}
+	return false
+}
+
 // kill ends every process of the run.
 func (t *tree) kill() {
 	if t == nil || t.job == 0 {

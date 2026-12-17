@@ -252,14 +252,7 @@ func (p *proc) run(done <-chan struct{}, code string, inputs json.RawMessage, ti
 	case p.killed.Load() && !ok:
 		return nil, logs, &Error{CodeUnavailable, "the Python run was cancelled"}
 	case !ok:
-		msg := "the Python process stopped without an answer"
-		if memoryMB > 0 {
-			msg += fmt.Sprintf(" (it probably ran out of memory: the limit is %d MB)", memoryMB)
-		}
-		if s := strings.TrimSpace(p.stderr.String()); s != "" {
-			msg += ": " + s
-		}
-		return nil, logs, &Error{CodeError, msg}
+		return nil, logs, &Error{CodeError, stopMessage(p.exitErr, p.stderr.String(), memoryMB)}
 	}
 	var r replyMsg
 	if err := json.Unmarshal(reply, &r); err != nil {
@@ -272,6 +265,39 @@ func (p *proc) run(done <-chan struct{}, code string, inputs json.RawMessage, ti
 		return nil, logs, &Error{CodeError, "main did not return a dict"}
 	}
 	return r.Outputs, logs, nil
+}
+
+// stopMessage says why a process ended without an answer. It names memory
+// only when there is evidence (the system's out-of-memory exit code or a
+// MemoryError in what the process wrote); a process that was killed from
+// outside, by whatever, is just reported as killed, with the memory limit
+// named as one possible cause.
+func stopMessage(exitErr error, stderr string, memoryMB int) string {
+	stderr = strings.TrimSpace(stderr)
+	var ee *exec.ExitError
+	errors.As(exitErr, &ee)
+	var msg string
+	switch {
+	case (ee != nil && memoryExit(ee.ExitCode())) || strings.Contains(stderr, "MemoryError"):
+		msg = "the Python process ran out of memory"
+		if memoryMB > 0 {
+			msg += fmt.Sprintf(" (the limit is %d MB)", memoryMB)
+		}
+	case ee != nil && ee.ExitCode() == -1:
+		msg = "the Python process was killed (" + ee.Error() + ") and gave no answer"
+		if memoryMB > 0 {
+			msg += fmt.Sprintf("; one possible cause is the memory limit of %d MB", memoryMB)
+		}
+	default:
+		msg = "the Python process stopped without an answer"
+		if ee != nil {
+			msg += " (" + ee.Error() + ")"
+		}
+	}
+	if stderr != "" {
+		msg += ": " + stderr
+	}
+	return msg
 }
 
 // logs reads what the code printed.

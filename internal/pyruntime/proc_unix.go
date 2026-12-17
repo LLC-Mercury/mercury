@@ -27,3 +27,7 @@ func (t *tree) kill() {
 }
 
 func (t *tree) release() { t.kill() }
+
+// memoryExit reports whether an exit code says the process ran out of memory.
+// On Unix nothing does: a process over its limit gets a MemoryError instead.
+func memoryExit(int) bool { return false }

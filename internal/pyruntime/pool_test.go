@@ -145,6 +145,30 @@ func TestPoolProcessGoneAndFolderRemoved(t *testing.T) {
 	})
 }
 
+// A process killed from outside is not blamed on memory without evidence.
+func TestPoolKilledProcessIsNotBlamedOnMemory(t *testing.T) {
+	pl := fakePool(t, PoolConfig{Warm: 0, MaxRuns: 2, MemoryMB: 256})
+	_, _, err := pl.Run(context.Background(), "selfkill", nil, 10*time.Second)
+	if codeOf(err) != CodeError {
+		t.Fatalf("%v", err)
+	}
+	if strings.Contains(err.Error(), "probably") || strings.Contains(err.Error(), "ran out of memory") {
+		t.Fatalf("blamed on memory without evidence: %v", err)
+	}
+}
+
+func TestStopMessage(t *testing.T) {
+	if m := stopMessage(nil, "MemoryError", 256); !strings.Contains(m, "ran out of memory (the limit is 256 MB)") {
+		t.Fatalf("evidence from the process: %q", m)
+	}
+	if m := stopMessage(nil, "", 256); strings.Contains(m, "out of memory") || !strings.Contains(m, "stopped without an answer") {
+		t.Fatalf("no evidence: %q", m)
+	}
+	if m := stopMessage(nil, "boom", 0); m != "the Python process stopped without an answer: boom" {
+		t.Fatalf("stderr: %q", m)
+	}
+}
+
 func TestPoolErrorsAndLogs(t *testing.T) {
 	pl := fakePool(t, PoolConfig{Warm: 0, MaxRuns: 2})
 	_, _, err := pl.Run(context.Background(), "error", nil, 10*time.Second)
