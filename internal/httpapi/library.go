@@ -129,10 +129,31 @@ func (s *Server) deleteLibrary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) searchLibrary(w http.ResponseWriter, r *http.Request) {
-	var q library.Query
-	if err := decodeJSON(r, &q); err != nil {
+	// top_k and min_score are read as pointers: leaving them out means "the
+	// library's setting", but sending 0 for top_k is a mistake to report.
+	var in struct {
+		library.Query
+		TopK     *int     `json:"top_k"`
+		MinScore *float64 `json:"min_score"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
+	}
+	q := in.Query
+	if in.TopK != nil {
+		if *in.TopK < 1 {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]apiError{"error": {Code: "validation", Message: "top_k is at least 1", Field: "top_k", Reason: "invalid"}})
+			return
+		}
+		q.TopK = *in.TopK
+	}
+	if in.MinScore != nil {
+		if *in.MinScore < 0 || *in.MinScore > 1 {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]apiError{"error": {Code: "validation", Message: "min_score is between 0 and 1", Field: "min_score", Reason: "invalid"}})
+			return
+		}
+		q.MinScore = *in.MinScore
 	}
 	res, err := s.d.Library.Search(r.Context(), r.PathValue("orbitID"), accountID(r), []string{r.PathValue("libraryID")}, q)
 	if err != nil {

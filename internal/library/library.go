@@ -986,6 +986,11 @@ func (s *Service) Preview(ctx context.Context, orbitID, libraryID, id, actor str
 	if err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
 		return nil, 0, err
 	}
+	switch set.Mode {
+	case "", ModePlain, ModeParentChild, ModeQA:
+	default:
+		return nil, 0, validation("mode", "invalid", "mode is plain, parent_child or qa")
+	}
 	d, err := s.document(ctx, s.db.R, orbitID, libraryID, id)
 	if err != nil {
 		return nil, 0, err

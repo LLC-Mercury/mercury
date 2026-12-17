@@ -91,4 +91,29 @@ func TestLibrarySearchSettingsAreChecked(t *testing.T) {
 	if resp, body = e.do(t, "POST", libPath+"/search", owner, map[string]any{"query": "x"}); resp.StatusCode != 200 {
 		t.Fatalf("search: %d %v", resp.StatusCode, body)
 	}
+	// Out-of-range numbers are refused; leaving them out follows the library.
+	for field, q := range map[string]map[string]any{
+		"min_score": {"query": "x", "min_score": 1.5},
+		"top_k":     {"query": "x", "top_k": 0},
+	} {
+		if resp, body = e.do(t, "POST", libPath+"/search", owner, q); resp.StatusCode != 422 || body["error"].(map[string]any)["field"] != field {
+			t.Fatalf("sandbox %s: %d %v", field, resp.StatusCode, body)
+		}
+	}
+	for _, q := range []map[string]any{{"query": "x", "min_score": -0.1}, {"query": "x", "top_k": -3}} {
+		if resp, body = e.do(t, "POST", libPath+"/search", owner, q); resp.StatusCode != 422 {
+			t.Fatalf("sandbox %v: %d %v", q, resp.StatusCode, body)
+		}
+	}
+	if resp, body = e.do(t, "POST", libPath+"/search", owner, map[string]any{"query": "x", "top_k": 3, "min_score": 0.5}); resp.StatusCode != 200 {
+		t.Fatalf("search with limits: %d %v", resp.StatusCode, body)
+	}
+	// A chunk preview with an unknown mode is refused too.
+	doc := e.uploadFile(t, libPath+"/documents", owner, "a.txt", "Some text to cut into passages.")
+	if resp, body = e.do(t, "POST", libPath+"/documents/"+doc["id"].(string)+"/preview", owner, map[string]any{"mode": "fuzzy"}); resp.StatusCode != 422 {
+		t.Fatalf("preview mode: %d %v", resp.StatusCode, body)
+	}
+	if resp, body = e.do(t, "POST", libPath+"/documents/"+doc["id"].(string)+"/preview", owner, map[string]any{"mode": "plain"}); resp.StatusCode != 200 {
+		t.Fatalf("preview: %d %v", resp.StatusCode, body)
+	}
 }
