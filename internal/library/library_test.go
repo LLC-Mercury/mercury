@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"math"
@@ -637,5 +638,116 @@ func TestConcurrentSearchesCountHits(t *testing.T) {
 	}
 	if got <= total.Load() {
 		t.Fatalf("Close did not write the pending hits: %d", got)
+	}
+}
+
+// Searches that arrive while a library's in-memory index is being built wait
+// for that build: they must not each read every passage again (after a restart
+// of a big library that was one full scan per client and gigabytes of memory).
+func TestMemIndexLoadsOnce(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	lib, err := e.s.CreateLibrary(ctx, e.orbit, "owner", LibraryInput{Name: "Herd", CredentialID: e.cred, EmbeddingModel: "emb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.upload(t, lib.ID, "a.txt", "Доставка товаров по городу занимает два дня.")
+	e.wait(t, lib.ID)
+
+	var loads atomic.Int32
+	e.s.beforeIndexLoad = func() {
+		loads.Add(1)
+		time.Sleep(100 * time.Millisecond) // a big library takes seconds: let the others pile up
+	}
+	e.s.dropIndex(lib.ID)
+	full, err := e.s.library(ctx, e.orbit, lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ix, err := e.s.memIndex(ctx, full); err != nil || len(ix.ids) == 0 {
+				t.Errorf("index: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := loads.Load(); n != 1 {
+		t.Fatalf("the index was read from the database %d times by 16 concurrent searches, want 1", n)
+	}
+}
+
+// In a big library a query's common words are not scored: the word index
+// would score every passage that has one of them (half a second per search on
+// a million passages). The rarest word of the query always stays.
+func TestWordSearchDropsCommonStems(t *testing.T) {
+	old := wordScanBudget
+	wordScanBudget = 5
+	t.Cleanup(func() { wordScanBudget = old })
+
+	e := setup(t)
+	ctx := context.Background()
+	lib, err := e.s.CreateLibrary(ctx, e.orbit, "owner", LibraryInput{Name: "Common", CredentialID: e.cred, EmbeddingModel: "emb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		e.upload(t, lib.ID, fmt.Sprintf("common%02d.txt", i), "Доставка товаров по городу занимает два дня.")
+	}
+	e.upload(t, lib.ID, "rare.txt", "Доставка дирижаблем и ракетой в Антарктиду.")
+	e.wait(t, lib.ID)
+	if e.db.PG() {
+		e.db.W.Exec(`ANALYZE passages_fts`) // the entry counts are planner estimates
+	}
+
+	find := func(total int) int {
+		cands := map[int64]*Hit{}
+		if err := e.s.wordCandidates(ctx, []string{lib.ID}, "доставка дирижабль", 100, cands, nil, total); err != nil {
+			t.Fatal(err)
+		}
+		return len(cands)
+	}
+	if n := find(0); n != 21 {
+		t.Fatalf("without the budget (total unknown) %d passages match, want 21", n)
+	}
+	if n := find(100); n != 1 {
+		t.Fatalf("with the budget %d passages match, want only the one with the rare word", n)
+	}
+	if n := find(3); n != 21 { // a library smaller than the budget is searched whole
+		t.Fatalf("small library: %d passages match, want 21", n)
+	}
+}
+
+// A document's passages are written in one long transaction; other work on
+// the library's row (here a commit of its index version) must not make it fail.
+// On PostgreSQL under SERIALIZABLE the transaction used to update that row
+// itself, so every concurrent commit to it ended in 40001 until the attempts
+// ran out and the document was left in "error": with 8 workers indexing 135
+// documents of one library, 3 of them were.
+func TestIndexingSurvivesCommitsToLibraryRow(t *testing.T) {
+	e := setup(t)
+	if !e.db.PG() {
+		t.Skip("PostgreSQL only: SQLite has one writer, nothing runs beside the transaction")
+	}
+	ctx := context.Background()
+	lib, err := e.s.CreateLibrary(ctx, e.orbit, "owner", LibraryInput{Name: "Row", CredentialID: e.cred, EmbeddingModel: "emb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.upload(t, lib.ID, "first.txt", delivery)
+	e.wait(t, lib.ID) // the first document fixes the dimensions
+	e.s.inWriteTx = func() {
+		if _, err := e.db.W.Exec(`UPDATE libraries SET index_version = index_version + 1 WHERE id = ?`, lib.ID); err != nil {
+			t.Error(err)
+		}
+	}
+	e.upload(t, lib.ID, "second.txt", returns)
+	for _, d := range e.wait(t, lib.ID) {
+		if d.Status != "ready" {
+			t.Errorf("%s: status %s: %s", d.Name, d.Status, d.Error)
+		}
 	}
 }

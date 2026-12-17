@@ -354,18 +354,26 @@ func (s *Service) remember(ctx context.Context, orbitID, key string, batch []pas
 func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, rows []passageRow, parents []Chunk, dims int) error {
 	libTerm := libraryTerm(lib.ID)
 	now := s.opt.Now().UnixMilli()
-	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
-		var gen int64
-		var status string
-		err := tx.QueryRowContext(ctx, `SELECT generation, status FROM documents WHERE id = ?`, d.ID).Scan(&gen, &status)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && (gen != d.generation || status == "paused")) {
-			return errStale
-		}
+	// READ COMMITTED on PostgreSQL: under SERIALIZABLE the workers writing
+	// different documents of one library failed each other with 40001 through
+	// predicate locks on the passages indexes (135 documents: 740 repeats of
+	// whole transactions, 2 documents left in "error"). Writing one document is
+	// safe without it: the guarded update below takes the document's row lock,
+	// so a pause, reindex or delete waits for this transaction, and only this
+	// transaction writes the document's passages.
+	err := s.db.TxCommitted(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE documents SET updated_at = ? WHERE id = ? AND generation = ? AND status <> 'paused'`, now, d.ID, d.generation)
 		if err != nil {
 			return err
 		}
-		if lib.Semantic() {
-			// The first document fixes the library's dimensions.
+		if n, _ := res.RowsAffected(); n == 0 {
+			return errStale
+		}
+		if lib.Semantic() && lib.Dims == 0 {
+			// The first document fixes the library's dimensions. Later ones
+			// were embedded to the same size already (embedRows checks), and
+			// must not write the library's row: under SERIALIZABLE any
+			// concurrent commit to it fails this long transaction.
 			res, err := tx.ExecContext(ctx, `UPDATE libraries SET dims = ? WHERE id = ? AND (dims = 0 OR dims = ?)`, dims, lib.ID, dims)
 			if err != nil {
 				return err
@@ -408,12 +416,23 @@ func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, 
 		if _, err := tx.ExecContext(ctx, `UPDATE documents SET status = 'ready', error = '', done = passages, pipeline_version = ?, updated_at = ? WHERE id = ?`, d.pipeVer, now, d.ID); err != nil {
 			return err
 		}
-		return bumpIndex(ctx, tx, lib.ID)
+		if s.inWriteTx != nil {
+			s.inWriteTx()
+		}
+		return nil
 	})
-	if err == nil {
-		s.notifyDocument(ctx, d)
+	if err != nil {
+		return err
 	}
-	return err
+	// The index version moves after the passages are in, in a short transaction
+	// of its own: every document of a library bumps the same row, and inside
+	// the long one above, workers finishing together failed each other with
+	// 40001 (on 100k passages, 3 documents of 135 stayed in "error").
+	if err := s.db.TxCommitted(ctx, func(tx *sql.Tx) error { return bumpIndex(ctx, tx, lib.ID) }); err != nil {
+		return err
+	}
+	s.notifyDocument(ctx, d)
+	return nil
 }
 
 func nullBytes(b []byte) any {

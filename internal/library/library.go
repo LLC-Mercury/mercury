@@ -99,7 +99,11 @@ type Service struct {
 
 	mu      sync.Mutex
 	indexes map[string]*memIndex
-	queries sync.Map // query embedding cache: key -> []float32
+	// indexLoads serializes rebuilding a library's in-memory index.
+	indexLoads      map[string]*sync.Mutex
+	inWriteTx       func()   // test hook: runs inside the transaction that writes a document's passages
+	beforeIndexLoad func()   // test hook: runs before an index is read from the database
+	queries         sync.Map // query embedding cache: key -> []float32
 
 	src *SourceOptions   // nil until EnableSources: no website or Notion sources
 	ext *externalOptions // nil until EnableSources: no external knowledge

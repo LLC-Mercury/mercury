@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -26,6 +27,8 @@ type mockModel struct {
 	chat    atomic.Int64
 	embed   atomic.Int64
 	started time.Time
+	words   sync.Map
+	wordN   atomic.Int64
 }
 
 func (m *mockModel) handler() http.Handler {
@@ -128,12 +131,9 @@ func (m *mockModel) embeddings(w http.ResponseWriter, r *http.Request) {
 		vec := make([]float64, m.Dims)
 		for _, word := range strings.Fields(strings.ToLower(t)) {
 			tokens++
-			h := fnv.New64a()
-			h.Write([]byte(word))
-			s := h.Sum64()
-			for d := range vec {
-				s = s*6364136223846793005 + 1442695040888963407
-				vec[d] += float64(int64(s>>33)%2001-1000) / 1000
+			wv := m.wordVec(word)
+			for d, x := range wv {
+				vec[d] += x
 			}
 		}
 		var n float64
@@ -152,6 +152,27 @@ func (m *mockModel) embeddings(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"object": "list", "model": in.Model, "data": data,
 		"usage": map[string]int{"prompt_tokens": tokens, "total_tokens": tokens}})
+}
+
+// wordVec is a word's fixed pseudo-random direction, computed once per word.
+func (m *mockModel) wordVec(word string) []float64 {
+	if v, ok := m.words.Load(word); ok {
+		return v.([]float64)
+	}
+	h := fnv.New64a()
+	h.Write([]byte(word))
+	s := h.Sum64()
+	v := make([]float64, m.Dims)
+	for d := range v {
+		s = s*6364136223846793005 + 1442695040888963407
+		v[d] = float64(int64(s>>33)%2001-1000) / 1000
+	}
+	if m.wordN.Add(1) > 200000 { // bound the cache: ~1.6 MB per 1000 words at 200 dims
+		m.words.Clear()
+		m.wordN.Store(0)
+	}
+	m.words.Store(word, v)
+	return v
 }
 
 func (m *mockModel) bind(fs *flag.FlagSet) {
