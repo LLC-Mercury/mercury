@@ -525,6 +525,21 @@ func TestRecoverStuckDocuments(t *testing.T) {
 	old := time.Now().Add(-time.Hour).UnixMilli()
 	stick := func() {
 		t.Helper()
+		// A document is ready a moment before its job is closed: marking the
+		// job failed before that would be overwritten by the closing job.
+		for deadline := time.Now().Add(10 * time.Second); ; {
+			var busy int
+			if err := e.db.R.QueryRow(`SELECT COUNT(*) FROM jobs WHERE kind = ? AND status IN ('queued', 'running')`, JobIndex).Scan(&busy); err != nil {
+				t.Fatal(err)
+			}
+			if busy == 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("index jobs did not finish")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 		if _, err := e.db.W.Exec(`UPDATE documents SET status = 'embedding', updated_at = ? WHERE id = ?`, old, d.ID); err != nil {
 			t.Fatal(err)
 		}
