@@ -4,6 +4,7 @@ package main
 //
 //	loadgen kb build  -mercury URL -mock-url URL -out fixture.json -docs 200 -doc-kb 1000 [-pdf-pages 200]
 //	loadgen kb search -mercury URL -fixture fixture.json [-pid N] [-conc 1,8,32] [-dur 20s]
+//	loadgen kb update -fixture fixture.json [-rounds 10] [-clients 4]
 //
 // build registers a person, adds a provider that points at the mock model, creates
 // a library, uploads generated documents (Russian and English prose, optionally
@@ -29,7 +30,7 @@ import (
 
 func kbMain(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: loadgen kb build|search [flags]")
+		fmt.Fprintln(os.Stderr, "usage: loadgen kb build|search|update [flags]")
 		os.Exit(2)
 	}
 	switch args[0] {
@@ -37,8 +38,10 @@ func kbMain(args []string) {
 		kbBuild(args[1:])
 	case "search":
 		kbSearch(args[1:])
+	case "update":
+		kbUpdate(args[1:])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: loadgen kb build|search [flags]")
+		fmt.Fprintln(os.Stderr, "usage: loadgen kb build|search|update [flags]")
 		os.Exit(2)
 	}
 }

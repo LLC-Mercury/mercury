@@ -35,6 +35,8 @@ type scope struct {
 	docs     []string
 	docsJSON string
 	passages map[int64]bool // loaded when the meaning pass needs it
+	count    int            // passages the documents hold (their own counters)
+	idsJSON  string         // the passage IDs as a JSON array, for a small scope; see wordClause
 }
 
 // scope resolves a filter to the documents it allows; nil means no filter.
@@ -47,7 +49,7 @@ func (s *Service) scope(ctx context.Context, libs []*Library, f *meta.Filter) (*
 	}
 	where, args := filterSQL(f, s.db.PG())
 	libsJSON, _ := json.Marshal(libraryIDsOf(libs))
-	rows, err := s.db.R.QueryContext(ctx, `SELECT d.id FROM documents d
+	rows, err := s.db.R.QueryContext(ctx, `SELECT d.id, d.passages FROM documents d
 		WHERE d.library_id IN (SELECT value FROM json_each(?)) AND d.enabled = 1 AND (`+where+`)`,
 		append([]any{string(libsJSON)}, args...)...)
 	if err != nil {
@@ -57,10 +59,12 @@ func (s *Service) scope(ctx context.Context, libs []*Library, f *meta.Filter) (*
 	sc := &scope{docs: []string{}}
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
 			return nil, err
 		}
 		sc.docs = append(sc.docs, id)
+		sc.count += n
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -73,18 +77,57 @@ func (s *Service) scope(ctx context.Context, libs []*Library, f *meta.Filter) (*
 // none reports whether the filter left no documents.
 func (sc *scope) none() bool { return sc != nil && len(sc.docs) == 0 }
 
-// wordClause restricts the word index query to the allowed documents.
-func (sc *scope) wordClause() (string, []any) {
+// smallScope is how many passages a filter may allow for the word pass to
+// name them one by one (PostgreSQL).
+const smallScope = 20000
+
+// wordClause restricts the word index query to the allowed documents. On
+// PostgreSQL a small scope is given as passage IDs: with the documents as the
+// parameter the cached generic plan walked the index of the query's word (every
+// passage of the library holding it) and tested each against the documents,
+// 0.7 s for one document of 1350 on a million passages; with the IDs the
+// planner looks up just those rows.
+func (sc *scope) wordClause(ctx context.Context, s *Service) (string, []any, error) {
 	if sc == nil {
-		return "", nil
+		return "", nil, nil
 	}
-	return ` AND rowid IN (SELECT p.id FROM passages p WHERE p.document_id IN (SELECT value FROM json_each(?)))`, []any{sc.docsJSON}
+	if s.db.PG() && sc.count <= smallScope {
+		if sc.idsJSON == "" {
+			rows, err := s.db.R.QueryContext(ctx, `SELECT p.id FROM passages p WHERE p.document_id IN (SELECT value FROM json_each(?))`, sc.docsJSON)
+			if err != nil {
+				return "", nil, err
+			}
+			ids := []int64{}
+			for rows.Next() {
+				var id int64
+				if err := rows.Scan(&id); err != nil {
+					rows.Close()
+					return "", nil, err
+				}
+				ids = append(ids, id)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return "", nil, err
+			}
+			b, _ := json.Marshal(ids)
+			sc.idsJSON = string(b)
+		}
+		return ` AND rowid IN (SELECT CAST(value AS BIGINT) FROM json_each(?))`, []any{sc.idsJSON}, nil
+	}
+	return ` AND rowid IN (SELECT p.id FROM passages p WHERE p.document_id IN (SELECT value FROM json_each(?)))`, []any{sc.docsJSON}, nil
 }
 
 // nearest is ix.nearest over the allowed passages only.
 func (sc *scope) nearest(ctx context.Context, s *Service, ix *memIndex, q []uint64, n int) ([]int64, error) {
 	if sc == nil {
 		return ix.nearest(q, n), nil
+	}
+	if ix.doc != nil && ix.docs != nil {
+		// The index knows each entry's document: no need to read the passages
+		// of the allowed documents from the table (random reads, seconds on
+		// a million passages in PostgreSQL).
+		return ix.nearestInDocs(q, n, ix.docs.allowed(sc.docs)), nil
 	}
 	if sc.passages == nil {
 		rows, err := s.db.R.QueryContext(ctx, `SELECT p.id FROM passages p WHERE p.document_id IN (SELECT value FROM json_each(?))`, sc.docsJSON)
@@ -106,6 +149,48 @@ func (sc *scope) nearest(ctx context.Context, s *Service, ix *memIndex, q []uint
 		}
 	}
 	return ix.nearestAmong(q, n, sc.passages), nil
+}
+
+// nearestInDocs is nearest restricted to the documents marked in allow.
+func (ix *memIndex) nearestInDocs(q []uint64, n int, allow []bool) []int64 {
+	if n <= 0 {
+		return nil
+	}
+	type cand struct {
+		id int64
+		d  uint16
+	}
+	var cands []cand
+	counts := make([]int, ix.words*64+1)
+	for i, doc := range ix.doc {
+		if int(doc) >= len(allow) || !allow[doc] {
+			continue
+		}
+		d := hamming(ix.bits[i*ix.words:(i+1)*ix.words], q)
+		cands = append(cands, cand{ix.ids[i], uint16(d)})
+		counts[d]++
+	}
+	if len(cands) <= n {
+		out := make([]int64, len(cands))
+		for i, c := range cands {
+			out[i] = c.id
+		}
+		return out
+	}
+	cut, acc := 0, 0
+	for ; cut < len(counts); cut++ {
+		acc += counts[cut]
+		if acc >= n {
+			break
+		}
+	}
+	out := make([]int64, 0, acc)
+	for _, c := range cands {
+		if int(c.d) <= cut {
+			out = append(out, c.id)
+		}
+	}
+	return out
 }
 
 // nearestAmong is nearest restricted to the passages in allow.

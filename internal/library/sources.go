@@ -629,8 +629,14 @@ func (s *Service) DeleteSource(ctx context.Context, orbitID, libraryID, id, acto
 		if n, _ := res.RowsAffected(); n == 0 {
 			return identity.ErrNotFound
 		}
-		if err := bumpIndex(ctx, tx, libraryID); err != nil {
-			return err
+		ids := make([]string, len(docs))
+		for i, g := range docs {
+			ids[i] = g.id
+		}
+		if len(ids) > 0 { // no documents: no passages changed
+			if err := bumpIndex(ctx, tx, libraryID, ids...); err != nil {
+				return err
+			}
 		}
 		return audit(ctx, tx, orbitID, actor, "library.source.delete", id, now)
 	})
@@ -1214,7 +1220,11 @@ func (r *syncRun) removeGone(ctx context.Context) error {
 				return err
 			}
 		}
-		return bumpIndex(ctx, tx, r.src.LibraryID)
+		ids := make([]string, len(list))
+		for i, g := range list {
+			ids[i] = g.id
+		}
+		return bumpIndex(ctx, tx, r.src.LibraryID, ids...)
 	})
 	if err != nil {
 		return err

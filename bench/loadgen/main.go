@@ -28,6 +28,6 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: loadgen mock [flags] | loadgen bench [flags] | loadgen kb build|search [flags]   (-h after the command lists flags)")
+	fmt.Fprintln(os.Stderr, "usage: loadgen mock [flags] | loadgen bench [flags] | loadgen kb build|search|update [flags]   (-h after the command lists flags)")
 	os.Exit(2)
 }

@@ -3,13 +3,11 @@ package library
 import (
 	"context"
 	"database/sql"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -17,90 +15,6 @@ import (
 	"mercury/internal/library/meta"
 	"mercury/internal/llm"
 )
-
-// memIndex holds a library's sign bits in memory for the first search pass.
-type memIndex struct {
-	version int64
-	words   int
-	ids     []int64
-	bits    []uint64
-}
-
-func (s *Service) dropIndex(libraryID string) {
-	s.mu.Lock()
-	delete(s.indexes, libraryID)
-	s.mu.Unlock()
-}
-
-// memIndex returns the library's in-memory index, rebuilding it when the
-// stored version moved (any process may have changed the passages). One
-// rebuild runs at a time per library: searches that arrive meanwhile wait for
-// it and share the result, instead of each reading every passage again (with
-// 1M passages that was 32 parallel scans and 1.4 GB of memory after a restart).
-func (s *Service) memIndex(ctx context.Context, lib *Library) (*memIndex, error) {
-	s.mu.Lock()
-	ix := s.indexes[lib.ID]
-	s.mu.Unlock()
-	if ix != nil && ix.version >= lib.indexVersion {
-		return ix, nil
-	}
-	s.mu.Lock()
-	lock := s.indexLoads[lib.ID]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		if s.indexLoads == nil {
-			s.indexLoads = map[string]*sync.Mutex{}
-		}
-		s.indexLoads[lib.ID] = lock
-	}
-	s.mu.Unlock()
-	lock.Lock()
-	defer lock.Unlock()
-	s.mu.Lock()
-	ix = s.indexes[lib.ID]
-	s.mu.Unlock()
-	if ix != nil && ix.version >= lib.indexVersion {
-		return ix, nil // another search built it while this one waited
-	}
-	if s.beforeIndexLoad != nil {
-		s.beforeIndexLoad()
-	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT p.id, p.bits FROM passages p JOIN documents d ON d.id = p.document_id
-		WHERE p.library_id = ? AND p.enabled = 1 AND d.enabled = 1 AND p.bits IS NOT NULL`, lib.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ix = &memIndex{version: lib.indexVersion, words: (lib.Dims + 63) / 64}
-	if n := lib.Passages; n > 0 {
-		// Room for every passage up front: growing by appends held two copies
-		// at once and left garbage per row, 1M passages peaked at 425 MB for a
-		// 104 MB index.
-		ix.ids = make([]int64, 0, n+n/50)
-		ix.bits = make([]uint64, 0, (n+n/50)*ix.words)
-	}
-	for rows.Next() {
-		var id int64
-		var b []byte
-		if err := rows.Scan(&id, &b); err != nil {
-			return nil, err
-		}
-		if len(b) != ix.words*8 {
-			continue
-		}
-		ix.ids = append(ix.ids, id)
-		for i := 0; i < len(b); i += 8 {
-			ix.bits = append(ix.bits, binary.LittleEndian.Uint64(b[i:]))
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	s.indexes[lib.ID] = ix
-	s.mu.Unlock()
-	return ix, nil
-}
 
 // nearest returns up to n passage IDs with the fewest differing sign bits.
 // Distances are bounded by the dimension count, so a counting pass finds
@@ -535,9 +449,11 @@ func (s *Service) dropCommonStems(ctx context.Context, stems []string, total int
 // relative to the best match.
 func (s *Service) wordCandidates(ctx context.Context, libraryIDs []string, text string, limit int, cands map[int64]*Hit, sc *scope, total int) error {
 	stems := s.dropCommonStems(ctx, queryStems(text), total)
-	within, args := sc.wordClause()
+	within, args, err := sc.wordClause(ctx, s)
+	if err != nil {
+		return err
+	}
 	var rows *sql.Rows
-	var err error
 	if s.db.PG() {
 		// ts_rank (negated, so the best match is the lowest as with bm25) of the
 		// words alone: the library marker is in every row of the library.
@@ -763,7 +679,7 @@ func (s *Service) UpdatePassage(ctx context.Context, orbitID, libraryID, documen
 			WHERE id = ?`, documentID, s.opt.Now().UnixMilli(), documentID); err != nil {
 			return err
 		}
-		return bumpIndex(ctx, tx, libraryID)
+		return bumpIndex(ctx, tx, libraryID, documentID)
 	})
 	if err != nil {
 		return nil, err

@@ -100,10 +100,11 @@ type Service struct {
 	mu      sync.Mutex
 	indexes map[string]*memIndex
 	// indexLoads serializes rebuilding a library's in-memory index.
-	indexLoads      map[string]*sync.Mutex
-	inWriteTx       func()   // test hook: runs inside the transaction that writes a document's passages
-	beforeIndexLoad func()   // test hook: runs before an index is read from the database
-	queries         sync.Map // query embedding cache: key -> []float32
+	indexLoads      map[string]*indexLoad
+	inWriteTx       func()         // test hook: runs inside the transaction that writes a document's passages
+	beforeIndexLoad func()         // test hook: runs before an index is read from the database
+	queries         sync.Map       // query embedding cache: key -> []float32
+	refreshes       sync.WaitGroup // background index updates
 
 	src *SourceOptions   // nil until EnableSources: no website or Notion sources
 	ext *externalOptions // nil until EnableSources: no external knowledge
@@ -930,7 +931,7 @@ func (s *Service) DocumentAction(ctx context.Context, orbitID, libraryID, id, ac
 			if _, err := tx.ExecContext(ctx, `UPDATE documents SET enabled = ?, updated_at = ? WHERE id = ?`, action == "enable", now, id); err != nil {
 				return err
 			}
-			return bumpIndex(ctx, tx, libraryID)
+			return bumpIndex(ctx, tx, libraryID, id)
 		})
 	default:
 		return nil, validation("action", "invalid", "unknown action")
@@ -969,7 +970,7 @@ func (s *Service) DeleteDocument(ctx context.Context, orbitID, libraryID, id, ac
 		if _, err := tx.ExecContext(ctx, `DELETE FROM documents WHERE id = ?`, id); err != nil {
 			return err
 		}
-		return bumpIndex(ctx, tx, libraryID)
+		return bumpIndex(ctx, tx, libraryID, id)
 	})
 	if err != nil {
 		return err
@@ -979,9 +980,36 @@ func (s *Service) DeleteDocument(ctx context.Context, orbitID, libraryID, id, ac
 	return nil
 }
 
-func bumpIndex(ctx context.Context, tx *sql.Tx, libraryID string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE libraries SET index_version = index_version + 1 WHERE id = ?`, libraryID)
-	return err
+// changeLogKeep is how many index versions of a library keep their rows in
+// library_changes. A process whose index is older than that rebuilds it whole.
+const changeLogKeep = 20000
+
+// bumpIndex moves the library's index version and logs which documents
+// changed in it (see library_changes). Called with no documents it marks the
+// version "anything may have changed". The version row is locked until the
+// transaction ends, so the log has no gaps in commit order.
+func bumpIndex(ctx context.Context, tx *sql.Tx, libraryID string, documentIDs ...string) error {
+	var version int64
+	if err := tx.QueryRowContext(ctx, `UPDATE libraries SET index_version = index_version + 1 WHERE id = ? RETURNING index_version`, libraryID).Scan(&version); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // the library is gone
+		}
+		return err
+	}
+	if len(documentIDs) == 0 {
+		documentIDs = []string{""}
+	}
+	for _, id := range documentIDs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO library_changes(library_id, version, document_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, libraryID, version, id); err != nil {
+			return err
+		}
+	}
+	if version > changeLogKeep {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM library_changes WHERE library_id = ? AND version <= ?`, libraryID, version-changeLogKeep); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Preview cuts a stored document with the given settings without saving,
