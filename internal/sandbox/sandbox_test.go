@@ -20,6 +20,9 @@ func newBox(t *testing.T) *Sandbox {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The first run compiles the module (0.4 s; many seconds under the race
+	// detector, longer than a run's own time limit), so it happens here.
+	s.Warm()
 	return s
 }
 

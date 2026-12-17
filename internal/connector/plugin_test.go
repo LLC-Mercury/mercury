@@ -15,11 +15,13 @@ import (
 
 	"mercury/internal/egress"
 	"mercury/internal/identity"
+	"mercury/internal/testenv"
 )
 
 // The sample plugins are built by plugins/build.sh and committed.
 func sample(t *testing.T, name string) []byte {
 	t.Helper()
+	testenv.SkipWasmUnderRace(t) // loading a 4 MB plugin runs past the 10 s plugin limit
 	b, err := os.ReadFile(filepath.Join("..", "..", "plugins", "examples", name, name+".wasm"))
 	if err != nil {
 		t.Skipf("sample plugin %s is not built: %v", name, err)

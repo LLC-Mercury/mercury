@@ -17,9 +17,11 @@ import (
 	"mercury/internal/egress"
 	"mercury/internal/secrets"
 	"mercury/internal/store"
+	"mercury/internal/testenv"
 )
 
 func TestPluginUploadCreateTry(t *testing.T) {
+	testenv.SkipWasmUnderRace(t)
 	wasm, err := os.ReadFile(filepath.Join("..", "..", "plugins", "examples", "texttools", "texttools.wasm"))
 	if err != nil {
 		t.Skip("sample plugin is not built")

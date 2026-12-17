@@ -16,6 +16,7 @@ import (
 	"mercury/internal/connector"
 	"mercury/internal/egress"
 	"mercury/internal/secrets"
+	"mercury/internal/testenv"
 )
 
 type pluginEnv struct {
@@ -27,6 +28,7 @@ type pluginEnv struct {
 
 func newPluginEnv(t *testing.T) *pluginEnv {
 	t.Helper()
+	testenv.SkipWasmUnderRace(t)
 	wasm, err := os.ReadFile(filepath.Join("..", "..", "plugins", "examples", "extismtest", "extismtest.wasm"))
 	if err != nil {
 		t.Skip("sample plugin is not built")

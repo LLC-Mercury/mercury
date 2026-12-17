@@ -23,6 +23,7 @@ import (
 	"mercury/internal/flow"
 	"mercury/internal/marketplace"
 	"mercury/internal/secrets"
+	"mercury/internal/testenv"
 )
 
 const specDoc = `{"openapi":"3.0.0","info":{"title":"Pets","version":"1"},"servers":[{"url":"http://pets.invalid"}],
@@ -41,6 +42,7 @@ type marketEnv struct {
 
 func newMarketEnv(t *testing.T, tamper bool) *marketEnv {
 	t.Helper()
+	testenv.SkipWasmUnderRace(t)
 	me := &marketEnv{files: map[string][]byte{}}
 	me.now.Store(time.Now().UnixMilli())
 	texttools, err := os.ReadFile(filepath.Join("..", "..", "plugins", "examples", "texttools", "texttools.wasm"))

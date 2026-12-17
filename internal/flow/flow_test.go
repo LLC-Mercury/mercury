@@ -149,6 +149,11 @@ func setupWith(t *testing.T, o Options) (*Service, *fakeServices, *store.DB) {
 			return
 		}
 		sharedBox.box, sharedBox.err = sandbox.New(dir, 4)
+		if sharedBox.err == nil {
+			// Compiling the module on the first run takes longer than a Code
+			// step's time limit under the race detector.
+			sharedBox.box.Warm()
+		}
 	})
 	if sharedBox.err != nil {
 		t.Fatal(sharedBox.err)
