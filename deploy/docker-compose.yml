@@ -9,7 +9,8 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    image: mercury:local
+    # MERCURY_IMAGE=ghcr.io/llc-mercury/mercury:latest docker compose ... pull, then up -d --no-build: the ready image instead of a local build.
+    image: ${MERCURY_IMAGE:-mercury:local}
     # Mercury is not PID 1: processes left by a killed Python step are reaped (docs/python.md).
     init: true
     restart: unless-stopped

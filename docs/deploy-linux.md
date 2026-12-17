@@ -1,11 +1,41 @@
 # Mercury на Linux-сервере
 
-Mercury — один бинарник. Есть два способа поставить его на сервер:
+Mercury — один бинарник. Есть два способа поставить его на сервер (готовые сборки — в разделе «Установка из релиза» ниже):
 
 1. **Docker Compose**: Mercury и PostgreSQL одним файлом. Проще всего.
 2. **Один бинарник под systemd**: SQLite по умолчанию, PostgreSQL по желанию.
 
 В обоих случаях Mercury слушает только локальный адрес, а наружу его выставляет обратный прокси с HTTPS (раздел ниже).
+
+## Установка из релиза
+
+Готовые сборки лежат на странице [Releases](https://github.com/LLC-Mercury/mercury/releases): бинарники для Linux (amd64 и arm64) и образ Docker. Версия называется `vX.Y.Z`; теги с дефисом (`v0.2.0-rc1`) — предварительные.
+
+Бинарники. Выберите архив под архитектуру сервера (`uname -m`: `x86_64` — это amd64, `aarch64` — arm64):
+
+```sh
+V=v0.1.0   # нужная версия
+curl -fLO https://github.com/LLC-Mercury/mercury/releases/download/$V/mercury_${V}_linux_amd64.tar.gz
+curl -fLO https://github.com/LLC-Mercury/mercury/releases/download/$V/SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing
+# по желанию: проверка подписи сборки (нужен gh)
+gh attestation verify mercury_${V}_linux_amd64.tar.gz --repo LLC-Mercury/mercury
+tar -xzf mercury_${V}_linux_amd64.tar.gz && cd mercury_${V}_linux_amd64
+sudo install -m 0755 mercury mercuryctl /usr/local/bin/
+mercury version
+```
+
+В архиве рядом лежат `deploy/mercury.service`, `deploy/mercury.env.example` и эта инструкция. Дальше идите по шагам [способа 2](#способ-2-один-бинарник-под-systemd), начиная с создания пользователя: собирать бинарник самому не нужно.
+
+Образ Docker. Готовый образ — `ghcr.io/llc-mercury/mercury:<версия>` (или `:latest`, он указывает на последний стабильный релиз), для amd64 и arm64. Чтобы взять его вместо локальной сборки, в Compose задайте `MERCURY_IMAGE`:
+
+```sh
+export MERCURY_IMAGE=ghcr.io/llc-mercury/mercury:v0.1.0
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env pull mercury
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --no-build
+```
+
+Без `MERCURY_IMAGE` Compose собирает образ `mercury:local` из исходников, как в способе 1. Версию запущенного сервера показывает `mercury version` (в образе: `docker compose ... exec mercury /mercury version`) и поле `version` в `GET /api/v1/meta`.
 
 ## Что нужно знать заранее
 
@@ -52,7 +82,7 @@ Mercury в контейнере работает не от root, а от пол�
 
 ## Способ 2. Один бинарник под systemd
 
-1. Скачайте или соберите бинарник (`CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o mercury ./cmd/mercury`) и положите его в `/usr/local/bin/mercury`.
+1. Скачайте бинарник из релиза (раздел выше) или соберите его (`CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o mercury ./cmd/mercury`) и положите его в `/usr/local/bin/mercury`.
 2. Создайте пользователя и настройки:
 
 ```sh
@@ -213,6 +243,8 @@ Docker Compose:
 git pull
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
 ```
+
+С готовым образом: поменяйте версию в `MERCURY_IMAGE`, выполните `pull mercury` и `up -d --no-build`, как в разделе «Установка из релиза».
 
 Миграции базы Mercury выполняет при старте сам. Перед обновлением сделайте копию базы. Откат на старую версию после миграции не поддерживается: возвращайтесь через копию.
 

@@ -232,6 +232,8 @@ go build -o bin/mercury.exe ./cmd/mercury
 
 **На сервере в Docker** (Mercury и PostgreSQL одним файлом): скопируйте `deploy/.env.example` в `deploy/.env`, заполните адрес, мастер-ключ и пароль базы и запустите `docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build`. В файле уже заданы `init: true` (нужно встроенному Python) и `shm_size: 1gb` для PostgreSQL (без этого параллельный поиск по словам на большой базе падает, см. [docs/benchmarks.md](docs/benchmarks.md)). Mercury слушает 127.0.0.1:8080; снаружи поставьте перед ним прокси с HTTPS и задайте `MERCURY_TRUST_PROXY=true`.
 
+**Релизы:** бинарники для Linux (amd64, arm64) с `SHA256SUMS` лежат на странице [Releases](https://github.com/LLC-Mercury/mercury/releases), образ Docker — `ghcr.io/llc-mercury/mercury` (`:latest` или `:vX.Y.Z`). Как поставить: [docs/deploy-linux.md](docs/deploy-linux.md).
+
 Подробно про сервер на Linux (Docker Compose, systemd, прокси с HTTPS, резервные копии, обновление): [docs/deploy-linux.md](docs/deploy-linux.md).
 
 Разработка интерфейса с горячей перезагрузкой: запустите бинарник, затем выполните `npm run dev` в `web/` и откройте http://localhost:5173. Запросы к `/api` проксируются на :8080.

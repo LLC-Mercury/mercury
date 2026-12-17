@@ -1,0 +1,212 @@
+name: release
+
+# Tag push (v*): build, publish the image to GHCR and create a GitHub Release.
+# Manual run (workflow_dispatch): a dry run. Everything is built and uploaded as workflow artifacts; no release, no image push.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/llc-mercury/mercury
+
+jobs:
+  binaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Version
+        id: ver
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            V="$REF_NAME"
+          else
+            V="v0.0.0-dryrun-${SHA::7}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Version: $V"
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the web console
+        run: cd web && npm ci && npm run build
+      - name: Build and package
+        env:
+          V: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            name="mercury_${V}_linux_${arch}"
+            mkdir -p "stage/$name/deploy" "stage/$name/docs"
+            for cmd in mercury mercuryctl; do
+              CGO_ENABLED=0 GOOS=linux GOARCH=$arch \
+                go build -trimpath -ldflags "-s -w -X main.version=$V" -o "stage/$name/$cmd" "./cmd/$cmd"
+            done
+            cp README.md "stage/$name/"
+            cp deploy/mercury.service deploy/mercury.env.example "stage/$name/deploy/"
+            cp docs/deploy-linux.md "stage/$name/docs/"
+            if [ -f LICENSE ]; then cp LICENSE "stage/$name/"; fi
+            tar -C stage -czf "dist/$name.tar.gz" "$name"
+          done
+          cd dist
+          sha256sum ./*.tar.gz | sed 's# \./# #' > SHA256SUMS
+          cat SHA256SUMS
+      - name: Smoke check
+        env:
+          V: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            name="mercury_${V}_linux_${arch}"
+            listing=$(tar -tzf "dist/$name.tar.gz")
+            for f in mercury mercuryctl README.md deploy/mercury.service deploy/mercury.env.example docs/deploy-linux.md; do
+              echo "$listing" | grep -qx "$name/$f" || { echo "missing $f in $arch tarball"; exit 1; }
+            done
+          done
+          (cd dist && sha256sum -c SHA256SUMS)
+          tar -xzf "dist/mercury_${V}_linux_amd64.tar.gz" -C "$RUNNER_TEMP"
+          bin="$RUNNER_TEMP/mercury_${V}_linux_amd64"
+          out=$("$bin/mercury" version)
+          [ "$out" = "mercury $V" ] || { echo "unexpected: $out"; exit 1; }
+          out=$("$bin/mercuryctl" version)
+          [ "$out" = "mercuryctl $V" ] || { echo "unexpected: $out"; exit 1; }
+      - name: Attest build provenance
+        if: github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binaries
+          path: dist/*
+          if-no-files-found: error
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: binaries
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          # A dry run has no tag: give metadata-action a semver-shaped one.
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.binaries.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.binaries.outputs.version }}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
+          labels: |
+            org.opencontainers.image.title=Mercury
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.binaries.outputs.version }}
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+      - name: Log in to GHCR
+        if: github.ref_type == 'tag'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build (push only on tag pushes)
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.ref_type == 'tag' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          build-args: VERSION=${{ needs.binaries.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Attest the image
+        if: github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [binaries, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: binaries
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          flags=()
+          case "$TAG" in *-*) flags+=(--prerelease) ;; esac
+          {
+            echo "## Установка"
+            echo
+            echo "Linux, бинарники (amd64 или arm64):"
+            echo
+            echo '```sh'
+            echo "curl -fLO https://github.com/$GH_REPO/releases/download/$TAG/mercury_${TAG}_linux_amd64.tar.gz"
+            echo "curl -fLO https://github.com/$GH_REPO/releases/download/$TAG/SHA256SUMS"
+            echo "sha256sum -c SHA256SUMS --ignore-missing"
+            echo "tar -xzf mercury_${TAG}_linux_amd64.tar.gz"
+            echo '```'
+            echo
+            echo "Docker (amd64 и arm64):"
+            echo
+            echo '```sh'
+            echo "docker pull ghcr.io/${GH_REPO,,}:$TAG"
+            echo '```'
+            echo
+            echo "Дальше: [docs/deploy-linux.md](https://github.com/$GH_REPO/blob/$TAG/docs/deploy-linux.md)."
+            echo
+            echo "## Что изменилось"
+          } > notes.md
+          gh release create "$TAG" dist/* \
+            --verify-tag --generate-notes --title "Mercury $TAG" \
+            --notes-file notes.md "${flags[@]}"
