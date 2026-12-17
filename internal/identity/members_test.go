@@ -205,3 +205,31 @@ func TestInviteDiesWithTheInvitersPower(t *testing.T) {
 		}
 	})
 }
+
+func TestResendInviteReplacesThePendingOne(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestService(t)
+	ann := register(t, s, "ann@example.com")
+	orbit := firstOrbit(t, s, ann.Account.ID)
+	inv, oldTok, err := s.CreateInvite(ctx, orbit, ann.Account.ID, "bob@example.com", RoleEditor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.PendingInvite(ctx, orbit, ann.Account.ID, inv.ID)
+	if err != nil || got.Email != "bob@example.com" || got.Role != RoleEditor {
+		t.Fatalf("pending: %+v %v", got, err)
+	}
+	next, newTok, err := s.ResendInvite(ctx, orbit, ann.Account.ID, inv.ID)
+	if err != nil || next.ID == inv.ID || newTok == oldTok || next.Role != RoleEditor {
+		t.Fatalf("resend: %+v %v", next, err)
+	}
+	if _, err := s.PreviewInvite(ctx, oldTok); err == nil {
+		t.Fatal("the old link still works")
+	}
+	if _, err := s.PreviewInvite(ctx, newTok); err != nil {
+		t.Fatalf("new link: %v", err)
+	}
+	if _, _, err := s.ResendInvite(ctx, orbit, ann.Account.ID, inv.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("resending the replaced invite: %v", err)
+	}
+}

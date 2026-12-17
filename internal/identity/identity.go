@@ -523,9 +523,14 @@ func (s *Service) ListMembers(ctx context.Context, orbitID, accountID string) ([
 	return out, rows.Err()
 }
 
-// CleanupExpiredSessions deletes refresh tokens that expired more than a day ago.
+// CleanupExpiredSessions deletes refresh tokens and password reset links that
+// expired more than a day ago.
 func (s *Service) CleanupExpiredSessions(ctx context.Context) (int64, error) {
-	res, err := s.db.W.ExecContext(ctx, `DELETE FROM refresh_tokens WHERE expires_at < ?`, s.now().Add(-24*time.Hour).UnixMilli())
+	cutoff := s.now().Add(-24 * time.Hour).UnixMilli()
+	if _, err := s.db.W.ExecContext(ctx, `DELETE FROM password_resets WHERE expires_at < ?`, cutoff); err != nil {
+		return 0, err
+	}
+	res, err := s.db.W.ExecContext(ctx, `DELETE FROM refresh_tokens WHERE expires_at < ?`, cutoff)
 	if err != nil {
 		return 0, err
 	}

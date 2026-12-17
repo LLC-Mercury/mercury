@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"mercury/internal/apptag"
@@ -121,6 +122,14 @@ type Server struct {
 	publicHost   string
 	visitorKey   []byte
 
+	resetIPLimit    *rateLimiter  // password reset requests per IP
+	resetMailLimit  *rateLimiter  // password reset requests per email address
+	resetTokenLimit *rateLimiter  // checks and uses of a reset link, per IP (apart from sign-in attempts)
+	inviteMailLimit *rateLimiter  // invitation emails per recipient in an orbit (sends and resends)
+	orbitMailLimit  *rateLimiter  // invitation emails per orbit
+	mailSem         chan struct{} // bounds the account emails being sent in the background
+	mailWG          sync.WaitGroup
+
 	notifyLimit *rateLimiter // test sends and Telegram lookups per orbit
 	collab      *collab.Hub
 	collabLimit *rateLimiter // canvas collab messages per session
@@ -175,6 +184,12 @@ func build(d Deps) (*Server, http.Handler) {
 		appLimit:     newRateLimiter(20, time.Minute, 10), keyLimit: newRateLimiter(600, time.Minute, 120),
 		newKeyLimit: newRateLimiter(120, time.Minute, 60),
 		collab:      collab.NewHub(d.Bus, collab.Options{}), collabLimit: newRateLimiter(6000, time.Minute, 200)}
+	s.resetIPLimit = newRateLimiter(10, time.Hour, 5)
+	s.resetMailLimit = newRateLimiter(3, time.Hour, 3)
+	s.resetTokenLimit = newRateLimiter(30, time.Minute, 10)
+	s.inviteMailLimit = newRateLimiter(6, time.Hour, 2)
+	s.orbitMailLimit = newRateLimiter(60, time.Hour, 20)
+	s.mailSem = make(chan struct{}, 8)
 	s.visitorKey = d.VisitorKey
 	if len(s.visitorKey) == 0 {
 		s.visitorKey = make([]byte, 32)
@@ -190,6 +205,9 @@ func build(d Deps) (*Server, http.Handler) {
 	api.HandleFunc("GET /api/v1/meta", s.meta)
 	api.HandleFunc("POST /api/v1/auth/register", s.passwordRoute(s.limited(s.register)))
 	api.HandleFunc("POST /api/v1/auth/login", s.passwordRoute(s.limited(s.login)))
+	api.HandleFunc("POST /api/v1/auth/password/forgot", s.passwordRoute(s.forgotPassword))
+	api.HandleFunc("POST /api/v1/auth/password/reset/check", s.passwordRoute(s.limitedBy(&s.resetTokenLimit, s.checkReset)))
+	api.HandleFunc("POST /api/v1/auth/password/reset", s.passwordRoute(s.limitedBy(&s.resetTokenLimit, s.resetPassword)))
 	api.HandleFunc("POST /api/v1/auth/refresh", s.limitedBy(&s.refreshLimit, s.refresh))
 	api.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	api.HandleFunc("GET /api/v1/me", s.authed(s.me))
@@ -210,6 +228,7 @@ func build(d Deps) (*Server, http.Handler) {
 	api.HandleFunc("GET /api/v1/orbits/{orbitID}/invites", s.authed(s.listInvites))
 	api.HandleFunc("POST /api/v1/orbits/{orbitID}/invites", s.authed(s.createInvite))
 	api.HandleFunc("DELETE /api/v1/orbits/{orbitID}/invites/{inviteID}", s.authed(s.revokeInvite))
+	api.HandleFunc("POST /api/v1/orbits/{orbitID}/invites/{inviteID}/resend", s.authed(s.resendInvite))
 	api.HandleFunc("GET /api/v1/invites/{token}", s.limited(s.previewInvite))
 	api.HandleFunc("POST /api/v1/invites/{token}/accept", s.limited(s.authed(s.acceptInvite)))
 	s.registerSSO(api)
@@ -334,7 +353,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.ssoMeta(map[string]any{"name": "Mercury", "version": s.d.Version, "allow_signup": s.d.AllowSignup, "max_upload_mb": s.d.MaxUpload >> 20, "python": s.d.PythonEnabled || (s.d.Python != nil && s.d.Python.Ready())}))
+	writeJSON(w, http.StatusOK, s.ssoMeta(map[string]any{"name": "Mercury", "version": s.d.Version, "allow_signup": s.d.AllowSignup, "max_upload_mb": s.d.MaxUpload >> 20, "python": s.d.PythonEnabled || (s.d.Python != nil && s.d.Python.Ready()), "password_reset": s.passwordResetOn(), "email": s.d.Notify.EmailConfigured()}))
 }
 
 // apiGuard applies API-wide rules: no caching, small JSON bodies, and CSRF checks

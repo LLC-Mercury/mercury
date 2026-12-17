@@ -9,6 +9,8 @@ import { useI18n } from "./i18n";
 import { Account as AccountPage } from "./pages/Account";
 import { Auth } from "./pages/Auth";
 import { InvitePage } from "./pages/InvitePage";
+import { ResetPages } from "./pages/PasswordReset";
+import { resetPageOf } from "./pages/resetModel";
 import { PublicApp } from "./launch/PublicApp";
 import { NotFound, NotFoundPage } from "./router/NotFound";
 import { legacyRedirect, navigate, orbitPath, safeNext, useRoute, useTitle } from "./router";
@@ -51,6 +53,16 @@ export function App() {
       >
         <WaitPage token={token} />
       </Suspense>
+    );
+  }
+  // The password reset pages work whether or not someone is signed in here.
+  const resetPage = resetPageOf(location.pathname);
+  if (resetPage) {
+    return (
+      <>
+        <TopBar />
+        <ResetPages page={resetPage} />
+      </>
     );
   }
   const code = publicCode();

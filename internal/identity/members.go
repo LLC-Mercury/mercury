@@ -49,6 +49,59 @@ func canAssign(actorRole, role string) bool {
 // CreateInvite invites email to orbitID with role. Owners can invite admins;
 // admins can invite editors and viewers. A newer invite replaces an older pending one.
 func (s *Service) CreateInvite(ctx context.Context, orbitID, actorID, email, role string) (*Invite, string, error) {
+	return s.createInvite(ctx, orbitID, actorID, email, role, "invite.create")
+}
+
+// PendingInvite returns one pending invite of the orbit; admins and owners only.
+func (s *Service) PendingInvite(ctx context.Context, orbitID, actorID, inviteID string) (*Invite, error) {
+	role, err := s.Role(ctx, orbitID, actorID)
+	if err != nil {
+		return nil, err
+	}
+	if rank[role] < rank[RoleAdmin] {
+		return nil, ErrForbidden
+	}
+	inv := Invite{ID: inviteID, OrbitID: orbitID}
+	var exp, created int64
+	err = s.db.R.QueryRowContext(ctx, `SELECT email, role, invited_by, expires_at, created_at FROM orbit_invites
+		WHERE id = ? AND orbit_id = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?`,
+		inviteID, orbitID, s.now().UnixMilli()).Scan(&inv.Email, &inv.Role, &inv.InvitedBy, &exp, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	inv.ExpiresAt, inv.CreatedAt = time.UnixMilli(exp), time.UnixMilli(created)
+	return &inv, nil
+}
+
+// ResendInvite replaces a pending invite with a fresh one for the same email
+// and role (new link, new 7 days) and returns the new invite and its token.
+// Only the hash of a token is kept, so the old link cannot be sent again; it
+// stops working. ErrNotFound when the invite is not pending in this orbit.
+func (s *Service) ResendInvite(ctx context.Context, orbitID, actorID, inviteID string) (*Invite, string, error) {
+	role, err := s.Role(ctx, orbitID, actorID)
+	if err != nil {
+		return nil, "", err
+	}
+	if rank[role] < rank[RoleAdmin] {
+		return nil, "", ErrForbidden
+	}
+	var email, inviteRole string
+	err = s.db.R.QueryRowContext(ctx, `SELECT email, role FROM orbit_invites
+		WHERE id = ? AND orbit_id = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?`,
+		inviteID, orbitID, s.now().UnixMilli()).Scan(&email, &inviteRole)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", ErrNotFound
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return s.createInvite(ctx, orbitID, actorID, email, inviteRole, "invite.resend")
+}
+
+func (s *Service) createInvite(ctx context.Context, orbitID, actorID, email, role, action string) (*Invite, string, error) {
 	email, err := normalizeEmail(email)
 	if err != nil {
 		return nil, "", err
@@ -88,7 +141,7 @@ func (s *Service) CreateInvite(ctx context.Context, orbitID, actorID, email, rol
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, inv.ID, orbitID, email, role, hash, actorID, inv.ExpiresAt.UnixMilli(), ms); err != nil {
 			return err
 		}
-		return audit(ctx, tx, orbitID, actorID, "invite.create", email, ms)
+		return audit(ctx, tx, orbitID, actorID, action, email, ms)
 	})
 	if err != nil {
 		return nil, "", err

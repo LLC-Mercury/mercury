@@ -1,0 +1,21 @@
+.reset-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.reset-note {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: color-mix(in oklab, var(--accent) 12%, var(--surface));
+  border: 1px solid color-mix(in oklab, var(--accent) 35%, var(--line));
+  line-height: 1.5;
+}
+
+.reset-form .btn {
+  text-align: center;
+  text-decoration: none;
+}

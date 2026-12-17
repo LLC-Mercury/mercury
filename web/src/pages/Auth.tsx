@@ -5,6 +5,7 @@ import { Droplet } from "../components/Droplet";
 import { useI18n } from "../i18n";
 import { errorText } from "../errors";
 import { cachedMeta, loadMeta, ssoStartURL, type SignInMeta } from "../signin";
+import { useResetText } from "./resetStrings";
 import { useSsoText } from "./ssoStrings";
 import "./sso.css";
 
@@ -15,6 +16,7 @@ export function Auth(props: { onSignedIn: (a: Account) => void; allowSignup: boo
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; field?: string } | null>(null);
   const sso = useSsoText();
+  const reset = useResetText();
   const [meta, setMeta] = useState<SignInMeta | null>(cachedMeta);
   useEffect(() => {
     if (!meta) loadMeta().then(setMeta);
@@ -135,6 +137,11 @@ export function Auth(props: { onSignedIn: (a: Account) => void; allowSignup: boo
                 hint={mode === "up" ? t.passwordHint : undefined}
                 invalid={error?.field === "password"}
               />
+              {mode === "in" && meta?.password_reset && (
+                <a className="btn-link forgot-link" href="/forgot">
+                  {reset.forgotLink}
+                </a>
+              )}
 
               <div className="form-error" role="alert" aria-live="polite">
                 {error && (

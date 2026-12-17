@@ -42,6 +42,8 @@ type Message struct {
 	Link string
 	// Button labels the link; empty means "Открыть".
 	Button string
+	// Footer ends an email; empty means "— Mercury". Telegram does not use it.
+	Footer string
 }
 
 // Result tells what happened per channel; nil means sent or not requested.
@@ -359,6 +361,10 @@ func clean(channel string, m *Message) error {
 		m.Button = "Открыть"
 	}
 	m.Button = cutRunes(m.Button, 40)
+	m.Footer = cutRunes(strings.TrimSpace(m.Footer), 100)
+	if strings.ContainsAny(m.Footer, "\r\n") || !utf8.ValidString(m.Footer) {
+		return bad("the footer must be one line of UTF-8")
+	}
 	m.Link = strings.TrimSpace(m.Link)
 	if m.Link != "" {
 		if len(m.Link) > maxLinkBytes || strings.ContainsAny(m.Link, "\r\n\t <>\"") ||
