@@ -258,7 +258,7 @@ func (s *Service) ListRoles(ctx context.Context, orbitID, actorID string) ([]Cus
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []CustomRole{}
 	for rows.Next() {
 		r, err := scanRole(rows)
@@ -286,7 +286,7 @@ func nameTaken(ctx context.Context, tx *sql.Tx, orbitID, name, exceptID string) 
 	if err != nil {
 		return false, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var n string
 		if err := rows.Scan(&n); err != nil {
@@ -477,7 +477,7 @@ func membersOfRole(ctx context.Context, tx *sql.Tx, orbitID, roleID string) ([]r
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []roleHolder
 	for rows.Next() {
 		var h roleHolder

@@ -139,7 +139,7 @@ func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Tag, error
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Tag{}
 	for rows.Next() {
 		var t Tag
@@ -299,10 +299,12 @@ func (s *Service) SetAppTags(ctx context.Context, orbitID, actor string, kind Ki
 				return err
 			}
 		}
+		//nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+link+` WHERE `+col+` = ?`, appID); err != nil {
 			return err
 		}
 		for _, id := range ids {
+			//nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 			if _, err := tx.ExecContext(ctx, `INSERT INTO `+link+`(`+col+`, tag_id) VALUES (?, ?)`, appID, id); err != nil {
 				return err
 			}
@@ -380,7 +382,7 @@ func IDs(ctx context.Context, q Querier, orbitID string, kind Kind) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := map[string][]string{}
 	for rows.Next() {
 		var app, tag string
@@ -403,7 +405,7 @@ func IDsOf(ctx context.Context, q Querier, kind Kind, appID string) ([]string, e
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []string{}
 	for rows.Next() {
 		var id string
@@ -426,7 +428,7 @@ func Names(ctx context.Context, q Querier, kind Kind, appID string) ([]string, e
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []string{}
 	for rows.Next() {
 		var n string

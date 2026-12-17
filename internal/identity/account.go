@@ -55,7 +55,11 @@ func (s *Service) ChangePassword(ctx context.Context, accountID, keepSession, cu
 		return ErrPasswordLoginOff
 	}
 	if err := validatePassword(next); err != nil {
-		return &ValidationError{"new_password", err.(*ValidationError).Reason, err.(*ValidationError).Message}
+		var ve *ValidationError
+		if errors.As(err, &ve) {
+			return &ValidationError{"new_password", ve.Reason, ve.Message}
+		}
+		return err
 	}
 	newHash, err := s.hasher.Hash(ctx, next)
 	if err != nil {
@@ -106,7 +110,7 @@ func (s *Service) Sessions(ctx context.Context, accountID, current string) ([]Se
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []SessionInfo{}
 	for rows.Next() {
 		var si SessionInfo

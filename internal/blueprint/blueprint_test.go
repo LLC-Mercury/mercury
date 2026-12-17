@@ -2,6 +2,7 @@ package blueprint
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -54,7 +55,7 @@ func TestFlowRoundTripMatchesByName(t *testing.T) {
 	if len(p.Warnings) != 2 || p.Warnings[0].MatchedName != "Work key" || p.Warnings[1].Name != "Files" {
 		t.Fatalf("warnings %+v", p.Warnings)
 	}
-	if _, err := Import([]byte("mercury: blueprint/9\nkind: flow\n"), to); err != ErrFormat {
+	if _, err := Import([]byte("mercury: blueprint/9\nkind: flow\n"), to); !errors.Is(err, ErrFormat) {
 		t.Fatalf("future format: %v", err)
 	}
 }

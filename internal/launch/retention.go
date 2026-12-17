@@ -62,12 +62,12 @@ func (s *Service) ApplyRetention(ctx context.Context) (int64, error) {
 	for rows.Next() {
 		var r rule
 		if err := rows.Scan(&r.orbit, &r.days); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return 0, err
 		}
 		rules = append(rules, r)
 	}
-	rows.Close()
+	_ = rows.Close()
 	var total int64
 	for _, r := range rules {
 		cutoff := s.now().Add(-time.Duration(r.days) * 24 * time.Hour).UnixMilli()

@@ -3,6 +3,7 @@ package extract
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -157,7 +158,7 @@ func TestPDFPagesAndScans(t *testing.T) {
 }
 
 func TestUnsupported(t *testing.T) {
-	if _, err := File("a.exe", []byte("MZ")); err != ErrUnsupported {
+	if _, err := File("a.exe", []byte("MZ")); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("err = %v", err)
 	}
 }

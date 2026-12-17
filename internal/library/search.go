@@ -31,7 +31,7 @@ func (ix *memIndex) nearest(q []uint64, n int) []int64 {
 	counts := make([]int, ix.words*64+1)
 	for i := 0; i < total; i++ {
 		d := hamming(ix.bits[i*ix.words:(i+1)*ix.words], q)
-		dist[i] = uint16(d)
+		dist[i] = uint16(d) //nolint:gosec // a bit distance between sign vectors, far below 65535
 		counts[d]++
 	}
 	cut, acc := 0, 0
@@ -461,6 +461,7 @@ func (s *Service) wordCandidates(ctx context.Context, libraryIDs []string, text 
 		if match == "" {
 			return nil
 		}
+		//nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 		rows, err = s.db.R.QueryContext(ctx, `SELECT rowid, -ts_rank(terms, to_tsquery('simple', ?), 1) AS r FROM passages_fts
 			WHERE terms @@ to_tsquery('simple', ?)`+within+` ORDER BY r LIMIT ?`,
 			append(append([]any{words, match}, args...), limit)...)
@@ -483,7 +484,7 @@ func (s *Service) wordCandidates(ctx context.Context, libraryIDs []string, text 
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	best := 0.0
 	type scored struct {
 		id int64
@@ -529,6 +530,7 @@ func (s *Service) rescore(ctx context.Context, libraryIDs []string, cands map[in
 	for start := 0; start < len(ids); start += 500 {
 		part := ids[start:min(start+500, len(ids))]
 		args := append(append([]any{}, part...), anySlice(libraryIDs)...)
+		//nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 		rows, err := s.db.R.QueryContext(ctx, `SELECT p.id, p.document_id, d.name, p.library_id, CASE WHEN d.pages > 1 THEN p.page ELSE 0 END, p.position, p.content, p.vec, p.scale
 			FROM passages p JOIN documents d ON d.id = p.document_id
 			WHERE p.id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")+`) AND p.library_id IN (`+libs+`) AND p.enabled = 1 AND d.enabled = 1`, args...)
@@ -541,7 +543,7 @@ func (s *Service) rescore(ctx context.Context, libraryIDs []string, cands map[in
 			var scale float32
 			var h Hit
 			if err := rows.Scan(&id, &h.DocumentID, &h.DocumentName, &h.LibraryID, &h.Page, &h.Position, &h.Content, &vec, &scale); err != nil {
-				rows.Close()
+				_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 				return err
 			}
 			c := cands[id]
@@ -591,7 +593,7 @@ func (s *Service) ListPassages(ctx context.Context, orbitID, libraryID, document
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Passage{}
 	for rows.Next() {
 		var p Passage
@@ -707,13 +709,13 @@ func (s *Service) attachPassageMeta(ctx context.Context, hits []Hit) {
 	for _, h := range hits {
 		ids = append(ids, h.PassageID)
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT id, metadata_json FROM passages WHERE metadata_json <> '' AND id IN (`+
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, metadata_json FROM passages WHERE metadata_json <> '' AND id IN (`+ //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 		strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, ids...)
 	if err != nil {
 		s.opt.Log.Warn("passage metadata", "err", err)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	found := map[int64]map[string]any{}
 	for rows.Next() {
 		var id int64

@@ -67,11 +67,11 @@ func (f *FS) PutFile(ctx context.Context, key, path string) error {
 	if err := os.Rename(path, dst); err == nil {
 		return nil
 	}
-	in, err := os.Open(path)
+	in, err := os.Open(path) //nolint:gosec // a file Mercury staged itself or a key resolved under the store root
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	st, err := in.Stat()
 	if err != nil {
 		return err
@@ -84,7 +84,7 @@ func (f *FS) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, ErrNotFound
 	}
-	file, err := os.Open(p)
+	file, err := os.Open(p) //nolint:gosec // a file Mercury staged itself or a key resolved under the store root
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, ErrNotFound
@@ -92,7 +92,7 @@ func (f *FS) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	if st, err := file.Stat(); err != nil || st.IsDir() {
-		file.Close()
+		_ = file.Close()
 		return nil, ErrNotFound
 	}
 	return file, nil
@@ -171,6 +171,6 @@ func (f *FS) Ping(ctx context.Context) error {
 		return err
 	}
 	name := t.Name()
-	t.Close()
+	_ = t.Close()
 	return os.Remove(name)
 }

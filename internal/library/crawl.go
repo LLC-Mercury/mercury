@@ -526,7 +526,7 @@ func (c *crawler) get(ctx context.Context, u *url.URL, accept func(string) bool)
 		}
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	f := &fetched{url: resp.Request.URL, status: resp.StatusCode, location: resp.Header.Get("Location")}
 	f.contentType, _, _ = mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if resp.StatusCode != http.StatusOK || (accept != nil && !accept(f.contentType)) {
@@ -1083,10 +1083,9 @@ func parseHTML(s string, u *url.URL) webPage {
 // mdWriter writes HTML as Markdown-like text: headings, paragraphs,
 // lists, code blocks and table rows.
 type mdWriter struct {
-	b      strings.Builder
-	cell   int
-	ol     []int
-	quotes int
+	b    strings.Builder
+	cell int
+	ol   []int
 }
 
 func (w *mdWriter) brk() {

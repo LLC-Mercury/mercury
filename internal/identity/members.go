@@ -164,7 +164,7 @@ func (s *Service) ListInvites(ctx context.Context, orbitID, actorID string) ([]I
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Invite{}
 	for rows.Next() {
 		inv := Invite{OrbitID: orbitID}

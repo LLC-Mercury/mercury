@@ -236,7 +236,7 @@ func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Archive, e
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Archive{}
 	for rows.Next() {
 		a, err := scanArchive(rows)
@@ -326,12 +326,12 @@ func (s *Service) RunAll(ctx context.Context) (Result, error) {
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return Result{}, err
 		}
 		orbits = append(orbits, id)
 	}
-	rows.Close()
+	_ = rows.Close()
 	var res Result
 	var errs []error
 	for _, id := range orbits {
@@ -550,18 +550,18 @@ func (s *Service) archiveDay(ctx context.Context, orbitID string, day time.Time)
 		return nil, 0, err
 	}
 	path := tmp.Name()
-	defer os.Remove(path) // a no-op once the blob store took the file
+	defer func() { _ = os.Remove(path) }() // a no-op once the blob store took the file
 
 	sum, size := sha256.New(), &counter{}
 	zw, _ := gzip.NewWriterLevel(io.MultiWriter(tmp, sum, size), gzip.BestCompression)
 	zw.Name = day.Format("2006-01-02") + ".jsonl"
 	d := &dumper{enc: json.NewEncoder(zw), orbit: orbitID, convs: map[string]bool{}, agg: newAggregator(s.ratings(ctx))}
 	if err := s.dump(ctx, d, orbitID, lo, hi); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return nil, 0, err
 	}
 	if err := zw.Close(); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return nil, 0, err
 	}
 	if err := tmp.Close(); err != nil {
@@ -721,7 +721,7 @@ func (s *Service) rows(ctx context.Context, q string, args ...any) ([]map[string
 	if err != nil {
 		return nil, err
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 	cols, err := rs.Columns()
 	if err != nil {
 		return nil, err
@@ -781,7 +781,7 @@ func (s *Service) pending(ctx context.Context, orbitID string) ([]Archive, error
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []Archive
 	for rows.Next() {
 		a, err := scanArchive(rows)
@@ -812,7 +812,7 @@ func (s *Service) purge(ctx context.Context, a Archive) (int64, error) {
 	}
 	h := sha256.New()
 	_, err = io.Copy(h, vr)
-	vr.Close()
+	_ = vr.Close()
 	if err != nil {
 		return 0, err
 	}
@@ -823,7 +823,7 @@ func (s *Service) purge(ctx context.Context, a Archive) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	zr, err := gzip.NewReader(rc)
 	if err != nil {
 		return 0, err
@@ -834,7 +834,7 @@ func (s *Service) purge(ctx context.Context, a Archive) (int64, error) {
 	flush := func(table string, ids *[]string, force bool) error {
 		for len(*ids) >= deleteBatch || (force && len(*ids) > 0) {
 			n := min(len(*ids), deleteBatch)
-			res, err := s.db.W.ExecContext(ctx, `DELETE FROM `+table+` WHERE id IN (`+marks(n)+`)`, anys((*ids)[:n])...)
+			res, err := s.db.W.ExecContext(ctx, `DELETE FROM `+table+` WHERE id IN (`+marks(n)+`)`, anys((*ids)[:n])...) //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 			if err != nil {
 				return err
 			}
@@ -928,12 +928,12 @@ func (s *Service) expire(ctx context.Context, orbitID string, days int) (int, er
 	for rows.Next() {
 		a, err := scanArchive(rows)
 		if err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return 0, err
 		}
 		old = append(old, a)
 	}
-	rows.Close()
+	_ = rows.Close()
 	n := 0
 	for _, a := range old {
 		if err := s.remove(ctx, a); err != nil {

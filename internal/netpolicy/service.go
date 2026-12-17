@@ -209,7 +209,7 @@ func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Policy, er
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Policy{}
 	idx := map[string]int{}
 	for rows.Next() {
@@ -241,7 +241,7 @@ func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Policy, er
 	if err != nil {
 		return nil, err
 	}
-	defer use.Close()
+	defer func() { _ = use.Close() }()
 	for use.Next() {
 		var pid string
 		var u Use
@@ -455,7 +455,7 @@ func (s *Service) AppAssignments(ctx context.Context, orbitID, actor, appID stri
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var pt, pid string
 		if err := rows.Scan(&pt, &pid); err != nil {
@@ -667,7 +667,7 @@ func (s *Service) rulesFor(ctx context.Context, appID, point string) (ruleset, e
 	if err != nil {
 		return ruleset{}, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var rs ruleset
 	for rows.Next() {
 		var ej string

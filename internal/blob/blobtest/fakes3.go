@@ -90,7 +90,7 @@ func h(key []byte, data string) []byte {
 func s3err(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(status)
-	io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>`+code+`</Code><Message>`+code+`</Message></Error>`)
+	_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>`+code+`</Code><Message>`+code+`</Message></Error>`)
 }
 
 func (f *FakeS3) serve(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +98,7 @@ func (f *FakeS3) serve(w http.ResponseWriter, r *http.Request) {
 	if f.failNext > 0 {
 		f.failNext--
 		f.mu.Unlock()
-		io.Copy(io.Discard, r.Body)
+		_, _ = io.Copy(io.Discard, r.Body)
 		s3err(w, 503, "SlowDown")
 		return
 	}
@@ -151,7 +151,7 @@ func (f *FakeS3) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(b)))
 		w.WriteHeader(200)
 		if r.Method == http.MethodGet {
-			w.Write(b)
+			_, _ = w.Write(b)
 		}
 	case r.Method == http.MethodDelete:
 		f.mu.Lock()
@@ -199,8 +199,8 @@ func (f *FakeS3) list(w http.ResponseWriter, r *http.Request) {
 		out.Contents = append(out.Contents, content{Key: k})
 	}
 	w.Header().Set("Content-Type", "application/xml")
-	io.WriteString(w, xml.Header)
-	xml.NewEncoder(w).Encode(out)
+	_, _ = io.WriteString(w, xml.Header)
+	_ = xml.NewEncoder(w).Encode(out)
 }
 
 // verify recomputes the SigV4 signature from what arrived.

@@ -667,7 +667,7 @@ func (s *stripper) params(i int) {
 	p := s.prevKept(i)
 	kindOf := s.paramsAt[i]
 	retEnd := -1
-	if next.is(":") && (kindOf == 1 || s.pending() == 0) && !(p >= 0 && s.toks[p].id("case")) {
+	if next.is(":") && (kindOf == 1 || s.pending() == 0) && (p < 0 || !s.toks[p].id("case")) {
 		retEnd = s.skipType(m + 2)
 	}
 	endsBody := retEnd > 0 && (s.at(retEnd).is("=>") || s.at(retEnd).is("{"))

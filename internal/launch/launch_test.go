@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -77,7 +78,7 @@ func TestSimilarity(t *testing.T) {
 func TestAnnotationsFollowSettings(t *testing.T) {
 	s, _ := setup(t)
 	ctx := context.Background()
-	if _, err := s.CreateAnnotation(ctx, "o1", "vw", "a1", "q", "a"); err != identity.ErrForbidden {
+	if _, err := s.CreateAnnotation(ctx, "o1", "vw", "a1", "q", "a"); !errors.Is(err, identity.ErrForbidden) {
 		t.Fatalf("viewer wrote: %v", err)
 	}
 	a, err := s.CreateAnnotation(ctx, "o1", "ed", "a1", "Где мой заказ?", "Посмотрите в личном кабинете.")
@@ -138,7 +139,7 @@ func TestRetentionDeletesOldLogs(t *testing.T) {
 	if n, err := s.ApplyRetention(ctx); err != nil || n != 0 {
 		t.Fatalf("no rule yet: %d %v", n, err)
 	}
-	if err := s.SetRetention(ctx, "o1", "vw", 30); err != identity.ErrForbidden {
+	if err := s.SetRetention(ctx, "o1", "vw", 30); !errors.Is(err, identity.ErrForbidden) {
 		t.Fatalf("viewer set retention: %v", err)
 	}
 	if err := s.SetRetention(ctx, "o1", "ed", 30); err != nil {

@@ -23,7 +23,7 @@ func Open(ctx context.Context, t testing.TB, name string) (*store.DB, error) {
 	if PG() == "" {
 		db, err := store.Open(ctx, filepath.Join(t.TempDir(), name))
 		if err == nil {
-			t.Cleanup(func() { db.Close() })
+			t.Cleanup(func() { _ = db.Close() })
 		}
 		return db, err
 	}
@@ -32,7 +32,7 @@ func Open(ctx context.Context, t testing.TB, name string) (*store.DB, error) {
 	_ = t.TempDir()
 	db, err := store.OpenWith(ctx, PG(), store.Options{Schema: pgschema.New(t), MaxConns: 8})
 	if err == nil {
-		t.Cleanup(func() { db.Close() })
+		t.Cleanup(func() { _ = db.Close() })
 	}
 	return db, err
 }
@@ -49,7 +49,7 @@ func Second(ctx context.Context, t testing.TB, db *store.DB) *store.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db2.Close() })
+	t.Cleanup(func() { _ = db2.Close() })
 	return db2
 }
 

@@ -3,6 +3,7 @@ package tsstrip
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -144,7 +145,8 @@ func TestRefused(t *testing.T) {
 
 func TestErrorLine(t *testing.T) {
 	_, err := Strip("const a = 1;\n\nenum E { A }\n")
-	e, ok := err.(*Error)
+	var e *Error
+	ok := errors.As(err, &e)
 	if !ok || e.Line != 3 {
 		t.Fatalf("%v", err)
 	}

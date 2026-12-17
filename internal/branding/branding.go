@@ -154,7 +154,7 @@ func CleanHex(v string) (string, error) {
 		return "", validation("accent_hex", "invalid", "use a colour like #1a2b3c")
 	}
 	for _, c := range v[1:] {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return "", validation("accent_hex", "invalid", "use a colour like #1a2b3c")
 		}
 	}

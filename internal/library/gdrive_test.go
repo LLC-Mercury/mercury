@@ -136,8 +136,8 @@ func (f *fakeDrive) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	p := strings.TrimPrefix(r.URL.Path, "/drive/v3/files")
 	q := r.URL.Query()
-	switch {
-	case p == "":
+	switch p {
+	case "":
 		f.hits["list"]++
 		if f.failList {
 			jsonErr(w, 500, "backendError", "boom")

@@ -183,7 +183,7 @@ func (s *Service) rerankCode(err error) string {
 // rerankScores returns one 0..1 score per hit, in the hits' order.
 func (s *Service) rerankScores(ctx context.Context, lib *Library, rr *RerankSettings, query string, hits []Hit) ([]float64, llm.Usage, error) {
 	if err := s.models.CheckBudget(ctx, lib.orbitID); err != nil {
-		return nil, llm.Usage{}, fmt.Errorf("%w: %v", errBudget, err)
+		return nil, llm.Usage{}, fmt.Errorf("%w: %w", errBudget, err)
 	}
 	p, err := s.models.Provider(ctx, lib.orbitID, rr.CredentialID)
 	if err != nil {
@@ -197,7 +197,7 @@ func (s *Service) rerankScores(ctx context.Context, lib *Library, rr *RerankSett
 	}
 	timedOut := func(err error) error {
 		if err != nil && ctx.Err() == nil && errors.Is(rctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("%w: %v", context.DeadlineExceeded, err)
+			return fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
 		}
 		return err
 	}

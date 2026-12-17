@@ -302,7 +302,7 @@ func (g *gdriveClient) accessToken(ctx context.Context, force bool) (string, err
 		if err == nil {
 			status = resp.StatusCode
 			data, _ = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			resp.Body.Close()
+			_ = resp.Body.Close()
 		}
 		cancel()
 		switch {
@@ -478,7 +478,7 @@ func (g *gdriveClient) once(ctx context.Context, p, token string, limit int64) (
 	if err != nil {
 		return 0, nil, 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		data, _ = io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		retry, _ = strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After")))

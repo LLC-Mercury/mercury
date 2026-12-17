@@ -203,7 +203,7 @@ func (e *s3Error) Error() string {
 }
 
 func (s *S3) fail(resp *http.Response) error {
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	e := &s3Error{Status: resp.StatusCode}
 	if resp.Request != nil && resp.Request.Method != http.MethodHead {
 		var x struct {
@@ -288,8 +288,8 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader, size int64) error
 		if err != nil {
 			return err
 		}
-		defer os.Remove(tmp.Name())
-		defer tmp.Close()
+		defer func() { _ = os.Remove(tmp.Name()) }()
+		defer func() { _ = tmp.Close() }()
 		n, err := io.Copy(tmp, io.LimitReader(r, size+1))
 		if err != nil {
 			return err
@@ -326,7 +326,7 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader, size int64) error
 	if err != nil {
 		return err
 	}
-	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	return resp.Body.Close()
 }
 
@@ -351,7 +351,7 @@ func (s *S3) Stat(ctx context.Context, key string) (Info, error) {
 	if err != nil {
 		return Info{}, notFound(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	return Info{Size: resp.ContentLength}, nil
 }
 
@@ -401,7 +401,7 @@ func (s *S3) List(ctx context.Context, prefix string, fn func(string) error) err
 		}
 		var res listResult
 		err = xml.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&res)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if err != nil {
 			return fmt.Errorf("s3: reading a listing: %w", err)
 		}
@@ -422,6 +422,6 @@ func (s *S3) Ping(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	return resp.Body.Close()
 }

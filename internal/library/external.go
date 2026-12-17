@@ -149,7 +149,7 @@ func (s *Service) ListExternalAPIs(ctx context.Context, orbitID, actor string) (
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []ExternalAPI{}
 	for rows.Next() {
 		a, err := scanExternalAPI(rows)
@@ -365,7 +365,7 @@ func (s *Service) callExternal(ctx context.Context, endpoint, key string, req ex
 		}
 		return nil, 0, &ExternalError{Code: "external_unreachable", Message: "could not connect to the API"}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxExternalReply+1))
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {

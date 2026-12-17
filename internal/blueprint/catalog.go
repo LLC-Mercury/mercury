@@ -118,7 +118,7 @@ func (c *Catalog) Publish(ctx context.Context, p Publication) (t *Template, crea
 	if err != nil {
 		return nil, false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var id string
 	err = tx.QueryRowContext(ctx, `SELECT id FROM user_templates WHERE scope = ? AND orbit_id = ? AND source_app_id = ?`,
 		p.Scope, p.OrbitID, p.AppID).Scan(&id)
@@ -225,7 +225,7 @@ func (c *Catalog) List(ctx context.Context, orbitID string) ([]*Template, error)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []*Template{}
 	for rows.Next() {
 		t, err := scanTemplate(rows)

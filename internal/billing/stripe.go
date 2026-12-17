@@ -74,7 +74,7 @@ func (s *Service) stripePost(ctx context.Context, path string, form url.Values) 
 	if err != nil {
 		return nil, fmt.Errorf("%w: unreachable", ErrStripe)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out map[string]any
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil || resp.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("%w: status %d", ErrStripe, resp.StatusCode)

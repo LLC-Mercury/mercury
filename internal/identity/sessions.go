@@ -76,7 +76,7 @@ func (s *Service) markRevoked(families ...string) {
 // refresh_tokens) inside tx and returns their ids, which the caller passes to
 // markRevoked once the transaction has committed.
 func revokeFamilies(ctx context.Context, tx *sql.Tx, ms int64, where string, args ...any) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT family_id FROM refresh_tokens WHERE revoked_at IS NULL AND `+where, args...)
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT family_id FROM refresh_tokens WHERE revoked_at IS NULL AND `+where, args...) //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 	if err != nil {
 		return nil, err
 	}
@@ -84,20 +84,20 @@ func revokeFamilies(ctx context.Context, tx *sql.Tx, ms int64, where string, arg
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return nil, err
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
+		_ = rows.Close()
 		return nil, err
 	}
-	rows.Close()
+	_ = rows.Close()
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = ? WHERE revoked_at IS NULL AND `+where, append([]any{ms}, args...)...)
+	_, err = tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = ? WHERE revoked_at IS NULL AND `+where, append([]any{ms}, args...)...) //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 	return ids, err
 }
 

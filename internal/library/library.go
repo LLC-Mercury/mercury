@@ -327,7 +327,7 @@ func (s *Service) ListLibraries(ctx context.Context, orbitID, actor string) ([]L
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Library{}
 	for rows.Next() {
 		l, err := scanLibrary(rows)
@@ -547,7 +547,7 @@ func requeueNoText(ctx context.Context, tx *sql.Tx, libraryID string, now int64)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []string
 	for rows.Next() {
 		var id string
@@ -566,7 +566,7 @@ func requeueAll(ctx context.Context, tx *sql.Tx, libraryID string, now int64) ([
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []string
 	for rows.Next() {
 		var id string
@@ -599,12 +599,12 @@ func (s *Service) DeleteLibrary(ctx context.Context, orbitID, id, actor string) 
 		for rows.Next() {
 			var h string
 			if err := rows.Scan(&h); err != nil {
-				rows.Close()
+				_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 				return err
 			}
 			hashes = append(hashes, h)
 		}
-		rows.Close()
+		_ = rows.Close()
 		res, err := tx.ExecContext(ctx, `DELETE FROM libraries WHERE id = ? AND orbit_id = ?`, id, orbitID)
 		if err != nil {
 			return err
@@ -649,7 +649,7 @@ func (s *Service) storeFile(ctx context.Context, r io.Reader, scan *FileInfo, ch
 	if err != nil {
 		return "", 0, nil, err
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r, s.opt.MaxUpload+1))
 	if err == nil && n <= s.opt.MaxUpload && n > 0 && scan != nil && s.guard != nil {
@@ -782,7 +782,7 @@ func (s *Service) ListDocuments(ctx context.Context, orbitID, libraryID, actor s
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Document{}
 	for rows.Next() {
 		d, err := scanDocument(rows)

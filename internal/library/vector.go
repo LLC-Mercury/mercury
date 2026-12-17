@@ -34,7 +34,7 @@ func quantize(v []float32) (q []byte, scale float32, signs []byte) {
 	words := make([]uint64, len(signs)/8)
 	for i, x := range v {
 		f := float64(x) / norm
-		q[i] = byte(int8(math.Round(f / maxAbs * 127)))
+		q[i] = byte(int8(math.Round(f / maxAbs * 127))) //nolint:gosec // vector packing: deliberate reinterpretation of the byte
 		if f > 0 {
 			words[i/64] |= 1 << (i % 64)
 		}
@@ -67,17 +67,9 @@ func cosine(query []float32, q []byte, scale float32) float32 {
 	n := min(len(query), len(q))
 	var s float32
 	for i := 0; i < n; i++ {
-		s += query[i] * float32(int8(q[i]))
+		s += query[i] * float32(int8(q[i])) //nolint:gosec // vector packing: deliberate reinterpretation of the byte
 	}
 	return s * scale
-}
-
-func toWords(b []byte) []uint64 {
-	w := make([]uint64, len(b)/8)
-	for i := range w {
-		w[i] = binary.LittleEndian.Uint64(b[i*8:])
-	}
-	return w
 }
 
 func signWords(v []float32) []uint64 {

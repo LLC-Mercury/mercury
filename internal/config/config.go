@@ -368,7 +368,7 @@ func loadSMTP() (SMTP, error) {
 	// A public address is refused here; a host name is checked when Mercury
 	// connects, against the address it actually reached.
 	if s.TLS == "none" && strings.ToLower(s.Host) != "localhost" {
-		if ip, err := netip.ParseAddr(strings.Trim(s.Host, "[]")); err == nil && !(ip.Unmap().IsLoopback() || ip.Unmap().IsPrivate()) {
+		if ip, err := netip.ParseAddr(strings.Trim(s.Host, "[]")); err == nil && !ip.Unmap().IsLoopback() && !ip.Unmap().IsPrivate() {
 			return SMTP{}, fmt.Errorf("MERCURY_SMTP_TLS=none is allowed only for servers on this machine or in a private network")
 		}
 	}
@@ -382,6 +382,7 @@ func loadMasterKey(dataDir string) ([]byte, error) {
 		return decodeKey(v, "MERCURY_MASTER_KEY")
 	}
 	path := filepath.Join(dataDir, "master.key")
+	//nolint:gosec // path inside the operator's data directory
 	if b, err := os.ReadFile(path); err == nil {
 		return decodeKey(strings.TrimSpace(string(b)), path)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -392,11 +393,11 @@ func loadMasterKey(dataDir string) ([]byte, error) {
 		return nil, err
 	}
 	enc := base64.StdEncoding.EncodeToString(key)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // path inside the operator's data directory
 	if err != nil {
 		return nil, fmt.Errorf("create master key: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if _, err := f.WriteString(enc + "\n"); err != nil {
 		return nil, fmt.Errorf("write master key: %w", err)
 	}

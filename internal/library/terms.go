@@ -55,7 +55,7 @@ func isLibraryTerm(w string) bool {
 		return false
 	}
 	for _, r := range w[3:] {
-		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
 			return false
 		}
 	}
@@ -77,11 +77,6 @@ func queryStems(query string) []string {
 		}
 	}
 	return out
-}
-
-// matchQuery builds an FTS5 query: any of the query's stems, inside the given libraries.
-func matchQuery(query string, libraryIDs []string) string {
-	return matchStems(queryStems(query), libraryIDs)
 }
 
 func matchStems(stems []string, libraryIDs []string) string {
@@ -106,12 +101,6 @@ func (s *Service) ftsInsertSQL() string {
 		return `INSERT INTO passages_fts(rowid, terms) VALUES (?, to_tsvector('simple', ?))`
 	}
 	return `INSERT INTO passages_fts(rowid, terms) VALUES (?, ?)`
-}
-
-// matchTSQuery is matchQuery for PostgreSQL: a tsquery of the library markers
-// and the query's stems, and a tsquery of the stems alone (for ranking).
-func matchTSQuery(query string, libraryIDs []string) (match, words string) {
-	return matchTSStems(queryStems(query), libraryIDs)
 }
 
 func matchTSStems(stems []string, libraryIDs []string) (match, words string) {

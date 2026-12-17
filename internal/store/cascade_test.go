@@ -24,7 +24,7 @@ func TestEveryOrbitTableCascadesFromOrbits(t *testing.T) {
 			rows.Scan(&n)
 			names = append(names, n)
 		}
-		rows.Close()
+		rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 		cols, err := db.R.Query(`SELECT table_name FROM information_schema.columns WHERE table_schema = current_schema() AND column_name = 'orbit_id'`)
 		if err != nil {
 			t.Fatal(err)
@@ -34,7 +34,7 @@ func TestEveryOrbitTableCascadesFromOrbits(t *testing.T) {
 			cols.Scan(&n)
 			hasOrbitCol[n] = true
 		}
-		cols.Close()
+		cols.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 		fks, err := db.R.Query(`SELECT c.conrelid::regclass::text, c.confrelid::regclass::text,
 				CASE c.confdeltype WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' ELSE 'NO ACTION' END
 			FROM pg_constraint c WHERE c.contype = 'f' AND c.connamespace = current_schema()::regnamespace`)
@@ -47,7 +47,7 @@ func TestEveryOrbitTableCascadesFromOrbits(t *testing.T) {
 			fks.Scan(&child, &f.parent, &f.onDelete)
 			tables[child] = append(tables[child], f)
 		}
-		fks.Close()
+		fks.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 	} else {
 		rows, err := db.R.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
 		if err != nil {
@@ -58,7 +58,7 @@ func TestEveryOrbitTableCascadesFromOrbits(t *testing.T) {
 			rows.Scan(&n)
 			names = append(names, n)
 		}
-		rows.Close()
+		rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 		for _, n := range names {
 			cols, err := db.R.Query(`SELECT name FROM pragma_table_info('` + n + `')`)
 			if err != nil {
@@ -71,7 +71,7 @@ func TestEveryOrbitTableCascadesFromOrbits(t *testing.T) {
 					hasOrbitCol[n] = true
 				}
 			}
-			cols.Close()
+			cols.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			fks, err := db.R.Query(`SELECT "table", on_delete FROM pragma_foreign_key_list('` + n + `')`)
 			if err != nil {
 				t.Fatal(err)
@@ -81,7 +81,7 @@ func TestEveryOrbitTableCascadesFromOrbits(t *testing.T) {
 				fks.Scan(&f.parent, &f.onDelete)
 				tables[n] = append(tables[n], f)
 			}
-			fks.Close()
+			fks.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 		}
 	}
 	// DeleteOrbit clears these by hand (identity.orbitOwnedTables).

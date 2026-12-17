@@ -64,7 +64,7 @@ var runtimeSamples = []struct{ metric, name, help string }{
 
 // Write renders all metrics in Prometheus text format.
 func (r *Registry) Write(w io.Writer) {
-	fmt.Fprintf(w, "# HELP mercury_uptime_seconds Process uptime.\n# TYPE mercury_uptime_seconds gauge\nmercury_uptime_seconds %.0f\n",
+	_, _ = fmt.Fprintf(w, "# HELP mercury_uptime_seconds Process uptime.\n# TYPE mercury_uptime_seconds gauge\nmercury_uptime_seconds %.0f\n",
 		time.Since(r.start).Seconds())
 
 	samples := make([]metrics.Sample, len(runtimeSamples))
@@ -80,9 +80,9 @@ func (r *Registry) Write(w io.Writer) {
 		case metrics.KindFloat64:
 			v = samples[i].Value.Float64()
 		}
-		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s gauge\n%s %.0f\n", s.name, s.help, s.name, s.name, v)
+		_, _ = fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s gauge\n%s %.0f\n", s.name, s.help, s.name, s.name, v)
 	}
-	fmt.Fprintf(w, "# TYPE mercury_go_maxprocs gauge\nmercury_go_maxprocs %d\n", runtime.GOMAXPROCS(0))
+	_, _ = fmt.Fprintf(w, "# TYPE mercury_go_maxprocs gauge\nmercury_go_maxprocs %d\n", runtime.GOMAXPROCS(0))
 
 	r.mu.Lock()
 	keys := make([]string, 0, len(r.requests))
@@ -90,7 +90,7 @@ func (r *Registry) Write(w io.Writer) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	fmt.Fprint(w, "# HELP mercury_http_requests_total HTTP requests by method and status class.\n# TYPE mercury_http_requests_total counter\n")
+	_, _ = fmt.Fprint(w, "# HELP mercury_http_requests_total HTTP requests by method and status class.\n# TYPE mercury_http_requests_total counter\n")
 	for _, k := range keys {
 		var method, class string
 		for i := range k {
@@ -99,7 +99,7 @@ func (r *Registry) Write(w io.Writer) {
 				break
 			}
 		}
-		fmt.Fprintf(w, "mercury_http_requests_total{method=%q,status=%q} %d\n", method, class, r.requests[k].Load())
+		_, _ = fmt.Fprintf(w, "mercury_http_requests_total{method=%q,status=%q} %d\n", method, class, r.requests[k].Load())
 	}
 	names := make([]string, 0, len(r.gauges))
 	for n := range r.gauges {
@@ -113,9 +113,9 @@ func (r *Registry) Write(w io.Writer) {
 	}
 	r.mu.Unlock()
 
-	fmt.Fprintf(w, "# TYPE mercury_http_request_duration_ms_sum counter\nmercury_http_request_duration_ms_sum %d\n", r.durSumMs.Load())
-	fmt.Fprintf(w, "# TYPE mercury_http_request_duration_ms_count counter\nmercury_http_request_duration_ms_count %d\n", r.durCount.Load())
+	_, _ = fmt.Fprintf(w, "# TYPE mercury_http_request_duration_ms_sum counter\nmercury_http_request_duration_ms_sum %d\n", r.durSumMs.Load())
+	_, _ = fmt.Fprintf(w, "# TYPE mercury_http_request_duration_ms_count counter\nmercury_http_request_duration_ms_count %d\n", r.durCount.Load())
 	for i, n := range names {
-		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s gauge\n%s %g\n", n, helps[i], n, n, gauges[i]())
+		_, _ = fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s gauge\n%s %g\n", n, helps[i], n, n, gauges[i]())
 	}
 }

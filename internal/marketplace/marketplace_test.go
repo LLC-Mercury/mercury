@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -217,10 +218,10 @@ func TestRemoteIndexAndChecksum(t *testing.T) {
 	if b, err := s.Artifact(ctx, good.Entry); err != nil || string(b) != string(wasm) {
 		t.Errorf("good artifact: %v", err)
 	}
-	if b, err := s.Artifact(ctx, tampered.Entry); err != ErrChecksum || b != nil {
+	if b, err := s.Artifact(ctx, tampered.Entry); !errors.Is(err, ErrChecksum) || b != nil {
 		t.Errorf("tampered artifact: %v", err)
 	}
-	if _, err := s.Artifact(ctx, big.Entry); err != ErrTooLarge {
+	if _, err := s.Artifact(ctx, big.Entry); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("declared size ignored: %v", err)
 	}
 	// The index is cached.

@@ -189,7 +189,7 @@ func (n *notionClient) once(ctx context.Context, method, path string, payload []
 	if err != nil {
 		return 0, nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusTooManyRequests {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		return resp.StatusCode, []byte("retry-after:" + strings.TrimSpace(resp.Header.Get("Retry-After"))), nil

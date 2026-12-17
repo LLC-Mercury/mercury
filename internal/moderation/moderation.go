@@ -564,7 +564,7 @@ func (s *Service) callAPI(ctx context.Context, orbitID string, r *row, point, te
 	if err != nil {
 		return "", false, shortErr(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode/100 != 2 {
 		return "", false, fmt.Errorf("the endpoint answered %d", resp.StatusCode)

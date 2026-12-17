@@ -109,8 +109,11 @@ func (s *Service) ResetPassword(ctx context.Context, token, next string) error {
 		return err
 	}
 	if err := validatePassword(next); err != nil {
-		ve := err.(*ValidationError)
-		return &ValidationError{"new_password", ve.Reason, ve.Message}
+		var ve *ValidationError
+		if errors.As(err, &ve) {
+			return &ValidationError{"new_password", ve.Reason, ve.Message}
+		}
+		return err
 	}
 	newHash, err := s.hasher.Hash(ctx, next)
 	if err != nil {

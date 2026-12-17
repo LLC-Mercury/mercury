@@ -95,7 +95,7 @@ func (s *Service) connections(ctx context.Context, orbitID string) ([]DataConnec
 	if err != nil {
 		return nil, nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	groups := map[string][]sourceRow{}
 	byID := map[string]*DataConnection{}
 	var order []string

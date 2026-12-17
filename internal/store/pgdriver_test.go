@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql/driver"
+	"errors"
 	"testing"
 )
 
@@ -10,7 +11,7 @@ import (
 func TestCheckNamedValueDropsNUL(t *testing.T) {
 	c := &rebindConn{}
 	nv := driver.NamedValue{Ordinal: 1, Value: "hi\x00 there\x00"}
-	if err := c.CheckNamedValue(&nv); err != nil && err != driver.ErrSkip {
+	if err := c.CheckNamedValue(&nv); err != nil && !errors.Is(err, driver.ErrSkip) {
 		t.Fatal(err)
 	}
 	if nv.Value != "hi there" {

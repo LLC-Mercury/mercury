@@ -17,7 +17,7 @@ func Apply(log *slog.Logger) {
 		return
 	}
 	for _, path := range []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"} {
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(path) //nolint:gosec // fixed cgroup file path
 		if err != nil {
 			continue
 		}

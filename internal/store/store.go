@@ -118,11 +118,11 @@ func openPostgres(ctx context.Context, dsn string, o Options) (*DB, error) {
 	case "committed", "read committed":
 		db.isolation = sql.LevelReadCommitted
 	default:
-		pool.Close()
+		_ = pool.Close()
 		return nil, fmt.Errorf("unknown transaction isolation %q", o.Isolation)
 	}
 	if err := pool.PingContext(ctx); err != nil {
-		pool.Close()
+		_ = pool.Close()
 		return nil, fmt.Errorf("open database: %w", errors.New(redact(err.Error(), dsn)))
 	}
 	return db, nil
@@ -148,7 +148,7 @@ func openSQLite(ctx context.Context, path string) (*DB, error) {
 
 	r, err := sql.Open("sqlite", path+"?"+pragmas+"&_pragma=query_only(1)")
 	if err != nil {
-		w.Close()
+		_ = w.Close()
 		return nil, err
 	}
 	r.SetMaxOpenConns(4)
@@ -157,7 +157,7 @@ func openSQLite(ctx context.Context, path string) (*DB, error) {
 
 	db := &DB{W: w, R: r, Dialect: SQLite, Path: path}
 	if err := w.PingContext(ctx); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 	return db, nil
@@ -230,7 +230,7 @@ func (db *DB) runTx(ctx context.Context, level sql.IsolationLevel, fn func(tx *s
 		select {
 		case <-ctx.Done():
 			return err
-		case <-time.After(wait + time.Duration(rand.Int64N(int64(wait)+1))):
+		case <-time.After(wait + time.Duration(rand.Int64N(int64(wait)+1))): //nolint:gosec // retry jitter, not security-sensitive
 		}
 	}
 }
@@ -302,7 +302,7 @@ func (db *DB) Migrate(ctx context.Context) (applied int, err error) {
 		if err != nil {
 			return 0, err
 		}
-		defer lock.Close()
+		defer func() { _ = lock.Close() }()
 		if _, err := lock.ExecContext(ctx, `SELECT pg_advisory_lock(?)`, migrationLock); err != nil {
 			return 0, err
 		}
@@ -324,12 +324,12 @@ func (db *DB) Migrate(ctx context.Context) (applied int, err error) {
 	for rows.Next() {
 		var v int
 		if err := rows.Scan(&v); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return 0, err
 		}
 		done[v] = true
 	}
-	rows.Close()
+	_ = rows.Close()
 
 	files, err := fs.Glob(set, dir+"/*.sql")
 	if err != nil {

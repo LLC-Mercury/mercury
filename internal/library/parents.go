@@ -187,6 +187,7 @@ func (s *Service) withParents(ctx context.Context, hits []Hit, topK int) []Hit {
 			content string
 		}
 		found := map[int64]parent{}
+		//nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 		rows, err := s.db.R.QueryContext(ctx, `SELECT p.id, pp.id, pp.content FROM passages p JOIN passage_parents pp ON pp.id = p.parent_id
 			WHERE p.id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, ids...)
 		if err == nil {
@@ -198,7 +199,7 @@ func (s *Service) withParents(ctx context.Context, hits []Hit, topK int) []Hit {
 				}
 				found[id] = p
 			}
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 		}
 		if err != nil {
 			s.opt.Log.Warn("load parents", "err", err)
@@ -267,7 +268,7 @@ func (s *Service) ListParents(ctx context.Context, orbitID, libraryID, documentI
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Parent{}
 	for rows.Next() {
 		p, err := scanParent(rows)

@@ -387,14 +387,14 @@ func (s *Service) download(ctx context.Context, raw string, limit int64) ([]byte
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrFetch, err)
+		return nil, fmt.Errorf("%w: %w", ErrFetch, err)
 	}
 	req.Header.Set("User-Agent", "Mercury-marketplace")
 	resp, err := s.o.Client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrFetch, err)
+		return nil, fmt.Errorf("%w: %w", ErrFetch, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: status %d", ErrFetch, resp.StatusCode)
 	}
@@ -403,7 +403,7 @@ func (s *Service) download(ctx context.Context, raw string, limit int64) ([]byte
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrFetch, err)
+		return nil, fmt.Errorf("%w: %w", ErrFetch, err)
 	}
 	if int64(len(data)) > limit {
 		return nil, ErrTooLarge
@@ -470,7 +470,7 @@ func (s *Service) RemoteTemplate(ctx context.Context, id string) (*blueprint.Tem
 			}
 			if s.o.ValidateTemplate != nil {
 				if err := s.o.ValidateTemplate(t); err != nil {
-					return nil, fmt.Errorf("%w: %v", blueprint.ErrTemplate, err)
+					return nil, fmt.Errorf("%w: %w", blueprint.ErrTemplate, err)
 				}
 			}
 			s.tmu.Lock()
@@ -518,7 +518,7 @@ func (s *Service) Installs(ctx context.Context, orbitID string) (map[string]Inst
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := map[string]Install{}
 	for rows.Next() {
 		var in Install

@@ -68,7 +68,7 @@ func PreparePicture(data []byte) (Picture, error) {
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return Picture{}, fmt.Errorf("%w: %v", ErrPicture, err)
+		return Picture{}, fmt.Errorf("%w: %w", ErrPicture, err)
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > maxPixels {
 		return Picture{}, fmt.Errorf("%w: %dx%d is too large", ErrPicture, cfg.Width, cfg.Height)
@@ -92,7 +92,7 @@ func PreparePicture(data []byte) (Picture, error) {
 		return Picture{}, fmt.Errorf("%w: unknown format %q", ErrPicture, format)
 	}
 	if err != nil {
-		return Picture{}, fmt.Errorf("%w: %v", ErrPicture, err)
+		return Picture{}, fmt.Errorf("%w: %w", ErrPicture, err)
 	}
 	return encodePicture(img)
 }
@@ -171,9 +171,9 @@ func boxResize(src image.Image, w, h int) *image.RGBA {
 			// Premultiplied averages; the missing alpha is white.
 			white := 0xffff*n - a
 			dst.SetRGBA(x, y, color.RGBA{
-				R: uint8((r + white) / n >> 8),
-				G: uint8((g + white) / n >> 8),
-				B: uint8((bl + white) / n >> 8),
+				R: uint8((r + white) / n >> 8),  //nolint:gosec // the average of 16-bit channels shifted right by 8 fits a byte
+				G: uint8((g + white) / n >> 8),  //nolint:gosec // the average of 16-bit channels shifted right by 8 fits a byte
+				B: uint8((bl + white) / n >> 8), //nolint:gosec // the average of 16-bit channels shifted right by 8 fits a byte
 				A: 0xff,
 			})
 		}

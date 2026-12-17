@@ -55,7 +55,9 @@ func TestScale(t *testing.T) {
 		}
 		ins, _ := tx.PrepareContext(ctx, `INSERT INTO passages(document_id, library_id, position, page, content, tokens, hash, vec, bits, scale)
 			VALUES (?, ?, ?, 1, ?, 300, '', ?, ?, ?)`)
+		defer ins.Close()
 		fts, _ := tx.PrepareContext(ctx, `INSERT INTO passages_fts(rowid, terms) VALUES (?, ?)`)
+		defer fts.Close()
 		v := make([]float32, dims)
 		for d := range docs {
 			id := fmt.Sprintf("doc-%04d", d)

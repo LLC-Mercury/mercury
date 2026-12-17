@@ -56,11 +56,11 @@ func PutFile(ctx context.Context, s Store, key, path string) error {
 	if fp, ok := s.(FilePutter); ok {
 		return fp.PutFile(ctx, key, path)
 	}
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // a file Mercury staged itself or a key resolved under the store root
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	st, err := f.Stat()
 	if err != nil {
 		return err
@@ -74,7 +74,7 @@ func ReadAll(ctx context.Context, s Store, key string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	return io.ReadAll(r)
 }
 

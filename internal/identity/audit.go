@@ -92,6 +92,7 @@ func (s *Service) ListAudit(ctx context.Context, orbitID, actorID string, q Audi
 		args = append(args, ms, ms, id)
 	}
 	args = append(args, limit+1)
+	//nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 	rows, err := s.db.R.QueryContext(ctx, `SELECT l.id, COALESCE(l.actor_id, ''), COALESCE(a.name, ''), COALESCE(a.email, ''),
 			l.action, COALESCE(l.target, ''), COALESCE(l.meta_json, ''), l.created_at
 		FROM audit_log l LEFT JOIN accounts a ON a.id = l.actor_id
@@ -99,7 +100,7 @@ func (s *Service) ListAudit(ctx context.Context, orbitID, actorID string, q Audi
 	if err != nil {
 		return nil, "", err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []AuditEntry{}
 	var stamps []int64
 	for rows.Next() {
@@ -145,11 +146,11 @@ func (s *Service) labelTargets(ctx context.Context, es []AuditEntry) {
 		args = append(args, id)
 		marks = append(marks, "?")
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT id, email FROM accounts WHERE id IN (`+strings.Join(marks, ",")+`)`, args...)
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id, email FROM accounts WHERE id IN (`+strings.Join(marks, ",")+`)`, args...) //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 	if err != nil {
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	emails := map[string]string{}
 	for rows.Next() {
 		var id, email string

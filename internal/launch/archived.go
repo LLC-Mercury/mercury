@@ -48,7 +48,7 @@ func (s *Service) archivedGroups(ctx context.Context, orbitID, appID, from, to s
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []archivedGroup
 	for rows.Next() {
 		var g archivedGroup
@@ -154,12 +154,13 @@ func (s *Service) mergeApps(ctx context.Context, orbitID string, since int64, li
 		for _, id := range added {
 			args = append(args, id)
 		}
+		//nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 		fb, err := s.db.R.QueryContext(ctx, `SELECT app_id, SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END), SUM(CASE WHEN rating = -1 THEN 1 ELSE 0 END)
 			FROM feedback WHERE orbit_id = ? AND created_at >= ? AND app_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(added)), ",")+`) GROUP BY app_id`, args...)
 		if err != nil {
 			return nil, err
 		}
-		defer fb.Close()
+		defer func() { _ = fb.Close() }()
 		for fb.Next() {
 			var id string
 			var likes, dislikes int64

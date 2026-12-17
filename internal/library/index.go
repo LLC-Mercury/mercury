@@ -44,7 +44,7 @@ func (s *Service) handleIndex(ctx context.Context, job jobs.Job) error {
 	if err != nil {
 		return err
 	}
-	if d.Status != "queued" && !(d.indexing() && job.Attempt > 1) {
+	if d.Status != "queued" && (!d.indexing() || job.Attempt <= 1) {
 		return nil
 	}
 	err = s.index(ctx, d)
@@ -87,7 +87,7 @@ func (s *Service) setStatus(ctx context.Context, d *Document, status string, ext
 	case "recognizing":
 		status, phase = "parsing", "recognizing"
 	}
-	q := `UPDATE documents SET status = ?, phase = ?, updated_at = ?` + extra + ` WHERE id = ? AND generation = ? AND status NOT IN ('paused', 'error')`
+	q := `UPDATE documents SET status = ?, phase = ?, updated_at = ?` + extra + ` WHERE id = ? AND generation = ? AND status NOT IN ('paused', 'error')` //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 	all := append([]any{status, phase, s.opt.Now().UnixMilli()}, args...)
 	all = append(all, d.ID, d.generation)
 	res, err := s.db.W.ExecContext(ctx, q, all...)
@@ -289,12 +289,12 @@ func (s *Service) cached(ctx context.Context, orbitID, key string, batch []passa
 		marks[i] = "?"
 		args = append(args, r.hash)
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT hash, vec, scale FROM embedding_cache WHERE orbit_id = ? AND model_key = ? AND hash IN (`+
+	rows, err := s.db.R.QueryContext(ctx, `SELECT hash, vec, scale FROM embedding_cache WHERE orbit_id = ? AND model_key = ? AND hash IN (`+ //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 		strings.Join(marks, ",")+`)`, args...)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	found := map[string]struct {
 		vec   []byte
 		scale float32
@@ -323,6 +323,7 @@ func (s *Service) cached(ctx context.Context, orbitID, key string, batch []passa
 func signsOfInt8(q []byte) []byte {
 	words := make([]uint64, (len(q)+63)/64)
 	for i, b := range q {
+		//nolint:gosec // vector packing: deliberate reinterpretation of the byte
 		if int8(b) > 0 {
 			words[i/64] |= 1 << (i % 64)
 		}
@@ -330,7 +331,7 @@ func signsOfInt8(q []byte) []byte {
 	out := make([]byte, len(words)*8)
 	for i, w := range words {
 		for k := 0; k < 8; k++ {
-			out[i*8+k] = byte(w >> (8 * k))
+			out[i*8+k] = byte(w >> (8 * k)) //nolint:gosec // vector packing: deliberate reinterpretation of the byte
 		}
 	}
 	return out
@@ -394,12 +395,12 @@ func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, 
 		if err != nil {
 			return err
 		}
-		defer ins.Close()
+		defer func() { _ = ins.Close() }()
 		fts, err := tx.PrepareContext(ctx, s.ftsInsertSQL())
 		if err != nil {
 			return err
 		}
-		defer fts.Close()
+		defer func() { _ = fts.Close() }()
 		for i, r := range rows {
 			var parentID any
 			if r.parent > 0 {
@@ -451,7 +452,7 @@ func writeParents(ctx context.Context, db *store.DB, tx *sql.Tx, documentID, lib
 	if err != nil {
 		return nil, err
 	}
-	defer ins.Close()
+	defer func() { _ = ins.Close() }()
 	ids := make([]int64, len(parents))
 	for i, p := range parents {
 		id, err := db.StmtInsertID(ctx, ins, documentID, libraryID, i, p.Page, p.Content, p.Tokens)
@@ -499,12 +500,12 @@ func (s *Service) RecoverStuck(ctx context.Context) (int, error) {
 	for rows.Next() {
 		var x stuck
 		if err := rows.Scan(&x.id, &x.orbit, &x.library, &x.failed); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return 0, err
 		}
 		list = append(list, x)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}

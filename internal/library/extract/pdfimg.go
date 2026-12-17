@@ -113,7 +113,7 @@ func flatePicture(x pdf.Value, w, h int) (Picture, error) {
 	}
 	buf := make([]byte, w*h*n)
 	rd := x.Reader()
-	defer rd.Close()
+	defer func() { _ = rd.Close() }()
 	if _, err := io.ReadFull(rd, buf); err != nil {
 		return Picture{}, err
 	}

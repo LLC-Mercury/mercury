@@ -213,7 +213,7 @@ func (s *Service) buildIndex(ctx context.Context, lib *Library) (*memIndex, erro
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	ix := &memIndex{version: lib.indexVersion, words: wordsFor(lib.Dims), docs: newDocTable()}
 	if n := lib.Passages; n > 0 {
 		// Room for every passage up front: growing by appends held two copies
@@ -270,11 +270,11 @@ func (s *Service) applyChanges(ctx context.Context, lib *Library, ix *memIndex, 
 		var v int64
 		var doc string
 		if err := rows.Scan(&v, &doc); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return nil, err
 		}
 		if doc == "" {
-			rows.Close()
+			_ = rows.Close()
 			return nil, nil
 		}
 		versions[v] = true
@@ -283,7 +283,7 @@ func (s *Service) applyChanges(ctx context.Context, lib *Library, ix *memIndex, 
 			changed = append(changed, doc)
 		}
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -306,7 +306,7 @@ func (s *Service) applyChanges(ctx context.Context, lib *Library, ix *memIndex, 
 		for rows.Next() {
 			var e entry
 			if err := rows.Scan(&e.id, &e.b); err != nil {
-				rows.Close()
+				_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 				return nil, err
 			}
 			if len(e.b) != ix.words*8 {

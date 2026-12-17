@@ -92,11 +92,11 @@ func (s *Service) writeHits(ctx context.Context, ids []int64, delta map[int64]in
 	err := s.db.TxCommitted(ctx, func(tx *sql.Tx) error {
 		if s.db.PG() {
 			// An UPDATE does not lock in the order of its list, so lock first.
-			rows, err := tx.QueryContext(ctx, `SELECT id FROM passages WHERE id IN (`+list+`) ORDER BY id FOR UPDATE`, lockArgs...)
+			rows, err := tx.QueryContext(ctx, `SELECT id FROM passages WHERE id IN (`+list+`) ORDER BY id FOR UPDATE`, lockArgs...) //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 			if err != nil {
 				return err
 			}
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 		}
 		_, err := tx.ExecContext(ctx, `WITH v(id, d) AS (VALUES `+strings.Join(values, ",")+`)
 			UPDATE passages SET hits = hits + v.d FROM v WHERE passages.id = v.id`, setArgs...)

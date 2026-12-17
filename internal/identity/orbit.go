@@ -73,6 +73,7 @@ func (s *Service) DeleteOrbit(ctx context.Context, orbitID, actorID, confirm str
 		}
 		// The tables with an orbit_id and no foreign key to cascade from.
 		for _, table := range orbitOwnedTables {
+			//nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE orbit_id = ?`, orbitID); err != nil {
 				return err
 			}

@@ -161,7 +161,7 @@ func cp1251(b []byte) string {
 		case c < 0x80:
 			s.WriteByte(c)
 		case c >= 0xC0:
-			s.WriteRune(rune('А' + int(c) - 0xC0))
+			s.WriteRune(rune('А' + int(c) - 0xC0)) //nolint:gosec // offset inside the Cyrillic block stays within the rune range
 		default:
 			s.WriteRune(cp1251High[c-0x80])
 		}

@@ -98,7 +98,7 @@ func (s *Service) MetadataKeys(ctx context.Context, orbitID, libraryID, actor st
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	byKey := map[string]*MetadataKey{}
 	seen := map[string]map[string]bool{}
 	var names []any

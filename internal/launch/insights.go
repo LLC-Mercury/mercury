@@ -98,7 +98,7 @@ func (s *Service) Stats(ctx context.Context, orbitID, actor, appID string, days,
 	for rows.Next() {
 		var day, n, errs, tin, tout, cost, lat, ann int64
 		if err := rows.Scan(&day, &n, &errs, &tin, &tout, &cost, &lat, &ann); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return nil, err
 		}
 		if d := at(day); d != nil {
@@ -112,7 +112,7 @@ func (s *Service) Stats(ctx context.Context, orbitID, actor, appID string, days,
 			d.Annotated += ann
 		}
 	}
-	rows.Close()
+	_ = rows.Close()
 
 	runArgs := []any{shift, orbitID, since}
 	if appID != "" {
@@ -127,7 +127,7 @@ func (s *Service) Stats(ctx context.Context, orbitID, actor, appID string, days,
 	for rows.Next() {
 		var day, n, errs, tin, tout, cost, lat int64
 		if err := rows.Scan(&day, &n, &errs, &tin, &tout, &cost, &lat); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return nil, err
 		}
 		if d := at(day); d != nil {
@@ -140,7 +140,7 @@ func (s *Service) Stats(ctx context.Context, orbitID, actor, appID string, days,
 			d.latN += n
 		}
 	}
-	rows.Close()
+	_ = rows.Close()
 
 	// People: whoever wrote, from the console, a public page or the API.
 	userArgs := []any{shift, orbitID, since}
@@ -163,14 +163,14 @@ func (s *Service) Stats(ctx context.Context, orbitID, actor, appID string, days,
 	for rows.Next() {
 		var day, n int64
 		if err := rows.Scan(&day, &n); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return nil, err
 		}
 		if d := at(day); d != nil {
 			d.Users = n
 		}
 	}
-	rows.Close()
+	_ = rows.Close()
 	var total int64
 	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(DISTINCT who) FROM (`+users+`)`, userArgs...).Scan(&total); err != nil {
 		return nil, err
@@ -191,7 +191,7 @@ func (s *Service) Stats(ctx context.Context, orbitID, actor, appID string, days,
 	for rows.Next() {
 		var day, likes, dislikes int64
 		if err := rows.Scan(&day, &likes, &dislikes); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return nil, err
 		}
 		if d := at(day); d != nil {
@@ -199,7 +199,7 @@ func (s *Service) Stats(ctx context.Context, orbitID, actor, appID string, days,
 			d.Dislikes += dislikes
 		}
 	}
-	rows.Close()
+	_ = rows.Close()
 
 	archivedApps, err := s.addArchived(ctx, orbitID, appID, first, days, shift, at, out)
 	if err != nil {
@@ -256,7 +256,7 @@ func (s *Service) appStats(ctx context.Context, orbitID string, since int64) ([]
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []AppStat{}
 	index := map[string]int{}
 	for rows.Next() {
@@ -276,7 +276,7 @@ func (s *Service) appStats(ctx context.Context, orbitID string, since int64) ([]
 	if err != nil {
 		return nil, err
 	}
-	defer fb.Close()
+	defer func() { _ = fb.Close() }()
 	for fb.Next() {
 		var id string
 		var likes, dislikes int64
@@ -432,7 +432,7 @@ func (s *Service) Logs(ctx context.Context, orbitID, actor string, f LogFilter) 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Turn{}
 	for rows.Next() {
 		t, err := scanTurn(rows)
@@ -455,7 +455,7 @@ func (s *Service) Conversation(ctx context.Context, orbitID, actor, convID strin
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Turn{}
 	for rows.Next() {
 		t, err := scanTurn(rows)
@@ -496,7 +496,7 @@ func (s *Service) Export(ctx context.Context, orbitID, actor string, f LogFilter
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var cw *csv.Writer
 	var enc *json.Encoder
 	if format == "jsonl" {

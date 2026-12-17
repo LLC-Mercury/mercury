@@ -170,7 +170,7 @@ func (s *Service) Plans(ctx context.Context) ([]Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Plan{}
 	for rows.Next() {
 		var p Plan

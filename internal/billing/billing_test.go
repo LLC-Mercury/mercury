@@ -56,7 +56,7 @@ func TestVerifySignature(t *testing.T) {
 		"too new":      Sign("whsec", now.Add(SignatureTolerance+time.Second), body),
 		"bad time":     "t=abc," + v1,
 	} {
-		if err := s.VerifySignature(h, body); err != ErrBadSignature {
+		if err := s.VerifySignature(h, body); !errors.Is(err, ErrBadSignature) {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}
@@ -87,7 +87,8 @@ func TestDefaultPlanAndUnlimited(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = s.Check(ctx, "o1", LimitAssistants, 1)
-	le, ok := err.(*LimitError)
+	var le *LimitError
+	ok := errors.As(err, &le)
 	if !ok || le.Used != 1 || le.Max != 1 || le.Plan != "Tiny" {
 		t.Fatalf("check: %v", err)
 	}
@@ -99,10 +100,10 @@ func TestDefaultPlanAndUnlimited(t *testing.T) {
 		t.Fatalf("after raising the limit: %v", err)
 	}
 	// The default plan cannot be deleted while orbits follow it.
-	if err := s.DeletePlan(ctx, p.ID); err != ErrInUse {
+	if err := s.DeletePlan(ctx, p.ID); !errors.Is(err, ErrInUse) {
 		t.Fatalf("delete default: %v", err)
 	}
-	if _, _, err := s.SetOrbitPlan(ctx, "missing", p.ID); err != ErrNotFound {
+	if _, _, err := s.SetOrbitPlan(ctx, "missing", p.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown orbit: %v", err)
 	}
 }
@@ -134,7 +135,8 @@ func TestMonthlyCapsLookAtTheCurrentMonthOnly(t *testing.T) {
 		t.Fatalf("last month's spend counted: %v", err)
 	}
 	add("2026-12", 1_000_000, 1)
-	if le, ok := CheckMonthly(ctx, db.R, "o1", now).(*LimitError); !ok || le.Limit != LimitSpend || le.Max != 1 || le.Used != 1 {
+	var le *LimitError
+	if !errors.As(CheckMonthly(ctx, db.R, "o1", now), &le) || le.Limit != LimitSpend || le.Max != 1 || le.Used != 1 {
 		t.Fatalf("spend: %v", le)
 	}
 	// Next month it resets.

@@ -22,7 +22,7 @@ func (db *DB) Listen(ctx context.Context, channel string) (<-chan struct{}, erro
 		return nil, err
 	}
 	if _, err := conn.Exec(ctx, "LISTEN "+pgx.Identifier{channel}.Sanitize()); err != nil {
-		conn.Close(ctx)
+		_ = conn.Close(ctx)
 		return nil, err
 	}
 	out := make(chan struct{}, 1)
@@ -41,7 +41,7 @@ func (db *DB) Listen(ctx context.Context, channel string) (<-chan struct{}, erro
 				if err == nil {
 					_, err = c.Exec(ctx, "LISTEN "+pgx.Identifier{channel}.Sanitize())
 					if err != nil {
-						c.Close(ctx)
+						_ = c.Close(ctx)
 					}
 				}
 				if err != nil {
@@ -57,14 +57,14 @@ func (db *DB) Listen(ctx context.Context, channel string) (<-chan struct{}, erro
 				wake()
 			}
 			if _, err := conn.WaitForNotification(ctx); err != nil {
-				conn.Close(context.WithoutCancel(ctx))
+				_ = conn.Close(context.WithoutCancel(ctx))
 				conn = nil
 				continue
 			}
 			wake()
 		}
 		if conn != nil {
-			conn.Close(context.WithoutCancel(ctx))
+			_ = conn.Close(context.WithoutCancel(ctx))
 		}
 	}()
 	return out, nil

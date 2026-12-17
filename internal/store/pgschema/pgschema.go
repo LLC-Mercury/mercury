@@ -3,6 +3,7 @@
 package pgschema
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -34,7 +35,7 @@ func admin() (*sql.DB, error) {
 		adm = sql.OpenDB(stdlib.GetConnector(*cfg))
 		adm.SetMaxOpenConns(2)
 		// citext is created once in public: concurrent test schemas race on it otherwise.
-		_, aerr = adm.Exec(`CREATE EXTENSION IF NOT EXISTS citext`)
+		_, aerr = adm.ExecContext(context.Background(), `CREATE EXTENSION IF NOT EXISTS citext`)
 	})
 	return adm, aerr
 }
@@ -47,9 +48,9 @@ func New(t testing.TB) string {
 		t.Fatal(err)
 	}
 	schema := "t_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:20]
-	if _, err := a.Exec(fmt.Sprintf(`CREATE SCHEMA %s`, schema)); err != nil {
+	if _, err := a.ExecContext(t.Context(), fmt.Sprintf(`CREATE SCHEMA %s`, schema)); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { a.Exec(fmt.Sprintf(`DROP SCHEMA %s CASCADE`, schema)) })
+	t.Cleanup(func() { _, _ = a.ExecContext(context.Background(), fmt.Sprintf(`DROP SCHEMA %s CASCADE`, schema)) })
 	return schema
 }

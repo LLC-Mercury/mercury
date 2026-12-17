@@ -219,7 +219,7 @@ func (s *Service) ListSources(ctx context.Context, orbitID, libraryID, actor str
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Source{}
 	for rows.Next() {
 		src, err := scanSource(rows)
@@ -613,12 +613,12 @@ func (s *Service) DeleteSource(ctx context.Context, orbitID, libraryID, id, acto
 		for rows.Next() {
 			var g gone
 			if err := rows.Scan(&g.id, &g.sha); err != nil {
-				rows.Close()
+				_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 				return err
 			}
 			docs = append(docs, g)
 		}
-		rows.Close()
+		_ = rows.Close()
 		if _, err := tx.ExecContext(ctx, `DELETE FROM documents WHERE source_id = ? AND library_id = ?`, id, libraryID); err != nil {
 			return err
 		}
@@ -684,7 +684,7 @@ func (s *Service) startSync(ctx context.Context, id string) (bool, error) {
 		return false, err
 	}
 	if err := s.checkGate(ctx, orbitID, billing.LimitDocuments, 1); err != nil {
-		if se := planLimitSourceError(err); se != err {
+		if se := planLimitSourceError(err); se != err { //nolint:errorlint // identity check: planLimitSourceError hands back its argument when it has nothing to translate
 			_, _ = s.db.W.ExecContext(context.WithoutCancel(ctx), `UPDATE library_sources SET status = 'error', error = ?, updated_at = ?
 				WHERE id = ? AND status != 'syncing'`, cutBytes(se.Error(), 500), s.opt.Now().UnixMilli(), id)
 			s.notifySource(ctx, id)
@@ -728,12 +728,12 @@ func (s *Service) recoverSources(ctx context.Context, before int64) (int, error)
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return 0, err
 		}
 		ids = append(ids, id)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
@@ -784,12 +784,12 @@ func (s *Service) RunDueSources(ctx context.Context) {
 	for rows.Next() {
 		var d due
 		if err := rows.Scan(&d.id, &d.schedule, &d.next); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return
 		}
 		list = append(list, d)
 	}
-	rows.Close()
+	_ = rows.Close()
 	for _, d := range list {
 		res, err := s.db.W.ExecContext(ctx, `UPDATE library_sources SET next_sync_at = ? WHERE id = ? AND next_sync_at = ? AND schedule = ?`,
 			s.nextSync(d.schedule, now), d.id, d.next, d.schedule)
@@ -850,7 +850,7 @@ func (s *Service) newRun(ctx context.Context, src *Source) (*syncRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var k knownDoc
 		var ref, meta string
@@ -1123,7 +1123,7 @@ func (r *syncRun) page(ctx context.Context, p fetchedPage) error {
 	}
 	sha, size, release, err := s.storeFile(ctx, body, scan, check)
 	if err != nil {
-		if e := planLimitSourceError(err); e != err {
+		if e := planLimitSourceError(err); e != err { //nolint:errorlint // identity check: planLimitSourceError hands back its argument when it has nothing to translate
 			return e
 		}
 		var fr interface{ FileRejected() }
@@ -1328,7 +1328,7 @@ func (s *Service) PreviewSource(ctx context.Context, orbitID, libraryID, actor s
 func (s *Service) sourceParseName(d *Document) string {
 	var src sql.NullString
 	var mime string
-	if err := s.db.R.QueryRow(`SELECT source_id, mime FROM documents WHERE id = ?`, d.ID).Scan(&src, &mime); err == nil && src.Valid && mime == "text/markdown" {
+	if err := s.db.R.QueryRowContext(context.Background(), `SELECT source_id, mime FROM documents WHERE id = ?`, d.ID).Scan(&src, &mime); err == nil && src.Valid && mime == "text/markdown" {
 		return "page.md"
 	}
 	return d.Name
@@ -1359,7 +1359,7 @@ func (s *Service) attachSources(ctx context.Context, libraryID string, docs []Do
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	type info struct{ source, url string }
 	found := map[string]info{}
 	for rows.Next() {

@@ -39,12 +39,13 @@ func (s *Service) Annotations(ctx context.Context, orbitID, actor, appID, q stri
 		like := "%" + escapeLike(q) + "%"
 		args = append(args, like, like)
 	}
+	//nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 	rows, err := s.db.R.QueryContext(ctx, `SELECT id, app_id, question, answer, hits, last_hit_at, created_at, updated_at
 		FROM annotations WHERE `+where+` ORDER BY updated_at DESC LIMIT 500`, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Annotation{}
 	for rows.Next() {
 		var a Annotation
@@ -225,7 +226,7 @@ func (s *Service) loadAnnotations(ctx context.Context, appID string) ([]annotati
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []annotationEntry
 	for rows.Next() {
 		var id, q, a string

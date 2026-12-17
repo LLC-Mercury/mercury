@@ -217,7 +217,7 @@ func (s *Service) CreateKey(ctx context.Context, orbitID, actor string, in KeyIn
 const keySelect = `SELECT id, name, prefix, access, all_bases, expires_at, calls, created_at, last_used_at FROM knowledge_keys`
 
 func (s *Service) scanKeys(ctx context.Context, rows *sql.Rows) ([]Key, error) {
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Key{}
 	now := s.opt.Now()
 	for rows.Next() {
@@ -252,7 +252,7 @@ func (s *Service) attachKeyBases(ctx context.Context, orbitID string, keys []Key
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var kid, lid string
 		if err := rows.Scan(&kid, &lid); err != nil {
@@ -348,7 +348,7 @@ func (s *Service) UpdateKey(ctx context.Context, orbitID, actor, id string, in K
 				if err != nil {
 					return err
 				}
-				defer rows.Close()
+				defer func() { _ = rows.Close() }()
 				for rows.Next() {
 					var l string
 					if err := rows.Scan(&l); err != nil {
@@ -459,7 +459,7 @@ func (s *Service) VerifyKey(ctx context.Context, secret string) (*KeyAccess, err
 		if err != nil {
 			return nil, err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var l string
 			if err := rows.Scan(&l); err != nil {

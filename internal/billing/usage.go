@@ -198,7 +198,7 @@ func (s *Service) Orbits(ctx context.Context, q string, limit, offset int) ([]Ov
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Overview{}
 	for rows.Next() {
 		var o Overview
@@ -214,7 +214,7 @@ func (s *Service) Orbits(ctx context.Context, q string, limit, offset int) ([]Ov
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	rows.Close()
+	_ = rows.Close()
 	// Names of the plans that apply (own or default) in one more query.
 	plans, err := s.Plans(ctx)
 	if err != nil {

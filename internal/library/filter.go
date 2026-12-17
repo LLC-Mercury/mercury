@@ -49,13 +49,14 @@ func (s *Service) scope(ctx context.Context, libs []*Library, f *meta.Filter) (*
 	}
 	where, args := filterSQL(f, s.db.PG())
 	libsJSON, _ := json.Marshal(libraryIDsOf(libs))
+	//nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 	rows, err := s.db.R.QueryContext(ctx, `SELECT d.id, d.passages FROM documents d
 		WHERE d.library_id IN (SELECT value FROM json_each(?)) AND d.enabled = 1 AND (`+where+`)`,
 		append([]any{string(libsJSON)}, args...)...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	sc := &scope{docs: []string{}}
 	for rows.Next() {
 		var id string
@@ -101,12 +102,12 @@ func (sc *scope) wordClause(ctx context.Context, s *Service) (string, []any, err
 			for rows.Next() {
 				var id int64
 				if err := rows.Scan(&id); err != nil {
-					rows.Close()
+					_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 					return "", nil, err
 				}
 				ids = append(ids, id)
 			}
-			rows.Close()
+			_ = rows.Close()
 			if err := rows.Err(); err != nil {
 				return "", nil, err
 			}
@@ -138,12 +139,12 @@ func (sc *scope) nearest(ctx context.Context, s *Service, ix *memIndex, q []uint
 		for rows.Next() {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
-				rows.Close()
+				_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 				return nil, err
 			}
 			sc.passages[id] = true
 		}
-		rows.Close()
+		_ = rows.Close()
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
@@ -167,7 +168,7 @@ func (ix *memIndex) nearestInDocs(q []uint64, n int, allow []bool) []int64 {
 			continue
 		}
 		d := hamming(ix.bits[i*ix.words:(i+1)*ix.words], q)
-		cands = append(cands, cand{ix.ids[i], uint16(d)})
+		cands = append(cands, cand{ix.ids[i], uint16(d)}) //nolint:gosec // a bit distance between sign vectors, far below 65535
 		counts[d]++
 	}
 	if len(cands) <= n {
@@ -209,7 +210,7 @@ func (ix *memIndex) nearestAmong(q []uint64, n int, allow map[int64]bool) []int6
 			continue
 		}
 		d := hamming(ix.bits[i*ix.words:(i+1)*ix.words], q)
-		cands = append(cands, cand{id, uint16(d)})
+		cands = append(cands, cand{id, uint16(d)}) //nolint:gosec // a bit distance between sign vectors, far below 65535
 		counts[d]++
 	}
 	if len(cands) <= n {

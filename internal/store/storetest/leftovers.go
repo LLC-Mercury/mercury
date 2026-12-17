@@ -74,7 +74,7 @@ func tableColumns(ctx context.Context, t testing.TB, db *store.DB) map[string][]
 				}
 			}
 		}
-		crows.Close()
+		_ = crows.Close()
 	}
 	rows, err := db.R.QueryContext(ctx, `SELECT m.name, p.name, p.type, p."notnull", p.dflt_value, p.pk
 		FROM sqlite_master m, pragma_table_info(m.name) p
@@ -82,7 +82,7 @@ func tableColumns(ctx context.Context, t testing.TB, db *store.DB) map[string][]
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := map[string][]colInfo{}
 	for rows.Next() {
 		var table string
@@ -114,11 +114,11 @@ func SeedRefs(ctx context.Context, t testing.TB, db *store.DB, refs map[string]s
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
 		t.Fatal(err)
 	}
-	defer conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+	defer func() { _, _ = conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`) }()
 	var planted []string
 	cols := tableColumns(ctx, t, db)
 	tables := make([]string, 0, len(cols))
@@ -152,7 +152,7 @@ func SeedRefs(ctx context.Context, t testing.TB, db *store.DB, refs map[string]s
 		if !hit {
 			continue
 		}
-		q := `INSERT OR IGNORE INTO "` + table + `"(` + strings.Join(names, ", ") + `) VALUES (` + strings.TrimSuffix(strings.Repeat("?, ", len(names)), ", ") + `)`
+		q := `INSERT OR IGNORE INTO "` + table + `"(` + strings.Join(names, ", ") + `) VALUES (` + strings.TrimSuffix(strings.Repeat("?, ", len(names)), ", ") + `)` //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 		if _, err := conn.ExecContext(ctx, q, args...); err != nil {
 			t.Fatalf("storetest.SeedRefs: cannot plant a row in %s (add its CHECK values to seedOverrides): %v", table, err)
 		}

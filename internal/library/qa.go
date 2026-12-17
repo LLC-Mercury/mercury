@@ -343,7 +343,7 @@ func (s *Service) cachedPairs(ctx context.Context, orbitID, key string, hashes [
 		for _, h := range part {
 			args = append(args, h)
 		}
-		rows, err := s.db.R.QueryContext(ctx, `SELECT hash, pairs_json FROM qa_cache WHERE orbit_id = ? AND model_key = ? AND hash IN (`+
+		rows, err := s.db.R.QueryContext(ctx, `SELECT hash, pairs_json FROM qa_cache WHERE orbit_id = ? AND model_key = ? AND hash IN (`+ //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 			strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")+`)`, args...)
 		if err != nil {
 			return nil, err
@@ -351,7 +351,7 @@ func (s *Service) cachedPairs(ctx context.Context, orbitID, key string, hashes [
 		for rows.Next() {
 			var h, js string
 			if err := rows.Scan(&h, &js); err != nil {
-				rows.Close()
+				_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 				return nil, err
 			}
 			var pairs []qaPair

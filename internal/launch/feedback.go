@@ -79,7 +79,7 @@ func (s *Service) Ratings(ctx context.Context, ids []string) map[string]int {
 			}
 			marks = append(marks, '?')
 		}
-		rows, err := s.db.R.QueryContext(ctx, `SELECT target_id, rating FROM feedback WHERE target_id IN (`+string(marks)+`)`, args...)
+		rows, err := s.db.R.QueryContext(ctx, `SELECT target_id, rating FROM feedback WHERE target_id IN (`+string(marks)+`)`, args...) //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 		if err != nil {
 			return out
 		}
@@ -90,7 +90,7 @@ func (s *Service) Ratings(ctx context.Context, ids []string) map[string]int {
 				out[id] = r
 			}
 		}
-		rows.Close()
+		_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 	}
 	return out
 }

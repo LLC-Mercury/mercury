@@ -228,11 +228,11 @@ func (a *aggregator) rows() ([]SummaryRow, error) {
 // archived, so it is read from its own table.
 func (s *Service) ratings(ctx context.Context) func(ids []string) (map[string]int, error) {
 	return func(ids []string) (map[string]int, error) {
-		rows, err := s.db.R.QueryContext(ctx, `SELECT target_id, rating FROM feedback WHERE target_id IN (`+marks(len(ids))+`)`, anys(ids)...)
+		rows, err := s.db.R.QueryContext(ctx, `SELECT target_id, rating FROM feedback WHERE target_id IN (`+marks(len(ids))+`)`, anys(ids)...) //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 		if err != nil {
 			return nil, err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		out := map[string]int{}
 		for rows.Next() {
 			var id string
@@ -276,12 +276,12 @@ func (s *Service) summarizeFile(ctx context.Context, a Archive) ([]SummaryRow, e
 	if err != nil {
 		return nil, err
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	zr, err := gzip.NewReader(rc)
 	if err != nil {
 		return nil, err
 	}
-	defer zr.Close()
+	defer func() { _ = zr.Close() }()
 	agg := newAggregator(s.ratings(ctx))
 	br := bufio.NewReaderSize(zr, 1<<20)
 	for {
@@ -320,13 +320,13 @@ func (s *Service) backfill(ctx context.Context, orbitID string) {
 	for rows.Next() {
 		a, err := scanArchive(rows)
 		if err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			s.log.Warn("log archive: reading the archive list", "orbit", orbitID, "err", err)
 			return
 		}
 		todo = append(todo, a)
 	}
-	rows.Close()
+	_ = rows.Close()
 	for _, a := range todo {
 		if ctx.Err() != nil {
 			return

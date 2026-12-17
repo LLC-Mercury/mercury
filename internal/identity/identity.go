@@ -427,7 +427,7 @@ func (s *Service) ListOrbits(ctx context.Context, accountID string) ([]Orbit, er
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Orbit{}
 	for rows.Next() {
 		var o Orbit
@@ -505,7 +505,7 @@ func (s *Service) ListMembers(ctx context.Context, orbitID, accountID string) ([
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Member{}
 	for rows.Next() {
 		var m Member

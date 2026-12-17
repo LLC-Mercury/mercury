@@ -98,7 +98,7 @@ func (h *PasswordHasher) Verify(ctx context.Context, password, encoded string) (
 	if err := h.acquire(ctx); err != nil {
 		return false, err
 	}
-	got := argon2.IDKey([]byte(password), salt, t, mem, p, uint32(len(want)))
+	got := argon2.IDKey([]byte(password), salt, t, mem, p, uint32(len(want))) //nolint:gosec // the length of the derived key, a small constant
 	h.release()
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }

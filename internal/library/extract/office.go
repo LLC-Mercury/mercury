@@ -47,8 +47,8 @@ func zipFile(z *zipBox, name string) ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			defer rc.Close()
-			buf := bytes.NewBuffer(make([]byte, 0, min(int64(f.UncompressedSize64)+bytes.MinRead, z.left+1)))
+			defer func() { _ = rc.Close() }()
+			buf := bytes.NewBuffer(make([]byte, 0, min(int64(f.UncompressedSize64)+bytes.MinRead, z.left+1))) //nolint:gosec // capacity hint only; the read is limited separately
 			if _, err := buf.ReadFrom(io.LimitReader(rc, z.left+1)); err != nil {
 				return nil, err
 			}
@@ -110,7 +110,7 @@ func docxText(data []byte) (*Doc, error) {
 	}
 	for {
 		tok, err := dec.Token()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -335,7 +335,7 @@ func sharedStrings(z *zipBox) ([]string, error) {
 			case "t":
 				inT = inSI
 			case "rPh": // phonetic hints, not content
-				dec.Skip()
+				_ = dec.Skip()
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
