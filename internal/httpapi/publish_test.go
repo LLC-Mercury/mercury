@@ -87,6 +87,12 @@ func TestPublishPublicLinkAndServiceAPI(t *testing.T) {
 	if resp.StatusCode != 422 || body["error"].(map[string]any)["field"] != "user" {
 		t.Fatalf("no user: %d %v", resp.StatusCode, body)
 	}
+	for _, blank := range []string{"  ", "\t\n"} {
+		resp, body = e.do(t, "POST", "/api/v1/service/chat", secret, map[string]any{"query": "hi", "user": blank, "stream": false})
+		if resp.StatusCode != 422 || body["error"].(map[string]any)["field"] != "user" {
+			t.Fatalf("blank user %q: %d %v", blank, resp.StatusCode, body)
+		}
+	}
 	resp, body = e.do(t, "POST", "/api/v1/service/chat", secret, map[string]any{"query": "hi", "user": "client-42", "stream": false})
 	if resp.StatusCode != 200 || body["answer"] != "Hello" || body["status"] != "done" {
 		t.Fatalf("blocking chat: %d %v", resp.StatusCode, body)

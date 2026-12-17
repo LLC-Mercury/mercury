@@ -216,7 +216,7 @@ func PublicVisitor(code, visitorID string) Visitor {
 // APIVisitor is an end user named by a Service API caller.
 func APIVisitor(secret, user string) Visitor {
 	h := sha256.Sum256([]byte(secret))
-	return Visitor{keyHash: h[:], user: "api:" + user}
+	return Visitor{keyHash: h[:], user: "api:" + strings.TrimSpace(user)}
 }
 
 // endUser resolves v for calls that touch conversations, which belong to one end user.
