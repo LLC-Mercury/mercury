@@ -12,14 +12,14 @@ jobs:
   go:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Vet
         run: go vet ./...
       - name: Lint
-        uses: golangci/golangci-lint-action@v8
+        uses: golangci/golangci-lint-action@v9
         with:
           version: latest
       - name: Test
@@ -40,8 +40,8 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -54,13 +54,127 @@ jobs:
     runs-on: ubuntu-latest
     needs: [go, web]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - run: cd web && npm ci && npm run build
       - run: CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/mercury ./cmd/mercury
       - run: bench/measure.sh bin/mercury
+
+  postgres:
+    # The whole suite and the transaction retry drill against a real PostgreSQL (pgvector image, as in deploy/docker-compose.yml).
+    # Started with docker run, not as a service container: a service cannot take server arguments (max_connections).
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Tests create and drop one schema each in this database; the superuser may create the citext extension.
+      MERCURY_TEST_PG: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Start PostgreSQL
+        run: |
+          docker run -d --name pg --shm-size=1g -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=postgres \
+            --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-timeout 3s --health-retries 30 \
+            pgvector/pgvector:pg17 postgres -c max_connections=300
+          for i in $(seq 1 60); do
+            [ "$(docker inspect --format '{{.State.Health.Status}}' pg)" = healthy ] && exit 0
+            sleep 2
+          done
+          docker logs pg
+          exit 1
+      - name: Test on PostgreSQL
+        run: go test -timeout 40m -count=1 -p 2 ./...
+      - name: Transaction retry drill on PostgreSQL
+        # Every transaction runs twice (the first attempt is rolled back as a serialization failure would): a closure that is not retry-safe fails.
+        run: MERCURY_TX_RETRY_DRILL=1 go test -timeout 30m -count=1 -p 2 ./internal/library/... ./internal/identity/... ./internal/studio/...
+      - name: PostgreSQL log on failure
+        if: failure()
+        run: docker logs --tail 200 pg
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker rm -f pg
+
+  python:
+    # The tests that run real CPython (the built-in Python runtime, the "Python" flow step, the operator API).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Show the interpreter
+        run: python --version && python -c "import sys, venv; print(sys.executable)"
+      - name: Test with real Python
+        shell: bash
+        env:
+          MERCURY_TEST_PYTHON: python
+        run: go test -timeout 20m -count=1 -v ./internal/pyruntime/... ./internal/flow/... ./internal/httpapi/... | tee python-test.log
+      - name: Real-Python tests did run
+        # They skip themselves without the interpreter; make sure that did not hide them.
+        run: |
+          for t in TestRealRun TestRealTimeoutKillsTheProcess TestRealMemoryLimit TestPythonStepRealRuntime TestPythonPackageJobLog; do
+            grep -q -- "--- PASS: $t " python-test.log || { echo "$t did not pass or did not run"; exit 1; }
+          done
+
+  docker:
+    # The image from deploy/Dockerfile, then the Compose stack (Mercury + PostgreSQL) through its public port.
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the image (linux/amd64)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: mercury:local
+          build-args: VERSION=ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build for linux/arm64 (not run)
+        # The web and Go stages run on the build host and cross-compile, so this needs no emulation.
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/arm64
+          outputs: type=cacheonly
+          build-args: VERSION=ci-${{ github.sha }}
+          cache-from: type=gha
+      - name: The image starts
+        run: |
+          docker run --rm mercury:local version
+          docker image inspect mercury:local --format 'image size: {{.Size}} bytes'
+      - name: Compose file and environment
+        run: |
+          {
+            echo "MERCURY_PUBLIC_URL=http://localhost:8080"
+            echo "MERCURY_MASTER_KEY=$(openssl rand -base64 32)"
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
+          } > deploy/.env
+          docker compose -f deploy/docker-compose.yml --env-file deploy/.env config --quiet
+      - name: Start the stack
+        run: docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --no-build --wait --wait-timeout 240
+      - name: Smoke test
+        run: deploy/smoke.sh
+      - name: Logs on failure
+        if: failure()
+        run: docker compose -f deploy/docker-compose.yml --env-file deploy/.env logs --no-color --tail 300
+      - name: Bring the stack down
+        if: always()
+        run: docker compose -f deploy/docker-compose.yml --env-file deploy/.env down -v --remove-orphans
