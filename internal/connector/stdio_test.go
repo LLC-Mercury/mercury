@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mercury/internal/testenv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -222,7 +223,9 @@ func TestStdioEnvRules(t *testing.T) {
 }
 
 func TestStdioCrashShowsStderrAndRestartsWithBackoff(t *testing.T) {
-	s := stdioService(t, StdioOptions{Backoff: 150 * time.Millisecond})
+	// The race detector slows the calls below past a short back-off, so it is longer there.
+	backoff := testenv.Scale(150*time.Millisecond, 10)
+	s := stdioService(t, StdioOptions{Backoff: backoff})
 	c, err := s.Create(context.Background(), "o1", "admin", helperInput(map[string]string{"API_TOKEN": "tok-12345678"}))
 	if err != nil {
 		t.Fatal(err)
@@ -240,7 +243,7 @@ func TestStdioCrashShowsStderrAndRestartsWithBackoff(t *testing.T) {
 	if !errors.As(err, &f) || f.Code != "stdio_crashed" || !strings.Contains(f.Detail, "trying again") {
 		t.Fatalf("during back-off: %v", err)
 	}
-	time.Sleep(250 * time.Millisecond)
+	time.Sleep(backoff + 100*time.Millisecond)
 	if out, err := callTool(t, s, c.ID, "echo", "again"); err != nil || out.Text != "echo:again" {
 		t.Fatalf("after back-off: %q %v", out.Text, err)
 	}
