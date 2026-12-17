@@ -44,7 +44,7 @@ func (s *Service) search(ctx context.Context, c *Connector, raw json.RawMessage)
 		Query      string `json:"query"`
 		MaxResults int    `json:"max_results"`
 	}
-	json.Unmarshal(raw, &a)
+	_ = json.Unmarshal(raw, &a)
 	if strings.TrimSpace(a.Query) == "" {
 		return Output{Text: "give a query", IsError: true}, nil
 	}

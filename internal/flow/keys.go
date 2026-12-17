@@ -68,7 +68,7 @@ func (s *Service) Keys(ctx context.Context, orbitID, actor, flowID string) ([]AP
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []APIKey{}
 	for rows.Next() {
 		var k APIKey

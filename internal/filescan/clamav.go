@@ -48,7 +48,7 @@ func (c *clam) ping(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(c.timeout))
 	if _, err := conn.Write([]byte("zVERSION\x00")); err != nil {
 		return "", err
@@ -70,7 +70,7 @@ func (c *clam) scan(ctx context.Context, r io.Reader) (virus string, err error) 
 	if err != nil {
 		return "", err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	defer stop()
 
@@ -83,7 +83,7 @@ func (c *clam) scan(ctx context.Context, r io.Reader) (virus string, err error) 
 	for {
 		n, rerr := io.ReadFull(r, buf[4:])
 		if n > 0 {
-			binary.BigEndian.PutUint32(buf[:4], uint32(n))
+			binary.BigEndian.PutUint32(buf[:4], uint32(n)) //nolint:gosec // a chunk is at most the buffer size
 			_ = conn.SetWriteDeadline(time.Now().Add(c.timeout))
 			if _, werr = conn.Write(buf[:4+n]); werr != nil {
 				break // clamd may have answered already (size limit): read its reply below

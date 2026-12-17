@@ -161,7 +161,7 @@ func TestEncodedSecretsNeverReachRunRecords(t *testing.T) {
 			rows.Scan(&text)
 			texts = append(texts, text)
 		}
-		rows.Close()
+		rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 	}
 	// The stored JSON is itself escaped once more, so look for the forms as
 	// they are and as one more JSON layer writes them.

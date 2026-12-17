@@ -248,7 +248,7 @@ func (s *Sandbox) eval(ctx context.Context, script string, logs *capped) (string
 	r := rt
 	mu.Unlock()
 	if r != nil {
-		go closeWazero(r)
+		go closeWazero(r) //nolint:gosec // the runtime is closed in the background on purpose, after the request context is gone
 	}
 	select {
 	case o := <-done:
@@ -328,7 +328,7 @@ func closeWazero(rt *qjs.Runtime) bool {
 	if !f.IsValid() || f.Type() != wazeroRuntime {
 		return false
 	}
-	w := *(*wazero.Runtime)(unsafe.Pointer(f.UnsafeAddr()))
+	w := *(*wazero.Runtime)(unsafe.Pointer(f.UnsafeAddr())) //nolint:gosec // reads wazero's unexported runtime handle to close it; the field type is checked just above
 	if w == nil {
 		return false
 	}
@@ -409,10 +409,10 @@ func capMemory(b []byte, pages uint64) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		end := j + int(size)
-		if end > len(b) {
+		if size > uint64(len(b)-j) { //nolint:gosec // j never passes len(b), so the difference is not negative
 			return nil, errors.New("truncated wasm section")
 		}
+		end := j + int(size) //nolint:gosec // size was just checked against the bytes left
 		if id != 5 {
 			i = end
 			continue

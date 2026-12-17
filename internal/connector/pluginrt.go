@@ -170,7 +170,7 @@ func (rt *pluginRT) run(ctx context.Context, r *pluginRun) (pluginResult, error)
 		WithCloseOnContextDone(true).
 		WithMemoryLimitPages(r.pages)
 	wr := wazero.NewRuntimeWithConfig(runCtx, cfg)
-	defer wr.Close(context.Background())
+	defer func() { _ = wr.Close(context.Background()) }()
 
 	res := pluginResult{}
 	finish := func(err error) (pluginResult, error) {
@@ -299,7 +299,7 @@ func firstLineOf(s string) string {
 // ---- host functions ----
 
 func (h *hostState) inputLen(_ context.Context, _ api.Module, stack []uint64) {
-	stack[0] = api.EncodeI32(int32(len(h.run.input)))
+	stack[0] = api.EncodeI32(int32(len(h.run.input))) //nolint:gosec // lengths here are bounded far below 2^31 by the plugin I/O limits
 }
 
 // inputRead(ptr, n) copies up to n bytes of the input to the plugin's memory
@@ -313,7 +313,7 @@ func (h *hostState) inputRead(_ context.Context, m api.Module, stack []uint64) {
 		stack[0] = api.EncodeI32(-1)
 		return
 	}
-	stack[0] = api.EncodeI32(int32(n))
+	stack[0] = api.EncodeI32(int32(n)) //nolint:gosec // lengths here are bounded far below 2^31 by the plugin I/O limits
 }
 
 func (h *hostState) outputWrite(_ context.Context, m api.Module, stack []uint64) {
@@ -340,7 +340,7 @@ func (h *hostState) log(_ context.Context, m api.Module, stack []uint64) {
 	if level < 0 || level >= len(logLevels) {
 		level = 1
 	}
-	fmt.Fprintf(h.logs, "[%s] %s\n", logLevels[level], b)
+	_, _ = fmt.Fprintf(h.logs, "[%s] %s\n", logLevels[level], b)
 }
 
 type pluginHTTPRequest struct {
@@ -372,7 +372,7 @@ func (h *hostState) httpRequest(_ context.Context, m api.Module, stack []uint64)
 		resp = h.doHTTP(b)
 	}
 	h.resp, _ = json.Marshal(resp)
-	stack[0] = api.EncodeI32(int32(len(h.resp)))
+	stack[0] = api.EncodeI32(int32(len(h.resp))) //nolint:gosec // lengths here are bounded far below 2^31 by the plugin I/O limits
 }
 
 func (h *hostState) httpResponseRead(_ context.Context, m api.Module, stack []uint64) {
@@ -384,7 +384,7 @@ func (h *hostState) httpResponseRead(_ context.Context, m api.Module, stack []ui
 		stack[0] = api.EncodeI32(-1)
 		return
 	}
-	stack[0] = api.EncodeI32(int32(n))
+	stack[0] = api.EncodeI32(int32(n)) //nolint:gosec // lengths here are bounded far below 2^31 by the plugin I/O limits
 }
 
 func (h *hostState) doHTTP(raw []byte) pluginHTTPResponse {
@@ -484,7 +484,7 @@ func (h *hostState) fetch(in pluginHTTPRequest, body []byte) pluginFetched {
 	if err != nil {
 		return pluginFetched{err: pluginNetError(err)}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, pluginMaxRespBody+1))
 	if err != nil && h.ctx.Err() != nil {
 		return pluginFetched{err: "the request did not finish in time"}

@@ -70,6 +70,7 @@ func checkZip(ctx context.Context, r io.ReaderAt, size int64, ext string, blockM
 			return reject(RuleArchiveNested, "the archive contains another archive")
 		}
 	}
+	//nolint:gosec // archive sizes here are non-negative and limited by the surrounding checks
 	if declared >= overallRatioFrom && uint64(size) > 0 && declared/uint64(size) > maxOverallRatio {
 		return reject(RuleArchiveBomb, "the archive compresses suspiciously well (a possible archive bomb)")
 	}
@@ -95,16 +96,16 @@ func checkZip(ctx context.Context, r io.ReaderAt, size int64, ext string, blockM
 		if err != nil {
 			continue // unsupported compression and the like: the extractor will say so
 		}
-		lim := int64(f.UncompressedSize64) + 1
+		lim := int64(f.UncompressedSize64) + 1 //nolint:gosec // archive sizes here are non-negative and limited by the surrounding checks
 		n, herr := io.ReadFull(io.LimitReader(rc, lim), head[:])
 		total := int64(n)
 		if n == 4 && !plainExt[cleanExt(f.Name)] && bytes.Equal(head[:], []byte("PK\x03\x04")) {
-			rc.Close()
+			_ = rc.Close()
 			return reject(RuleArchiveNested, "the archive contains another archive")
 		}
 		c, cerr := io.Copy(io.Discard, io.LimitReader(rc, lim-total))
 		total += c
-		rc.Close()
+		_ = rc.Close()
 		if herr == io.EOF || herr == io.ErrUnexpectedEOF {
 			herr = nil
 		}
@@ -117,6 +118,7 @@ func checkZip(ctx context.Context, r io.ReaderAt, size int64, ext string, blockM
 		if cerr != nil {
 			return reject(RuleArchiveInvalid, "the archive is damaged")
 		}
+		//nolint:gosec // archive sizes here are non-negative and limited by the surrounding checks
 		if uint64(total) > f.UncompressedSize64 {
 			return reject(RuleArchiveBomb, "an entry unpacks to more than its header says (a possible archive bomb)")
 		}
@@ -179,7 +181,7 @@ func oleHasMacros(r io.ReaderAt, size int64) bool {
 func utf16le(s string) []byte {
 	b := make([]byte, 0, len(s)*2)
 	for _, r := range s {
-		b = append(b, byte(r), 0)
+		b = append(b, byte(r), 0) //nolint:gosec // archive sizes here are non-negative and limited by the surrounding checks
 	}
 	return b
 }

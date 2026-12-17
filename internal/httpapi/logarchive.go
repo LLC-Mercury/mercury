@@ -80,7 +80,7 @@ func (s *Server) downloadLogArchive(w http.ResponseWriter, r *http.Request) {
 		s.logArchiveError(w, r, err)
 		return
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	s.audit(r, orbitID, "log_archive.download", a.ID, map[string]any{"day": a.Day, "part": a.Part, "size": a.Size, "sha256": a.SHA256})
 	name := "mercury-logs-" + a.Day + ".jsonl.gz"
 	if a.Part > 1 {

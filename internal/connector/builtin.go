@@ -64,7 +64,7 @@ func (s *Service) runBuiltin(ctx context.Context, name string, raw json.RawMessa
 		var a struct {
 			Timezone string `json:"timezone"`
 		}
-		json.Unmarshal(raw, &a)
+		_ = json.Unmarshal(raw, &a)
 		loc := time.Local
 		if a.Timezone != "" {
 			l, err := time.LoadLocation(a.Timezone)
@@ -94,7 +94,7 @@ func (s *Service) runBuiltin(ctx context.Context, name string, raw json.RawMessa
 		var a struct {
 			URL string `json:"url"`
 		}
-		json.Unmarshal(raw, &a)
+		_ = json.Unmarshal(raw, &a)
 		return s.readPage(ctx, a.URL)
 
 	case "http_request":

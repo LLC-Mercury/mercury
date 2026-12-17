@@ -134,13 +134,6 @@ func (h *humanNode) run(context.Context, *exec) (*result, error) {
 	return nil, errors.New("a step that waits for a person cannot run on its own")
 }
 
-// cleanAnswer checks a person's values against the step's fields, the way a
-// run's inputs are checked against the Start form.
-func (h *humanNode) cleanAnswer(values map[string]any) (map[string]any, error) {
-	st := startNode{Inputs: h.Fields}
-	return st.cleanInputs(values)
-}
-
 // emptyAnswer is what a step that timed out gives: empty fields.
 func emptyAnswer(fields []InputField) map[string]any {
 	out := map[string]any{}

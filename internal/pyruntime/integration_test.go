@@ -3,6 +3,7 @@ package pyruntime
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -449,7 +450,7 @@ func TestRealPackages(t *testing.T) {
 		t.Fatalf("a failed install was kept: %+v", list)
 	}
 	// Remove.
-	if _, err := m.RemovePackage(context.Background(), "nothing-here"); err != ErrNotFound {
+	if _, err := m.RemovePackage(context.Background(), "nothing-here"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("%v", err)
 	}
 	jr, err := m.RemovePackage(context.Background(), "MercuryTestPkg")

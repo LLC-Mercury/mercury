@@ -89,7 +89,7 @@ func (s *Service) AppConversations(ctx context.Context, flowID, endUser string) 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Conversation{}
 	for rows.Next() {
 		var c Conversation
@@ -125,7 +125,7 @@ func (s *Service) AppMessages(ctx context.Context, flowID, endUser, convID strin
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Turn{}
 	for rows.Next() {
 		var t Turn

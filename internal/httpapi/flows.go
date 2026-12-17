@@ -380,7 +380,7 @@ func (s *Server) streamRun(w http.ResponseWriter, r *http.Request, run flowRunne
 				case <-t.C:
 					mu.Lock()
 					if !broken {
-						fmt.Fprint(w, ": ping\n\n")
+						_, _ = fmt.Fprint(w, ": ping\n\n")
 						flusher.Flush()
 					}
 					mu.Unlock()
@@ -451,7 +451,7 @@ func (s *Server) flowNodeOutputs(w http.ResponseWriter, r *http.Request) {
 		s.flowError(w, r, err)
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Length", strconv.FormatInt(f.Size, 10))

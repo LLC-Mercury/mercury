@@ -305,7 +305,7 @@ func claimAnswersTx(ctx context.Context, q querier, runID string, now time.Time)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []*answered
 	for rows.Next() {
 		var a answered
@@ -669,7 +669,7 @@ func (s *Service) Waits(ctx context.Context, orbitID, actor, flowID, status stri
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Wait{}
 	for rows.Next() {
 		w, err := scanWait(rows)
@@ -803,7 +803,7 @@ func (s *Service) TickWaits(ctx context.Context) {
 			due = append(due, id)
 		}
 	}
-	rows.Close()
+	_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 	for _, id := range due {
 		if _, err := s.db.W.ExecContext(ctx, `UPDATE flow_waits SET status = 'expired' WHERE id = ? AND status = 'waiting'`, id); err != nil {
 			if ctx.Err() == nil {
@@ -827,7 +827,7 @@ func (s *Service) TickWaits(ctx context.Context) {
 			runs = append(runs, id)
 		}
 	}
-	rows.Close()
+	_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 	for _, id := range runs {
 		if len(s.sem) == cap(s.sem) {
 			return // busy: the next tick tries again

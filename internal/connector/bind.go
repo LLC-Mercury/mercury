@@ -230,12 +230,8 @@ func (c *Connector) authorize(req *http.Request) {
 	}
 }
 
-// do sends a request to a connector's address and reads at most maxResponse bytes of the answer.
-func (s *Service) do(req *http.Request) (int, http.Header, []byte, error) {
-	return send(s.client, req)
-}
-
-// doFor is do for a call that carries the connector's credentials.
+// doFor sends a request to a connector's address with the connector's credentials
+// and reads at most maxResponse bytes of the answer.
 func (s *Service) doFor(c *Connector, req *http.Request) (int, http.Header, []byte, error) {
 	return send(s.clientFor(c), req)
 }
@@ -251,7 +247,7 @@ func send(c *http.Client, req *http.Request) (int, http.Header, []byte, error) {
 	if err != nil {
 		return 0, nil, nil, scrubErr(err, "")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	return resp.StatusCode, resp.Header, body, err
 }
@@ -262,10 +258,10 @@ func httpFailure(status int, body []byte) *Failure {
 	if len(detail) > 300 {
 		detail = detail[:300]
 	}
-	switch {
-	case status == 401 || status == 403:
+	switch status {
+	case 401, 403:
 		return &Failure{Code: "auth_failed", Detail: detail}
-	case status == 404:
+	case 404:
 		return &Failure{Code: "not_found", Detail: detail}
 	}
 	return &Failure{Code: "server_error", Detail: strconv.Itoa(status) + " " + detail}

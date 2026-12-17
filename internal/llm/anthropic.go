@@ -114,7 +114,7 @@ func (p *anthropic) Chat(ctx context.Context, req Request, onDelta func(string) 
 	if err != nil {
 		return Reply{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var usage Usage
 	var calls callBuilder

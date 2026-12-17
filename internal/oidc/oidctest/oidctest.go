@@ -81,7 +81,7 @@ func (i *IdP) SetUser(u User) {
 }
 
 func (i *IdP) discovery(w http.ResponseWriter, r *http.Request) {
-	json.NewEncoder(w).Encode(map[string]any{
+	_ = json.NewEncoder(w).Encode(map[string]any{
 		"issuer": i.URL(), "authorization_endpoint": i.URL() + "/authorize",
 		"token_endpoint": i.URL() + "/token", "jwks_uri": i.URL() + "/jwks",
 		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post"},
@@ -104,7 +104,7 @@ func (i *IdP) jwks(w http.ResponseWriter, r *http.Request) {
 		"kty": "EC", "kid": i.Kid + "-ec", "use": "sig", "alg": "ES256", "crv": "P-256",
 		"x": b64(pad32(i.ec.X.Bytes())), "y": b64(pad32(i.ec.Y.Bytes())),
 	}}
-	json.NewEncoder(w).Encode(map[string]any{"keys": keys})
+	_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
 }
 
 func (i *IdP) authorize(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +124,7 @@ func (i *IdP) authorize(w http.ResponseWriter, r *http.Request) {
 	v.Set("code", code)
 	v.Set("state", q.Get("state"))
 	u.RawQuery = v.Encode()
-	http.Redirect(w, r, u.String(), http.StatusFound)
+	http.Redirect(w, r, u.String(), http.StatusFound) //nolint:gosec // test double: the redirect target is the client's registered redirect URI
 }
 
 func randBytes(n int) []byte {
@@ -170,7 +170,7 @@ func (i *IdP) token(w http.ResponseWriter, r *http.Request) {
 		edit(claims)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": i.Sign(claims)})
+	_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": i.Sign(claims)})
 }
 
 // Sign makes an ID token from claims, honoring EC and Wrong.

@@ -151,7 +151,7 @@ func (s *Server) exportSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="SKILL.md"`)
-	io.WriteString(w, studio.RenderSkillMD(studio.SkillInput{Name: sk.Name, Description: sk.Description, Body: sk.Body}))
+	_, _ = io.WriteString(w, studio.RenderSkillMD(studio.SkillInput{Name: sk.Name, Description: sk.Description, Body: sk.Body}))
 }
 
 // formFile reads the "file" part of a multipart request, at most max bytes.
@@ -169,12 +169,12 @@ func formFile(r *http.Request, max int64) (name string, data []byte, err error) 
 			return "", nil, errBadUpload
 		}
 		if part.FormName() != "file" || part.FileName() == "" {
-			part.Close()
+			_ = part.Close()
 			continue
 		}
 		data, err := io.ReadAll(io.LimitReader(part, max+1))
 		name := part.FileName()
-		part.Close()
+		_ = part.Close()
 		if err != nil {
 			return "", nil, err
 		}

@@ -29,7 +29,7 @@ var resetAccepted = map[string]string{"status": "accepted"}
 // passwordResetOn reports whether the forgot-password flow is offered: email
 // works on this server and password sign-in is not replaced by SSO.
 func (s *Server) passwordResetOn() bool {
-	return s.d.Notify.EmailConfigured() && !(s.d.SSO != nil && s.d.SSO.PasswordOff)
+	return s.d.Notify.EmailConfigured() && (s.d.SSO == nil || !s.d.SSO.PasswordOff)
 }
 
 func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {

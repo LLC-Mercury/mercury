@@ -270,7 +270,7 @@ func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Connector,
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		c, err := scan(rows)
 		if err != nil {
@@ -281,7 +281,7 @@ func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Connector,
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows.Close()
+	_ = rows.Close()
 	for i := range out {
 		if out[i].Kind == KindFlow {
 			s.syncFlow(ctx, &out[i])
@@ -319,10 +319,10 @@ func scan(r scanner) (*Connector, error) {
 		&tools, &off, &checked, &c.Error, &created, &updated); err != nil {
 		return nil, err
 	}
-	json.Unmarshal([]byte(cfg), &c.Config)
-	json.Unmarshal([]byte(tools), &c.Tools)
+	_ = json.Unmarshal([]byte(cfg), &c.Config)
+	_ = json.Unmarshal([]byte(tools), &c.Tools)
 	var offList []string
-	json.Unmarshal([]byte(off), &offList)
+	_ = json.Unmarshal([]byte(off), &offList)
 	for i := range c.Tools {
 		c.Tools[i].Off = contains(offList, c.Tools[i].Name)
 	}
@@ -655,7 +655,7 @@ func (s *Service) apply(c *Connector, in Input, creating bool) error {
 	if name == "" && c.Kind == KindFlow {
 		name = c.Name // when creating, check names it after the flow
 	}
-	if (name == "" && !(c.Kind == KindFlow && creating)) || utf8.RuneCountInString(name) > 80 {
+	if (name == "" && (c.Kind != KindFlow || !creating)) || utf8.RuneCountInString(name) > 80 {
 		return validation("name", "required", "name is required, at most 80 characters")
 	}
 	c.Name = name

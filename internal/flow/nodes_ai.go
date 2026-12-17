@@ -113,7 +113,7 @@ func parseObject(text string, fields []Field) (map[string]any, error) {
 		}
 		conv, err := coerce(val, f.Type)
 		if err != nil {
-			return nil, fmt.Errorf("%q: %v", f.Name, err)
+			return nil, fmt.Errorf("%q: %w", f.Name, err)
 		}
 		out[f.Name] = conv
 	}

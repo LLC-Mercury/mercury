@@ -71,7 +71,7 @@ func parseOAuthState(secret string) (*oauthState, bool) {
 
 func (st *oauthState) encode() string {
 	st.Marker = oauthStatePrefix
-	b, _ := json.Marshal(st)
+	b, _ := json.Marshal(st) //nolint:gosec // the token set is encrypted before it is stored
 	return string(b)
 }
 
@@ -128,9 +128,9 @@ func (s *Service) getJSON(ctx context.Context, u string, v any) (int, error) {
 	if err != nil {
 		return 0, reachFailure(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return resp.StatusCode, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, oauthMaxMetadata))
@@ -177,8 +177,8 @@ func (s *Service) discover(ctx context.Context, mcpURL string) (*discovery, erro
 		if err != nil {
 			return nil, reachFailure(err)
 		}
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
 		if resp.StatusCode == http.StatusUnauthorized {
 			for _, m := range headerParam.FindAllStringSubmatch(resp.Header.Get("WWW-Authenticate"), -1) {
 				switch strings.ToLower(m[1]) {
@@ -317,7 +317,7 @@ func (s *Service) register(ctx context.Context, d *discovery, redirect string) (
 	if err != nil {
 		return "", "", "", reachFailure(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, oauthMaxMetadata))
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		return "", "", "", &Failure{Code: "oauth_registration", Detail: oauthDetail(raw, resp.StatusCode, "")}
@@ -349,7 +349,7 @@ func oauthDetail(raw []byte, status int, hide string) string {
 		Error       string `json:"error"`
 		Description string `json:"error_description"`
 	}
-	json.Unmarshal(raw, &e)
+	_ = json.Unmarshal(raw, &e)
 	msg := fmt.Sprintf("status %d", status)
 	if errCodeRe.MatchString(e.Error) {
 		msg = e.Error
@@ -454,9 +454,9 @@ func (s *Service) OAuthStart(ctx context.Context, orbitID, actor, id string) (au
 		return "", "", err
 	}
 	now := s.now()
-	s.db.W.ExecContext(ctx, `DELETE FROM connector_oauth_flows WHERE expires_at < ?`, now.UnixMilli())
+	_, _ = s.db.W.ExecContext(ctx, `DELETE FROM connector_oauth_flows WHERE expires_at < ?`, now.UnixMilli())
 	var open int
-	s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM connector_oauth_flows WHERE orbit_id = ?`, orbitID).Scan(&open)
+	_ = s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM connector_oauth_flows WHERE orbit_id = ?`, orbitID).Scan(&open)
 	if open >= oauthMaxFlows {
 		return "", "", &Failure{Code: "oauth_busy", Detail: "too many sign-ins are open; wait a few minutes"}
 	}
@@ -548,7 +548,7 @@ func (s *Service) tokenRequest(ctx context.Context, st *oauthState, form url.Val
 	if err != nil {
 		return reachFailure(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, oauthMaxMetadata))
 	if err != nil {
 		return reachFailure(err)
@@ -558,7 +558,7 @@ func (s *Service) tokenRequest(ctx context.Context, st *oauthState, form url.Val
 		var e struct {
 			Error string `json:"error"`
 		}
-		json.Unmarshal(raw, &e)
+		_ = json.Unmarshal(raw, &e)
 		if resp.StatusCode >= 500 {
 			return &Failure{Code: "server_error", Detail: detail}
 		}
@@ -664,7 +664,7 @@ func (s *Service) oauthToken(ctx context.Context, orbitID, id, rejected string) 
 // markSignIn records that the stored sign-in no longer works, so the console
 // offers "sign in again".
 func (s *Service) markSignIn(ctx context.Context, c *Connector) {
-	s.db.W.ExecContext(context.WithoutCancel(ctx), `UPDATE connectors SET error = ? WHERE id = ? AND orbit_id = ?`,
+	_, _ = s.db.W.ExecContext(context.WithoutCancel(ctx), `UPDATE connectors SET error = ? WHERE id = ? AND orbit_id = ?`,
 		(&Failure{Code: CodeSignIn, Detail: signInRequiredMsg}).Error(), c.ID, c.orbitID)
 }
 

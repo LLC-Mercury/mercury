@@ -156,7 +156,7 @@ func (s *Service) ListPrices(ctx context.Context, orbitID, actor string) ([]Mode
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []ModelPrice{}
 	for rows.Next() {
 		var p ModelPrice
@@ -255,7 +255,7 @@ func (s *Service) GetUsage(ctx context.Context, orbitID, actor, mon string) (*Us
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	index := map[string]int{}
 	for rows.Next() {
 		var id, name, source string

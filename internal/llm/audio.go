@@ -89,7 +89,7 @@ func (p *openAI) Speak(ctx context.Context, model, voice, format, text string) (
 		if err != nil {
 			return err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		data, err := io.ReadAll(io.LimitReader(resp.Body, maxAudioReply))
 		if err != nil {
 			return err
@@ -146,7 +146,7 @@ func (p *openAI) Transcribe(ctx context.Context, model, filename, contentType st
 		if err != nil {
 			return err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		if err != nil {
 			return err

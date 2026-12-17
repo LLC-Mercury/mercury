@@ -140,7 +140,7 @@ func (s *Service) ListAssistants(ctx context.Context, orbitID, actor string) ([]
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Assistant{}
 	for rows.Next() {
 		a, err := scanAssistant(rows)
@@ -152,7 +152,7 @@ func (s *Service) ListAssistants(ctx context.Context, orbitID, actor string) ([]
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows.Close()
+	_ = rows.Close()
 	tags, err := apptag.IDs(ctx, s.db.R, orbitID, apptag.Assistant)
 	if err != nil {
 		return nil, err

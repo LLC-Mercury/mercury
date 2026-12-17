@@ -172,7 +172,7 @@ func (s *Service) OrbitRuns(ctx context.Context, orbitID string) ([]string, erro
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []string
 	for rows.Next() {
 		var id string

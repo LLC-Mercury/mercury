@@ -308,7 +308,7 @@ func send(ctx context.Context, client *http.Client, build func() (*http.Request,
 		var wait time.Duration
 		if err == nil {
 			perr := readError(resp)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if !retryableStatus(resp.StatusCode) || attempt >= len(retryDelays) {
 				return nil, perr
 			}
@@ -371,7 +371,7 @@ func watchIdle(rc io.ReadCloser, idle time.Duration) *idleBody {
 	b := &idleBody{ReadCloser: rc, idle: idle}
 	b.timer = time.AfterFunc(idle, func() {
 		b.stalled.Store(true)
-		rc.Close()
+		_ = rc.Close()
 	})
 	return b
 }
@@ -429,7 +429,7 @@ func getJSON(ctx context.Context, client *http.Client, url string, headers map[s
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
 }
 

@@ -192,15 +192,15 @@ func (s *Server) uploadDocument(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if part.FormName() != "file" || part.FileName() == "" {
-			part.Close()
+			_ = part.Close()
 			continue
 		}
 		if !s.planGate(w, r, r.PathValue("orbitID"), billing.LimitDocuments, 1) || !s.planGate(w, r, r.PathValue("orbitID"), billing.LimitStorage, max(r.ContentLength, 0)) {
-			part.Close()
+			_ = part.Close()
 			return
 		}
 		d, err := s.d.Library.Upload(r.Context(), r.PathValue("orbitID"), r.PathValue("libraryID"), accountID(r), part.FileName(), part)
-		part.Close()
+		_ = part.Close()
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
 			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "file is too large")

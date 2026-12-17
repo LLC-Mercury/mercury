@@ -2,6 +2,7 @@ package connector
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,7 +54,8 @@ func TestExtismManifestUpload(t *testing.T) {
 	for _, bad := range []string{"nope", "malloc", "_initialize"} {
 		m := `{"name":"x","tools":[{"name":"` + bad + `"}]}`
 		_, err := s.UploadPlugin(t.Context(), "o1", "admin", strings.NewReader(string(sample(t, "extismtest"))), []byte(m))
-		if _, ok := err.(*identity.ValidationError); !ok {
+		var ve *identity.ValidationError
+		if !errors.As(err, &ve) {
 			t.Fatalf("tool %s: %v", bad, err)
 		}
 	}

@@ -35,21 +35,21 @@ func attach(cmd *exec.Cmd) {
 	// JOBOBJECT_EXTENDED_LIMIT_INFORMATION: only LimitFlags matters; the
 	// structure is 144 bytes on 64-bit Windows and 112 on 32-bit.
 	var info [144]byte
-	flagsOffset := 16 // BasicLimitInformation.LimitFlags
-	*(*uint32)(unsafe.Pointer(&info[flagsOffset])) = jobLimitKillOnClose
+	flagsOffset := 16                                                    // BasicLimitInformation.LimitFlags
+	*(*uint32)(unsafe.Pointer(&info[flagsOffset])) = jobLimitKillOnClose //nolint:gosec // Win32 job-object call: pointer to a local struct whose size is passed along
 	size := uintptr(len(info))
 	if unsafe.Sizeof(uintptr(0)) == 4 {
 		size = 112
 	}
-	pSetJobInfo.Call(h, 9, uintptr(unsafe.Pointer(&info[0])), size) // JobObjectExtendedLimitInformation
-	ph, err := syscall.OpenProcess(0x1F0FFF, false, uint32(cmd.Process.Pid))
+	_, _, _ = pSetJobInfo.Call(h, 9, uintptr(unsafe.Pointer(&info[0])), size) //nolint:gosec // Win32 job-object call (JobObjectExtendedLimitInformation): pointer to a local buffer whose size is passed along
+	ph, err := syscall.OpenProcess(0x1F0FFF, false, uint32(cmd.Process.Pid))  //nolint:gosec // process ids are small positive integers; exit codes are DWORDs
 	if err != nil {
-		syscall.CloseHandle(syscall.Handle(h))
+		_ = syscall.CloseHandle(syscall.Handle(h))
 		return
 	}
-	defer syscall.CloseHandle(ph)
+	defer func() { _ = syscall.CloseHandle(ph) }()
 	if r, _, _ := pAssignJob.Call(h, uintptr(ph)); r == 0 {
-		syscall.CloseHandle(syscall.Handle(h))
+		_ = syscall.CloseHandle(syscall.Handle(h))
 		return
 	}
 	jobs.Store(cmd, syscall.Handle(h))
@@ -58,7 +58,7 @@ func attach(cmd *exec.Cmd) {
 // killTree ends the job (every process in it), or just the process.
 func killTree(cmd *exec.Cmd) {
 	if v, ok := jobs.Load(cmd); ok {
-		pTerminateJob.Call(uintptr(v.(syscall.Handle)), 1)
+		_, _, _ = pTerminateJob.Call(uintptr(v.(syscall.Handle)), 1)
 	}
 	if cmd.Process != nil {
 		_ = cmd.Process.Kill()
@@ -68,6 +68,6 @@ func killTree(cmd *exec.Cmd) {
 // forget releases the job handle once the process is waited for.
 func forget(cmd *exec.Cmd) {
 	if v, ok := jobs.LoadAndDelete(cmd); ok {
-		syscall.CloseHandle(v.(syscall.Handle))
+		_ = syscall.CloseHandle(v.(syscall.Handle))
 	}
 }

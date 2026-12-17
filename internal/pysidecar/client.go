@@ -190,7 +190,7 @@ func (c *Client) do(req *http.Request) ([]byte, int, error) {
 		}
 		return nil, 0, &Error{CodeUnavailable, "the Python sidecar cannot be reached: " + shortErr(err)}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
 		return nil, 0, &Error{CodeUnavailable, "reading the Python sidecar's answer failed"}

@@ -671,7 +671,7 @@ func (f *filterWriter) finish() {
 	}
 	f.ResponseWriter.Header().Del("Content-Length")
 	f.ResponseWriter.WriteHeader(f.status)
-	f.ResponseWriter.Write(body)
+	_, _ = f.ResponseWriter.Write(body)
 }
 
 // eventArea maps an orbit event to the area it reveals; "" means every member.

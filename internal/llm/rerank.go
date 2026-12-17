@@ -109,7 +109,7 @@ func (p *openAI) Rerank(ctx context.Context, model, query string, docs []string,
 		if err != nil {
 			return err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&res); err != nil {
 			return fmt.Errorf("unreadable rerank response: %w", err)
 		}

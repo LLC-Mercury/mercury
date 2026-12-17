@@ -40,7 +40,7 @@ func helperBeat() {
 func helperMCP() {
 	out := bufio.NewWriter(os.Stdout)
 	reply := func(id json.RawMessage, result any) {
-		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(id), "result": result})
+		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 		out.Write(append(b, '\n'))
 		out.Flush()
 	}

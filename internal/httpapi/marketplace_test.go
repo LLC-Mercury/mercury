@@ -94,7 +94,7 @@ func newMarketEnv(t *testing.T, tamper bool) *marketEnv {
 	me.ann, me.orbit = me.signUp(t, "ann@example.com")
 	// The test's connector service has its own keyring: give the orbit a key it can open.
 	dek, _ := kr.NewWrappedDEK()
-	if _, err := me.env.db.W.Exec(`UPDATE secrets_keys SET wrapped_dek = ?`, dek); err != nil {
+	if _, err := me.db.W.Exec(`UPDATE secrets_keys SET wrapped_dek = ?`, dek); err != nil {
 		t.Fatal(err)
 	}
 	return me

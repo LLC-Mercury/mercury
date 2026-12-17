@@ -129,7 +129,7 @@ func (s *Service) applyStdio(c *Connector, cfg *Config, in Input, prevSecret str
 			c.secret = string(b)
 		}
 	} else if prevSecret != "" {
-		json.Unmarshal([]byte(prevSecret), &env)
+		_ = json.Unmarshal([]byte(prevSecret), &env)
 	}
 	cfg.EnvNames = make([]string, 0, len(env))
 	for k := range env {
@@ -143,7 +143,7 @@ func (s *Service) applyStdio(c *Connector, cfg *Config, in Input, prevSecret str
 func stdioEnv(c *Connector) map[string]string {
 	env := map[string]string{}
 	if c.secret != "" {
-		json.Unmarshal([]byte(c.secret), &env)
+		_ = json.Unmarshal([]byte(c.secret), &env)
 	}
 	return env
 }
@@ -210,7 +210,7 @@ func (p *stdioPool) get(c *Connector) (*stdioProc, error) {
 	env := stdioEnv(c)
 	sum := sha256.New()
 	enc := json.NewEncoder(sum)
-	enc.Encode([]any{c.Config.Command, c.Config.Args, env})
+	_ = enc.Encode([]any{c.Config.Command, c.Config.Args, env})
 	fp := hex.EncodeToString(sum.Sum(nil))
 
 	p.mu.Lock()
@@ -414,7 +414,7 @@ func (p *stdioPool) start(c *Connector, env map[string]string, fp string) (*stdi
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, &Failure{Code: "stdio_start", Detail: "cannot create the working folder"}
 	}
-	cmd := exec.Command(path, c.Config.Args...)
+	cmd := exec.CommandContext(context.Background(), path, c.Config.Args...) //nolint:gosec // running the connector's configured command is the feature
 	cmd.Dir = dir
 	cmd.Env = childEnv(env)
 	prepare(cmd)
@@ -431,8 +431,8 @@ func (p *stdioPool) start(c *Connector, env map[string]string, fp string) (*stdi
 	tail := &tailBuffer{n: stdioStderrKeep}
 	cmd.Stderr = tail
 	if err := cmd.Start(); err != nil {
-		pipeW.Close()
-		pipeR.Close()
+		_ = pipeW.Close()
+		_ = pipeR.Close()
 		return nil, &Failure{Code: "stdio_start", Detail: scrubText(startReason(err), stdioSecrets(c.secret))}
 	}
 	attach(cmd)
@@ -442,7 +442,7 @@ func (p *stdioPool) start(c *Connector, env map[string]string, fp string) (*stdi
 	go pr.read(pipeR)
 	go func() {
 		err := cmd.Wait()
-		pipeW.Close()
+		_ = pipeW.Close()
 		killTree(cmd) // whatever the process left running goes with it
 		forget(cmd)
 		pr.mu.Lock()
@@ -560,7 +560,7 @@ func (pr *stdioProc) answerServer(m *rpcMessage) {
 	} else {
 		reply["error"] = map[string]any{"code": -32601, "message": "Mercury does not support " + m.Method}
 	}
-	pr.write(reply)
+	_ = pr.write(reply)
 }
 
 func (pr *stdioProc) write(msg any) error {
@@ -580,7 +580,7 @@ func (pr *stdioProc) kill() {
 	if !pr.dead() {
 		pr.stopped.Store(true) // ended on purpose, not a crash
 	}
-	pr.stdin.Close()
+	_ = pr.stdin.Close()
 	select {
 	case <-pr.done:
 	case <-time.After(300 * time.Millisecond):
@@ -633,7 +633,7 @@ func (pr *stdioProc) call(ctx context.Context, method string, params any, secret
 		return nil, pr.failure(secret)
 	case <-ctx.Done():
 		// Tell a well-behaved server to stop working on it.
-		pr.write(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": id}})
+		_ = pr.write(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": id}})
 		return nil, ctx.Err()
 	}
 }

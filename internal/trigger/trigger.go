@@ -302,7 +302,7 @@ func (s *Service) List(ctx context.Context, orbitID, actor, flowID string) ([]Tr
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Trigger{}
 	for rows.Next() {
 		t, err := scan(rows)
@@ -905,13 +905,13 @@ func (s *Service) RunDue(ctx context.Context) {
 	for rows.Next() {
 		var d due
 		if err := rows.Scan(&d.id, &d.orbitID, &d.flowID, &d.spec, &d.tz, &d.next, &d.kind, &d.live); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			s.log.Error("triggers: due schedules", "err", err)
 			return
 		}
 		list = append(list, d)
 	}
-	rows.Close()
+	_ = rows.Close()
 	for _, d := range list {
 		if err := s.claim(ctx, d, now); err != nil && ctx.Err() == nil {
 			s.log.Error("triggers: firing", "trigger", d.id, "err", err)

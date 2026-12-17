@@ -83,8 +83,8 @@ func (p *gemini) Stream(ctx context.Context, req Request, onDelta func(string) e
 func geminiContents(in []Message) []geminiContent {
 	out := make([]geminiContent, 0, len(in))
 	for _, m := range in {
-		switch {
-		case m.Role == "tool":
+		switch m.Role {
+		case "tool":
 			key := "result"
 			if m.IsError {
 				key = "error"
@@ -98,7 +98,7 @@ func geminiContents(in []Message) []geminiContent {
 				continue
 			}
 			out = append(out, geminiContent{Role: "user", Parts: []geminiPart{part}})
-		case m.Role == "assistant":
+		case "assistant":
 			var parts []geminiPart
 			if m.Content != "" {
 				parts = append(parts, geminiPart{Text: m.Content})
@@ -155,7 +155,7 @@ func (p *gemini) Chat(ctx context.Context, req Request, onDelta func(string) err
 	if err != nil {
 		return Reply{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var usage Usage
 	var calls []ToolCall

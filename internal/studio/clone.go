@@ -71,12 +71,12 @@ func (s *Service) CopyAgentFiles(ctx context.Context, orbitID, actor, fromID, to
 	for rows.Next() {
 		var r row
 		if err := rows.Scan(&r.name, &r.size, &r.key, &r.text); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return 0, err
 		}
 		list = append(list, r)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
@@ -93,7 +93,7 @@ func (s *Service) CopyAgentFiles(ctx context.Context, orbitID, actor, fromID, to
 			return n, err
 		}
 		data, err := io.ReadAll(io.LimitReader(rc, MaxAgentFileSize+1))
-		rc.Close()
+		_ = rc.Close()
 		if err != nil {
 			return n, err
 		}

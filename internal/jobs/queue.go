@@ -162,7 +162,7 @@ func (q *Queue) worker(ctx context.Context) {
 			q.signal() // let another idle worker check for more work
 			q.execute(ctx, job)
 		}
-		timer.Reset(q.poll + time.Duration(rand.Int64N(int64(q.poll/2))))
+		timer.Reset(q.poll + time.Duration(rand.Int64N(int64(q.poll/2)))) //nolint:gosec // retry jitter, not security-sensitive
 	}
 }
 
@@ -274,7 +274,7 @@ func Backoff(attempt int) time.Duration {
 	if d > time.Hour {
 		d = time.Hour
 	}
-	jitter := time.Duration(rand.Int64N(int64(d)/5*2+1)) - d/5
+	jitter := time.Duration(rand.Int64N(int64(d)/5*2+1)) - d/5 //nolint:gosec // retry jitter, not security-sensitive
 	return d + jitter
 }
 

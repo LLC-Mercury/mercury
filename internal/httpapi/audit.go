@@ -50,7 +50,7 @@ func (s *Server) exportAudit(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Content-Type", "text/csv; charset=utf-8")
 	h.Set("Content-Disposition", `attachment; filename="mercury-audit-`+time.Now().UTC().Format("2006-01-02")+`.csv"`)
-	w.Write([]byte("\xef\xbb\xbf")) // BOM: spreadsheets then read the text as UTF-8
+	_, _ = w.Write([]byte("\xef\xbb\xbf")) // BOM: spreadsheets then read the text as UTF-8
 	cw := csv.NewWriter(w)
 	_ = cw.Write([]string{"time_utc", "actor_name", "actor_email", "action", "target", "details"})
 	for _, e := range list {

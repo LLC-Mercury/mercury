@@ -371,7 +371,7 @@ func (s *Server) useTemplate(w http.ResponseWriter, r *http.Request) {
 	var createdLibrary *library.Library
 	// A published template whose knowledge base this orbit already has (same
 	// name) is wired to it by the import; nothing to set up then.
-	wantsKB := t.Wants("knowledge_base") && !(t.Source == "user" && in.LibraryID == "" && len(blueprint.Libraries(p.Body)) > 0)
+	wantsKB := t.Wants("knowledge_base") && (t.Source != "user" || in.LibraryID != "" || len(blueprint.Libraries(p.Body)) == 0)
 	if wantsKB {
 		libID := ""
 		switch {

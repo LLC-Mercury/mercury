@@ -52,7 +52,7 @@ func TestBlueprintKeepsPageSettingsWithVoice(t *testing.T) {
 		t.Fatalf("site %v", site)
 	}
 	// The provider is missing here: only the voice goes, with a warning.
-	missing := strings.Replace(strings.Replace(text, "kind: openai_compatible", "kind: anthropic", -1), "name: Main", "name: Gone", -1)
+	missing := strings.ReplaceAll(strings.ReplaceAll(text, "kind: openai_compatible", "kind: anthropic"), "name: Main", "name: Gone")
 	resp, body = e.do(t, "POST", orbit+"/blueprints", tok, map[string]string{"blueprint": missing})
 	if resp.StatusCode != 201 {
 		t.Fatalf("import: %d %v", resp.StatusCode, body)

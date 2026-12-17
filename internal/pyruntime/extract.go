@@ -29,7 +29,7 @@ func extractTarGz(r io.Reader, dest string, progress func(read int64)) error {
 	if err != nil {
 		return fmt.Errorf("not a gzip archive: %w", err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 	tr := tar.NewReader(gz)
 	type link struct{ name, target string }
 	var symlinks []link
@@ -56,16 +56,18 @@ func extractTarGz(r io.Reader, dest string, progress func(read int64)) error {
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
+			//nolint:gosec // the extracted runtime must stay readable for the interpreter; modes follow the archive
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 			if hdr.Size > maxFileBytes {
 				return fmt.Errorf("%s is too big", name)
 			}
 			if total += hdr.Size; total > maxExtractBytes {
 				return errors.New("the archive unpacks to too much data")
 			}
+			//nolint:gosec // the extracted runtime must stay readable for the interpreter; modes follow the archive
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
@@ -74,7 +76,7 @@ func extractTarGz(r io.Reader, dest string, progress func(read int64)) error {
 			if hdr.Mode&0o111 != 0 {
 				mode = 0o755
 			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+			f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode) //nolint:gosec // path inside the Python runtime directory Mercury manages
 			if err != nil {
 				return err
 			}
@@ -93,7 +95,7 @@ func extractTarGz(r io.Reader, dest string, progress func(read int64)) error {
 			if hdr.Linkname == "" || path.IsAbs(hdr.Linkname) || filepath.IsAbs(hdr.Linkname) || strings.HasPrefix(hdr.Linkname, "/") {
 				return fmt.Errorf("%s: link to an absolute path", name)
 			}
-			resolved := path.Join(path.Dir(name), hdr.Linkname)
+			resolved := path.Join(path.Dir(name), hdr.Linkname) //nolint:gosec // safeJoin checks the resolved link target on the next line
 			if _, err := safeJoin(dest, resolved); err != nil {
 				return fmt.Errorf("%s: link leaves the folder", name)
 			}
@@ -106,6 +108,7 @@ func extractTarGz(r io.Reader, dest string, progress func(read int64)) error {
 			if st, err := os.Lstat(src); err != nil || !st.Mode().IsRegular() {
 				return fmt.Errorf("%s: hard link to something that is not an unpacked file", name)
 			}
+			//nolint:gosec // the extracted runtime must stay readable for the interpreter; modes follow the archive
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
@@ -124,6 +127,7 @@ func extractTarGz(r io.Reader, dest string, progress func(read int64)) error {
 	}
 	for _, l := range symlinks {
 		target, _ := safeJoin(dest, l.name)
+		//nolint:gosec // the extracted runtime must stay readable for the interpreter; modes follow the archive
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
@@ -175,16 +179,16 @@ func safeJoin(dest, name string) (string, error) {
 }
 
 func copyFile(src, dst string) error {
-	in, err := os.Open(src)
+	in, err := os.Open(src) //nolint:gosec // path inside the Python runtime directory Mercury manages
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	st, err := in.Stat()
 	if err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, st.Mode().Perm())
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, st.Mode().Perm()) //nolint:gosec // path inside the Python runtime directory Mercury manages
 	if err != nil {
 		return err
 	}

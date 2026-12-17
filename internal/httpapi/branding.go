@@ -221,7 +221,7 @@ func (s *Server) publicLogo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	h := w.Header()
 	if v := r.URL.Query().Get("v"); v != "" && strings.HasPrefix(b.LogoSHA, v) {
 		h.Set("Cache-Control", "public, max-age=31536000, immutable")

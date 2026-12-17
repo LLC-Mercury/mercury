@@ -46,7 +46,7 @@ func newPluginEnv(t *testing.T) *pluginEnv {
 	})
 	pe.ann, pe.orbit = pe.signUp(t, "ann@example.com")
 	dek, _ := kr.NewWrappedDEK()
-	if _, err := pe.env.db.W.Exec(`UPDATE secrets_keys SET wrapped_dek = ?`, dek); err != nil {
+	if _, err := pe.db.W.Exec(`UPDATE secrets_keys SET wrapped_dek = ?`, dek); err != nil {
 		t.Fatal(err)
 	}
 	return pe

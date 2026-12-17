@@ -328,7 +328,7 @@ func (s *Service) RecentBlocked(ctx context.Context, orbitID, actor string, limi
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Blocked{}
 	for rows.Next() {
 		var b Blocked

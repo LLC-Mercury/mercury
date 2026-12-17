@@ -59,7 +59,7 @@ func (j *job) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (j *job) printf(format string, a ...any) { fmt.Fprintf(j, format+"\n", a...) }
+func (j *job) printf(format string, a ...any) { _, _ = fmt.Fprintf(j, format+"\n", a...) }
 
 func (j *job) snapshot(withLog bool) Job {
 	j.mu.Lock()
@@ -163,7 +163,7 @@ func (m *Manager) pipArgs(args ...string) []string {
 func (m *Manager) pipOutput(ctx context.Context, timeout time.Duration, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, m.envPython(), m.pipArgs(args...)...)
+	cmd := exec.CommandContext(ctx, m.envPython(), m.pipArgs(args...)...) //nolint:gosec // runs the managed interpreter with arguments Mercury builds itself
 	cmd.Env, cmd.Dir = m.helperEnv(), m.dir
 	quiet(cmd)
 	var out strings.Builder
@@ -187,7 +187,7 @@ func (m *Manager) pipJob(ctx context.Context, j *job, args ...string) error {
 	j.printf("$ python %s", shown)
 	ctx, cancel := context.WithTimeout(ctx, pipTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, m.envPython(), full...)
+	cmd := exec.CommandContext(ctx, m.envPython(), full...) //nolint:gosec // runs the managed interpreter with arguments Mercury builds itself
 	cmd.Env, cmd.Dir = m.helperEnv(), m.dir
 	quiet(cmd)
 	w := &redactWriter{w: j, secret: m.opt.IndexURL}

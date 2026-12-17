@@ -21,12 +21,12 @@ func (e *Error) ErrorCode() string { return e.Code }
 
 // Errors of the management calls.
 var (
-	ErrNotReady      = errors.New("Python is not installed yet")
-	ErrAlreadyReady  = errors.New("Python is already installed")
-	ErrInstalling    = errors.New("Python is being installed")
+	ErrNotReady      = errors.New("Python is not installed yet") //nolint:staticcheck // Python is a proper noun
+	ErrAlreadyReady  = errors.New("Python is already installed") //nolint:staticcheck // Python is a proper noun
+	ErrInstalling    = errors.New("Python is being installed")   //nolint:staticcheck // Python is a proper noun
 	ErrDisabled      = errors.New("the built-in Python is off: the Python step runs on a sidecar")
 	ErrUnsupported   = errors.New("there is no Python build for this operating system and processor")
 	ErrNotFound      = errors.New("no such package")
 	ErrTooManyJobs   = errors.New("too many package jobs are waiting")
-	ErrRunsInProcess = errors.New("Python runs are in progress, try again in a moment")
+	ErrRunsInProcess = errors.New("Python runs are in progress, try again in a moment") //nolint:staticcheck // Python is a proper noun
 )

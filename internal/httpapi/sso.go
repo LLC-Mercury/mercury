@@ -128,7 +128,7 @@ func (s *Server) readFlow(v string) (ssoFlow, bool) {
 }
 
 func (s *Server) setFlowCookie(w http.ResponseWriter, value string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{Name: ssoCookie, Value: value, Path: ssoPath, MaxAge: maxAge,
+	http.SetCookie(w, &http.Cookie{Name: ssoCookie, Value: value, Path: ssoPath, MaxAge: maxAge, //nolint:gosec // Secure follows the deployment's TLS setting (plain HTTP only for local development)
 		HttpOnly: true, Secure: s.d.Secure, SameSite: http.SameSiteLaxMode}) // Lax: the callback is a cross-site redirect
 }
 
@@ -219,10 +219,12 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 func (s *Server) setSessionCookies(w http.ResponseWriter, sess *identity.Session) {
 	csrf := make([]byte, 24)
 	rand.Read(csrf)
+	//nolint:gosec // Secure follows the deployment's TLS setting (plain HTTP only for local development)
 	http.SetCookie(w, &http.Cookie{
 		Name: refreshCookie, Value: sess.RefreshToken, Path: authPath,
 		Expires: sess.RefreshExpiresAt, HttpOnly: true, Secure: s.d.Secure, SameSite: http.SameSiteStrictMode,
 	})
+	//nolint:gosec // Secure follows the deployment's TLS setting (plain HTTP only for local development); HttpOnly stays off: the console reads this CSRF cookie to echo it in a header
 	http.SetCookie(w, &http.Cookie{
 		Name: csrfCookie, Value: base64.RawURLEncoding.EncodeToString(csrf), Path: "/",
 		Expires: sess.RefreshExpiresAt, Secure: s.d.Secure, SameSite: http.SameSiteStrictMode,

@@ -174,7 +174,7 @@ func TestLibrarySourcesOverHTTP(t *testing.T) {
 	}
 	notionID := body["id"].(string)
 	e.waitIdle(t, sources, viewer, notionID)
-	resp, all := e.do(t, "GET", sources, viewer, nil)
+	_, all := e.do(t, "GET", sources, viewer, nil)
 	raw, _ = json.Marshal(all)
 	if strings.Contains(string(raw), sourcesTestToken) || strings.Contains(string(raw), "sealed") || len(all["data"].([]any)) != 2 {
 		t.Fatalf("list: %s", raw)

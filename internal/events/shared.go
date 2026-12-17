@@ -212,7 +212,7 @@ func (s *shared) flush(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		defer st.Close()
+		defer func() { _ = st.Close() }()
 		for _, p := range batch {
 			if _, err := st.ExecContext(ctx, p.topic, p.typ, string(p.data), s.origin, p.at.UnixMilli()); err != nil {
 				return err
@@ -308,7 +308,7 @@ func (s *shared) readOnce(ctx context.Context, last int64) (int, int64, error) {
 			origin string
 		)
 		if err := rows.Scan(&id, &r.topic, &r.typ, &r.data, &origin, &r.at); err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return 0, last, err
 		}
 		last = id
@@ -318,7 +318,7 @@ func (s *shared) readOnce(ctx context.Context, last int64) (int, int64, error) {
 		}
 	}
 	err = rows.Err()
-	rows.Close()
+	_ = rows.Close()
 	if err != nil {
 		return 0, last, err
 	}

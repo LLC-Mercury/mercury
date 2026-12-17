@@ -114,7 +114,7 @@ func (p *Provider) getJSON(ctx context.Context, rawURL string, dst any) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("oidc: %s answered %d", req.URL.Host, resp.StatusCode)
 	}
@@ -211,9 +211,9 @@ func (p *Provider) Exchange(ctx context.Context, code, verifier, nonce string) (
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrExchange, err)
+		return nil, fmt.Errorf("%w: %w", ErrExchange, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: token endpoint answered %d", ErrExchange, resp.StatusCode)
@@ -447,8 +447,16 @@ func (k jwk) public() (any, error) {
 		if err1 != nil || err2 != nil {
 			return nil, errors.New("bad EC key")
 		}
-		pub := &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}
-		if !pub.Curve.IsOnCurve(pub.X, pub.Y) {
+		if len(x) > 32 || len(y) > 32 {
+			return nil, errors.New("bad EC key")
+		}
+		// An uncompressed point: 0x04, then X and Y padded to the curve size.
+		point := make([]byte, 65)
+		point[0] = 4
+		copy(point[33-len(x):33], x)
+		copy(point[65-len(y):], y)
+		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+		if err != nil {
 			return nil, errors.New("point is not on the curve")
 		}
 		return pub, nil

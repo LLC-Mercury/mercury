@@ -55,7 +55,7 @@ func (s *Server) registerMCP(root *http.ServeMux) {
 
 func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 	secret, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || !(strings.HasPrefix(secret, "mk-") || strings.HasPrefix(secret, flow.KeyPrefix)) {
+	if !ok || (!strings.HasPrefix(secret, "mk-") && !strings.HasPrefix(secret, flow.KeyPrefix)) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="mercury"`)
 		writeError(w, http.StatusUnauthorized, "invalid_api_key", "send an assistant (mk-...) or flow (mf-...) API key as Authorization: Bearer")
 		return

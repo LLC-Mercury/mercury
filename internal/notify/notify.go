@@ -368,7 +368,7 @@ func clean(channel string, m *Message) error {
 	m.Link = strings.TrimSpace(m.Link)
 	if m.Link != "" {
 		if len(m.Link) > maxLinkBytes || strings.ContainsAny(m.Link, "\r\n\t <>\"") ||
-			!(strings.HasPrefix(m.Link, "https://") || strings.HasPrefix(m.Link, "http://")) {
+			(!strings.HasPrefix(m.Link, "https://") && !strings.HasPrefix(m.Link, "http://")) {
 			return bad("the link must be an http or https address")
 		}
 	}

@@ -85,7 +85,7 @@ func (p *openAI) Moderate(ctx context.Context, model, text string) (bool, string
 		if err != nil {
 			return err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&res); err != nil {
 			return fmt.Errorf("unreadable moderation response: %w", err)
 		}

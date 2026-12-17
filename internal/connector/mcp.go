@@ -170,7 +170,7 @@ func (c *mcpClient) close() {
 			req.Header.Set("Mcp-Session-Id", session)
 			if _, err := c.sign(ctx, req); err == nil {
 				if resp, err := c.http.Do(req); err == nil {
-					resp.Body.Close()
+					_ = resp.Body.Close()
 				}
 			}
 		}
@@ -225,7 +225,7 @@ func (c *mcpClient) ensure(ctx context.Context) error {
 	var info struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
-	json.Unmarshal(res, &info)
+	_ = json.Unmarshal(res, &info)
 	c.protocol = info.ProtocolVersion
 	note := map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"}
 	if c.legacy != nil {
@@ -272,7 +272,7 @@ func (c *mcpClient) post(ctx context.Context, msg any, wantID int64, initializin
 		if _, terr := c.tok(ctx, tok); terr != nil {
 			return nil, terr
 		}
-		res, tok, err = c.postOnce(ctx, msg, wantID, initializing, session, protocol)
+		res, _, err = c.postOnce(ctx, msg, wantID, initializing, session, protocol)
 		if errors.Is(err, errTokenRejected) {
 			return nil, signInFailure()
 		}
@@ -325,7 +325,7 @@ func (c *mcpClient) postReq(ctx context.Context, msg any, wantID int64, initiali
 	if err != nil {
 		return nil, reachFailure(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusUnauthorized && c.tok != nil {
 		return nil, errTokenRejected
 	}
@@ -395,7 +395,7 @@ func (c *mcpClient) postReq(ctx context.Context, msg any, wantID int64, initiali
 	}
 	var msgs []rpcMessage
 	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
-		json.Unmarshal(raw, &msgs)
+		_ = json.Unmarshal(raw, &msgs)
 	} else {
 		var m rpcMessage
 		if json.Unmarshal(raw, &m) == nil {
@@ -428,10 +428,10 @@ func (c *mcpClient) answerServer(ctx context.Context, m *rpcMessage, legacy *leg
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if legacy != nil {
-		legacy.post(ctx, reply)
+		_ = legacy.post(ctx, reply)
 		return
 	}
-	c.post(ctx, reply, 0, false, session, protocol)
+	_, _ = c.post(ctx, reply, 0, false, session, protocol)
 }
 
 // legacyStream is the HTTP+SSE transport: one long GET carries every answer,
@@ -460,19 +460,19 @@ func openLegacy(ctx context.Context, c *mcpClient) (*legacyStream, error) {
 		cancel()
 		return nil, err
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.http.Do(req) //nolint:bodyclose // the stream goroutine below closes the body
 	if err != nil {
 		cancel()
 		return nil, reachFailure(err)
 	}
 	ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		cancel()
 		return nil, &Failure{Code: "auth_failed", Detail: "the server asks to sign in; enter a token for it"}
 	}
 	if resp.StatusCode != http.StatusOK || ct != "text/event-stream" {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		cancel()
 		return nil, &Failure{Code: "not_mcp", Detail: "the address does not answer like an MCP server"}
 	}
@@ -480,7 +480,7 @@ func openLegacy(ctx context.Context, c *mcpClient) (*legacyStream, error) {
 	endpoint := make(chan string, 1)
 	go func() {
 		defer close(ls.done)
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		idle := time.AfterFunc(mcpStreamIdle, cancel)
 		defer idle.Stop()
 		err := readEvents(&idleReader{resp.Body, idle, mcpStreamIdle}, func(event, data string) bool {
@@ -550,7 +550,7 @@ func (ls *legacyStream) post(ctx context.Context, msg any) error {
 	if err != nil {
 		return reachFailure(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		return httpFailure(resp.StatusCode, detail)

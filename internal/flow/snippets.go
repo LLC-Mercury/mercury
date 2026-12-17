@@ -310,7 +310,7 @@ func (s *Service) Snippets(ctx context.Context, orbitID, actor string) ([]Snippe
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Snippet{}
 	for rows.Next() {
 		sn, err := scanSnippet(rows)

@@ -87,7 +87,7 @@ func (s *Service) ListVersions(ctx context.Context, orbitID, actor, id string) (
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Version{}
 	for rows.Next() {
 		var v Version
@@ -353,7 +353,7 @@ func (s *Service) ListAPIKeys(ctx context.Context, orbitID, actor, assistantID s
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []APIKey{}
 	for rows.Next() {
 		var k APIKey

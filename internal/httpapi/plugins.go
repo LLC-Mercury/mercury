@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -323,7 +322,7 @@ func (s *Server) serveEndpoint(limit *rateLimiter) http.HandlerFunc {
 		rest := "/" + r.PathValue("rest")
 		started := time.Now()
 		resp, meta, err := s.d.Connectors.Dispatch(r.Context(), token, connector.EndpointRequest{
-			Method: r.Method, Path: rest, Query: map[string][]string(url.Values(r.URL.Query())), Headers: headers, Body: body, RemoteIP: s.clientIP(r)})
+			Method: r.Method, Path: rest, Query: map[string][]string(r.URL.Query()), Headers: headers, Body: body, RemoteIP: s.clientIP(r)})
 		var me *connector.MethodError
 		var f *connector.Failure
 		switch {

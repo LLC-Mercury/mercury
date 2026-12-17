@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -40,7 +41,7 @@ func TestReadSSENormalEvents(t *testing.T) {
 		got = append(got, e+"|"+d)
 		return false, nil
 	})
-	if err != nil && err != io.EOF || len(got) != 2 || got[0] != "a|x\ny" || got[1] != "|z" {
+	if err != nil && !errors.Is(err, io.EOF) || len(got) != 2 || got[0] != "a|x\ny" || got[1] != "|z" {
 		t.Fatalf("%v %q", err, got)
 	}
 }

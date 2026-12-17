@@ -64,11 +64,11 @@ func (m *Manager) install() error {
 // (so the bytes that are checked are the bytes that are unpacked) and checks
 // the sum against the pinned one.
 func (m *Manager) useArchive(path string) (string, func(), error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // path inside the Python runtime directory Mercury manages
 	if err != nil {
 		return "", nil, fmt.Errorf("MERCURY_PYTHON_ARCHIVE: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
 		return "", nil, errors.New("MERCURY_PYTHON_ARCHIVE is not a file")
 	}
@@ -78,7 +78,7 @@ func (m *Manager) useArchive(path string) (string, func(), error) {
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	dst := filepath.Join(dir, "python.tar.gz")
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) //nolint:gosec // path inside the Python runtime directory Mercury manages
 	if err != nil {
 		cleanup()
 		return "", nil, err
@@ -130,13 +130,13 @@ func (m *Manager) download() (string, func(), error) {
 		cleanup()
 		return "", nil, fmt.Errorf("download failed: %w (for a server without internet, set MERCURY_PYTHON_ARCHIVE)", shortURLErr(err))
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		cleanup()
 		return "", nil, fmt.Errorf("download failed: the server answered %s", resp.Status)
 	}
 	path := filepath.Join(dir, "python.tar.gz")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) //nolint:gosec // path inside the Python runtime directory Mercury manages
 	if err != nil {
 		cleanup()
 		return "", nil, err
@@ -155,7 +155,7 @@ func (m *Manager) download() (string, func(), error) {
 			idle.Reset(time.Minute)
 			h.Write(buf[:n])
 			if _, werr := f.Write(buf[:n]); werr != nil {
-				f.Close()
+				_ = f.Close()
 				cleanup()
 				return "", nil, werr
 			}
@@ -167,11 +167,11 @@ func (m *Manager) download() (string, func(), error) {
 				}
 			}
 		}
-		if rerr == io.EOF {
+		if errors.Is(rerr, io.EOF) {
 			break
 		}
 		if rerr != nil {
-			f.Close()
+			_ = f.Close()
 			cleanup()
 			if m.ctx.Err() == nil {
 				rerr = errors.New("the download stalled or broke off")
@@ -207,12 +207,12 @@ func (m *Manager) unpack(archive string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
-	f, err := os.Open(archive)
+	defer func() { _ = os.RemoveAll(tmp) }()
+	f, err := os.Open(archive) //nolint:gosec // path inside the Python runtime directory Mercury manages
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	st, err := f.Stat()
 	if err != nil {
 		return err
@@ -230,7 +230,7 @@ func (m *Manager) unpack(archive string) error {
 	if err != nil {
 		return fmt.Errorf("unpacking failed: %w", err)
 	}
-	exe := "python"
+	var exe string
 	if runtime.GOOS == "windows" {
 		exe = filepath.Join("python", "python.exe")
 	} else {
@@ -302,7 +302,7 @@ func sameDir(a, b string) bool {
 func (m *Manager) run(ctx context.Context, timeout time.Duration, prog string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, prog, args...)
+	cmd := exec.CommandContext(ctx, prog, args...) //nolint:gosec // runs the managed interpreter with arguments Mercury builds itself
 	cmd.Env = m.helperEnv()
 	cmd.Dir = m.dir
 	quiet(cmd)

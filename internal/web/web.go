@@ -63,7 +63,7 @@ func Handler() http.Handler {
 				}
 			}
 		}
-		http.ServeFileFS(w, r, sub, name)
+		http.ServeFileFS(w, r, sub, name) //nolint:gosec // name is a cleaned path inside the embedded console
 	})
 }
 

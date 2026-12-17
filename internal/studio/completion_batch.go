@@ -384,7 +384,7 @@ func (s *Service) runningCount(ctx context.Context, sub *batchSubject) (int, err
 	} else {
 		where, args = `assistant_id = ? AND end_user = ? AND status = ?`, []any{sub.rt.assistantID, sub.endUser, BatchRunning}
 	}
-	rows, err := s.db.R.QueryContext(ctx, `SELECT `+batchColumns+` FROM completion_batches WHERE `+where, args...)
+	rows, err := s.db.R.QueryContext(ctx, `SELECT `+batchColumns+` FROM completion_batches WHERE `+where, args...) //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 	if err != nil {
 		return 0, err
 	}
@@ -392,12 +392,12 @@ func (s *Service) runningCount(ctx context.Context, sub *batchSubject) (int, err
 	for rows.Next() {
 		b, err := s.scanBatch(rows)
 		if err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return 0, err
 		}
 		list = append(list, *b)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
@@ -645,12 +645,12 @@ func (s *Service) listBatches(ctx context.Context, sub *batchSubject) ([]Batch, 
 	for rows.Next() {
 		b, err := s.scanBatch(rows)
 		if err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return nil, err
 		}
 		out = append(out, *b)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
@@ -700,7 +700,7 @@ func (s *Service) getBatch(ctx context.Context, sub *batchSubject, id string, fu
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	p := &BatchProgress{Batch: *b, Rows: []BatchRow{}}
 	for rows.Next() {
 		var r BatchRow
@@ -800,7 +800,7 @@ func (s *Service) resumeBatch(ctx context.Context, sub *batchSubject, id string)
 		if err != nil {
 			return err
 		}
-		defer res.Close()
+		defer func() { _ = res.Close() }()
 		for res.Next() {
 			var idx int
 			var in, status string
@@ -825,7 +825,7 @@ func (s *Service) resumeBatch(ctx context.Context, sub *batchSubject, id string)
 		if err := res.Err(); err != nil {
 			return err
 		}
-		res.Close()
+		_ = res.Close()
 		if len(pending) == 0 {
 			return ErrNothingToResume
 		}

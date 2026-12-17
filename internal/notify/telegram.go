@@ -70,7 +70,7 @@ func (s *Service) call(ctx context.Context, token, method string, body any, out 
 		}
 		return telegramErr(CodeTelegramUnreachable, "cannot reach Telegram: %v", unwrapNet(err))
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return telegramErr(CodeTelegramUnreachable, "the answer from Telegram broke off")

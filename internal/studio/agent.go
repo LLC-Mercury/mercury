@@ -182,7 +182,7 @@ func (k *knowledgeTool) run(ctx context.Context, raw json.RawMessage) (string, b
 	var a struct {
 		Query string `json:"query"`
 	}
-	json.Unmarshal(raw, &a)
+	_ = json.Unmarshal(raw, &a)
 	if strings.TrimSpace(a.Query) == "" {
 		return "give a query", true, nil
 	}
@@ -254,13 +254,13 @@ type agentRun struct {
 // reported as thought steps, so the client moves it out of the answer.
 func (s *Service) agent(ctx context.Context, rt runtime, p llm.Provider, kind llm.Kind, req llm.Request, tools []AgentTool,
 	onDelta func(string) error, onStep func(Step) error) (*agentRun, error) {
-	strat, ok := StrategyByID(rt.config.Agent.Strategy)
+	strategy, ok := StrategyByID(rt.config.Agent.Strategy)
 	if !ok {
-		strat, _ = StrategyByID("")
+		strategy, _ = StrategyByID("")
 	}
-	a := &agentRun{s: s, rt: rt, provider: p, native: strat.Native(kind), strategy: strat, tools: tools, onDelta: onDelta, onStep: onStep,
+	a := &agentRun{s: s, rt: rt, provider: p, native: strategy.Native(kind), strategy: strategy, tools: tools, onDelta: onDelta, onStep: onStep,
 		byName: map[string]*AgentTool{}}
-	proto := strat.Text()
+	proto := strategy.Text()
 	if a.onStep == nil {
 		a.onStep = func(Step) error { return nil }
 	}
@@ -430,7 +430,7 @@ func (a *agentRun) call(ctx context.Context, c llm.ToolCall) (string, bool, erro
 		if err != nil {
 			if ctx.Err() != nil {
 				st.Status, st.Output, st.MS = "error", "stopped", time.Since(started).Milliseconds()
-				a.step(st)
+				_ = a.step(st)
 				return "", true, ctx.Err()
 			}
 			out, failed = err.Error(), true

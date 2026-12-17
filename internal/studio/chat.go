@@ -121,12 +121,13 @@ func (s *Service) ListConversations(ctx context.Context, orbitID, actor, assista
 
 func (s *Service) listConversations(ctx context.Context, assistantID string, o owner) ([]Conversation, error) {
 	cond, arg := o.filter()
+	//nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 	rows, err := s.db.R.QueryContext(ctx, `SELECT id, title, inputs_json, created_at, updated_at FROM conversations
 		WHERE assistant_id = ? AND `+cond+` ORDER BY updated_at DESC LIMIT 100`, assistantID, arg)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Conversation{}
 	for rows.Next() {
 		var c Conversation
@@ -180,7 +181,7 @@ func (s *Service) messages(ctx context.Context, assistantID string, o owner, con
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Message{}
 	for rows.Next() {
 		var m Message
@@ -215,7 +216,7 @@ func (s *Service) DeleteConversation(ctx context.Context, orbitID, actor, assist
 
 func (s *Service) deleteConversation(ctx context.Context, assistantID string, o owner, convID string) error {
 	cond, arg := o.filter()
-	res, err := s.db.W.ExecContext(ctx, `DELETE FROM conversations WHERE id = ? AND assistant_id = ? AND `+cond, convID, assistantID, arg)
+	res, err := s.db.W.ExecContext(ctx, `DELETE FROM conversations WHERE id = ? AND assistant_id = ? AND `+cond, convID, assistantID, arg) //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 	if err != nil {
 		return err
 	}
@@ -264,7 +265,7 @@ func (s *Service) history(ctx context.Context, convID string, budget int) ([]llm
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var turns [][2]string
 	used := 0
 	for rows.Next() {

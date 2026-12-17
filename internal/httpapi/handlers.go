@@ -42,10 +42,12 @@ type sessionAccount struct {
 func (s *Server) writeSession(w http.ResponseWriter, r *http.Request, status int, sess *identity.Session) {
 	csrf := make([]byte, 24)
 	rand.Read(csrf)
+	//nolint:gosec // Secure follows the deployment's TLS setting (plain HTTP only for local development)
 	http.SetCookie(w, &http.Cookie{
 		Name: refreshCookie, Value: sess.RefreshToken, Path: authPath,
 		Expires: sess.RefreshExpiresAt, HttpOnly: true, Secure: s.d.Secure, SameSite: http.SameSiteStrictMode,
 	})
+	//nolint:gosec // Secure follows the deployment's TLS setting (plain HTTP only for local development); HttpOnly stays off: the console reads this CSRF cookie to echo it in a header
 	http.SetCookie(w, &http.Cookie{
 		Name: csrfCookie, Value: base64.RawURLEncoding.EncodeToString(csrf), Path: "/",
 		Expires: sess.RefreshExpiresAt, Secure: s.d.Secure, SameSite: http.SameSiteStrictMode,
@@ -56,7 +58,7 @@ func (s *Server) writeSession(w http.ResponseWriter, r *http.Request, status int
 
 func (s *Server) clearSession(w http.ResponseWriter) {
 	for _, c := range []struct{ name, path string }{{refreshCookie, authPath}, {csrfCookie, "/"}} {
-		http.SetCookie(w, &http.Cookie{Name: c.name, Value: "", Path: c.path, MaxAge: -1, HttpOnly: c.name == refreshCookie,
+		http.SetCookie(w, &http.Cookie{Name: c.name, Value: "", Path: c.path, MaxAge: -1, HttpOnly: c.name == refreshCookie, //nolint:gosec // Secure follows the deployment's TLS setting (plain HTTP only for local development); HttpOnly is off for the CSRF cookie, which the console reads
 			Secure: s.d.Secure, SameSite: http.SameSiteStrictMode})
 	}
 }
@@ -239,15 +241,15 @@ func (s *Server) orbitEvents(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	fmt.Fprint(w, "retry: 3000\n\n")
+	_, _ = fmt.Fprint(w, "retry: 3000\n\n")
 	if sub.Gap {
-		fmt.Fprint(w, "event: reset\ndata: {}\n\n")
+		_, _ = fmt.Fprint(w, "event: reset\ndata: {}\n\n")
 	}
 	for _, ev := range sub.Replay {
 		if !s.eventVisible(r.Context(), orbitID, me, ev.Type, ev.Data) {
 			continue
 		}
-		fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, ev.Data)
+		_, _ = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, ev.Data)
 	}
 	flusher.Flush()
 
@@ -261,14 +263,14 @@ func (s *Server) orbitEvents(w http.ResponseWriter, r *http.Request) {
 			if !s.stillAuthed(r) {
 				return
 			}
-			fmt.Fprint(w, ": ping\n\n")
+			_, _ = fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
 		case ev, ok := <-sub.C:
 			if !ok {
 				return // too slow; the client reconnects and resumes
 			}
 			if s.eventVisible(r.Context(), orbitID, me, ev.Type, ev.Data) {
-				fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, ev.Data)
+				_, _ = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, ev.Data)
 				flusher.Flush()
 			}
 			if ev.Type == "member.removed" && removedSelf(ev.Data, me) {

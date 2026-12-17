@@ -176,7 +176,7 @@ func le64(b []byte) uint64 {
 
 func put64(b []byte, v uint64) {
 	for i := 0; i < 8; i++ {
-		b[i] = byte(v >> (8 * i))
+		b[i] = byte(v >> (8 * i)) //nolint:gosec // wasm ABI: guest values are cut to the width the call asks for
 	}
 }
 
@@ -198,7 +198,7 @@ func (x *extismState) install(ctx context.Context, wr wazero.Runtime) error {
 	def("length_unsafe", one(i64), one(i64), func(s []uint64) { s[0] = x.blocks[s[0]] })
 	def("load_u8", one(i64), one(i32), func(s []uint64) { s[0] = uint64(x.span(s[0], 1)[0]) })
 	def("load_u64", one(i64), one(i64), func(s []uint64) { s[0] = le64(x.span(s[0], 8)) })
-	def("store_u8", []api.ValueType{i64, i32}, nil, func(s []uint64) { x.span(s[0], 1)[0] = byte(s[1]) })
+	def("store_u8", []api.ValueType{i64, i32}, nil, func(s []uint64) { x.span(s[0], 1)[0] = byte(s[1]) }) //nolint:gosec // wasm ABI: guest values are cut to the width the call asks for
 	def("store_u64", []api.ValueType{i64, i64}, nil, func(s []uint64) { put64(x.span(s[0], 8), s[1]) })
 
 	def("output_set", []api.ValueType{i64, i64}, nil, func(s []uint64) {
@@ -259,7 +259,7 @@ func (x *extismState) install(ctx context.Context, wr wazero.Runtime) error {
 
 	for i, name := range []string{"log_debug", "log_info", "log_warn", "log_error", "log_trace"} {
 		level := []string{"debug", "info", "warn", "error", "debug"}[i]
-		def(name, one(i64), nil, func(s []uint64) { fmt.Fprintf(x.h.logs, "[%s] %s\n", level, x.block(s[0])) })
+		def(name, one(i64), nil, func(s []uint64) { _, _ = fmt.Fprintf(x.h.logs, "[%s] %s\n", level, x.block(s[0])) })
 	}
 	def("get_log_level", nil, one(i32), func(s []uint64) { s[0] = 1 })
 
@@ -297,7 +297,7 @@ func (x *extismState) httpRequest(reqOff, bodyOff uint64) uint64 {
 	case f.truncated:
 		x.stop("plugin_http", "the response is larger than 2 MB")
 	}
-	x.status = int32(f.status)
+	x.status = int32(f.status) //nolint:gosec // wasm ABI: guest values are cut to the width the call asks for
 	hj, _ := json.Marshal(f.headers)
 	x.headers = x.put(hj)
 	if len(f.body) == 0 {

@@ -125,9 +125,10 @@ func parseSinkMail(t *testing.T, to, raw string) sinkMail {
 		}
 		body, _ := io.ReadAll(p) // multipart already decodes quoted-printable
 		ct, _, _ := mime.ParseMediaType(p.Header.Get("Content-Type"))
-		if ct == "text/plain" {
+		switch ct {
+		case "text/plain":
 			out.Text = string(body)
-		} else if ct == "text/html" {
+		case "text/html":
 			out.HTML = string(body)
 		}
 	}

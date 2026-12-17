@@ -82,7 +82,7 @@ func (s *Service) ListCredentials(ctx context.Context, orbitID, actor string) ([
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Credential{}
 	for rows.Next() {
 		var c Credential

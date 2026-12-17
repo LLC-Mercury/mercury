@@ -3,7 +3,6 @@ package httpapi
 import (
 	"errors"
 	"net/http"
-	"net/netip"
 	"strings"
 
 	"mercury/internal/netpolicy"
@@ -255,7 +254,7 @@ func (s *Server) ipGuard(next http.Handler) http.Handler {
 			return
 		}
 		ip, known := netpolicy.ParseIP(s.clientIP(r))
-		allowed, err := s.d.IPPolicy.Allowed(r.Context(), t, point, netip.Addr(ip), known)
+		allowed, err := s.d.IPPolicy.Allowed(r.Context(), t, point, ip, known)
 		switch {
 		case err != nil:
 			s.d.Log.Error("ip policy check failed", "err", err)

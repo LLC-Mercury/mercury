@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -227,18 +228,7 @@ func TestEnvValidation(t *testing.T) {
 }
 
 func errorsAs(err error, ve **identity.ValidationError) bool {
-	for err != nil {
-		if v, ok := err.(*identity.ValidationError); ok {
-			*ve = v
-			return true
-		}
-		u, ok := err.(interface{ Unwrap() error })
-		if !ok {
-			return false
-		}
-		err = u.Unwrap()
-	}
-	return false
+	return errors.As(err, ve)
 }
 
 func TestEnvSecretsRefusedWithoutKeys(t *testing.T) {
@@ -329,7 +319,7 @@ func TestEnvReferencesInARunAndRedaction(t *testing.T) {
 				t.Fatalf("stored text has the secret: %s", text)
 			}
 		}
-		rows.Close()
+		rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 	}
 }
 
@@ -377,7 +367,7 @@ func TestSecretRedactedInErrorsAndLogs(t *testing.T) {
 		}
 		text += part
 	}
-	rows.Close()
+	rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 	var runErr string
 	db.R.QueryRow(`SELECT error FROM flow_runs WHERE id = ?`, res.RunID).Scan(&runErr)
 	if strings.Contains(text+runErr, testSecret) || !strings.Contains(text, redactMark) {

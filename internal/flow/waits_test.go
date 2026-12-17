@@ -152,7 +152,7 @@ func TestHumanPauseAndResume(t *testing.T) {
 		t.Fatalf("end ran before the answer: %v", st)
 	}
 	w := res.Waits[0]
-	if !strings.HasPrefix(w.Link, "https://m.test/w/fw_") || w.ExpiresAt.Sub(time.Now()) < 71*time.Hour {
+	if !strings.HasPrefix(w.Link, "https://m.test/w/fw_") || time.Until(w.ExpiresAt) < 71*time.Hour {
 		t.Fatalf("wait %+v", w)
 	}
 	if got := runStatus(t, db, res.RunID); got != "waiting" {

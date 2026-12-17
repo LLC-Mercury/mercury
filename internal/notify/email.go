@@ -79,8 +79,8 @@ func (s *Service) sendEmail(ctx context.Context, m Message) error {
 	if err != nil {
 		return err
 	}
-	defer c.Close()
-	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer func() { _ = c.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 
 	var failed []string
@@ -183,7 +183,7 @@ func (s *Service) dialSMTP(ctx context.Context) (*smtp.Client, error) {
 		return nil, emailErr(CodeEmailUnreachable, "cannot connect to the mail server %s: %v", addr, unwrapNet(err))
 	}
 	if cfg.TLS == TLSNone && !privateConn(conn) {
-		conn.Close()
+		_ = conn.Close()
 		return nil, emailErr(CodeEmailUnreachable, "MERCURY_SMTP_TLS=none is allowed only for servers in a private network or on this machine")
 	}
 	if dl, ok := ctx.Deadline(); ok {
@@ -191,11 +191,11 @@ func (s *Service) dialSMTP(ctx context.Context) (*smtp.Client, error) {
 	}
 	c, err := smtp.NewClient(conn, cfg.Host)
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, emailErr(CodeEmailUnreachable, "the mail server did not greet: %v", err)
 	}
 	fail := func(code, format string, a ...any) (*smtp.Client, error) {
-		c.Close()
+		_ = c.Close()
 		return nil, emailErr(code, format, a...)
 	}
 	if cfg.TLS == TLSStartTLS || cfg.TLS == "" {

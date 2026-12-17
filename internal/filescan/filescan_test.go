@@ -23,10 +23,9 @@ import (
 )
 
 type fixture struct {
-	svc             *Service
-	ids             *identity.Service
-	orbit, admin    string
-	viewer, viewer2 string
+	svc          *Service
+	ids          *identity.Service
+	orbit, admin string
 }
 
 func newFixture(t *testing.T, opt Options) *fixture {
@@ -183,7 +182,7 @@ func TestBuiltinRules(t *testing.T) {
 	wantRule(t, f, "sheet.xlsx", docx(t, nil), RuleTypeMismatch)
 
 	// Names built to fool.
-	wantRule(t, f, "report‮fdp.exe", pdf, RuleBadName)
+	wantRule(t, f, "report\u202efdp.exe", pdf, RuleBadName)
 	wantRule(t, f, "a\x00b.pdf", pdf, RuleBadName)
 	wantRule(t, f, "", pdf, RuleBadName)
 

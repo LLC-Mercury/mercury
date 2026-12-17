@@ -147,7 +147,7 @@ func (s *Server) publishTemplate(w http.ResponseWriter, r *http.Request) {
 	// The knowledge base's settings travel with the template; its documents do not.
 	if libs := blueprint.Libraries(x.raw); len(libs) > 0 && s.d.Library != nil {
 		if l, err := s.d.Library.GetLibrary(r.Context(), orbitID, libs[0], actor); err == nil {
-			mode := string(l.Chunks.Mode)
+			mode := l.Chunks.Mode
 			switch mode {
 			case "plain", "parent_child", "qa":
 			default:

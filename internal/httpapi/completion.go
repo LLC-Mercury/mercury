@@ -226,7 +226,7 @@ func (s *Server) batchSpecs(w http.ResponseWriter, r *http.Request, v studio.Vis
 func writeTemplateCSV(w http.ResponseWriter, specs []varspec.Spec) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="template.csv"`)
-	_, _ = w.Write([]byte(studio.BatchTemplateCSV(specs)))
+	_, _ = w.Write([]byte(studio.BatchTemplateCSV(specs))) //nolint:gosec // a CSV download: text/csv served as an attachment
 }
 
 // upload is a batch CSV as a client sent it.
@@ -255,8 +255,8 @@ func readUpload(w http.ResponseWriter, r *http.Request) (*upload, bool) {
 		writeError(w, http.StatusBadRequest, "bad_request", msg)
 		return nil, false
 	}
-	switch {
-	case ctype == "text/csv" || ctype == "text/plain" || ctype == "application/csv":
+	switch ctype {
+	case "text/csv", "text/plain", "application/csv":
 		data, err := io.ReadAll(io.LimitReader(r.Body, studio.MaxBatchCSV+1))
 		if err != nil {
 			return bad("could not read the body")
@@ -268,7 +268,7 @@ func readUpload(w http.ResponseWriter, r *http.Request) (*upload, bool) {
 			}
 		}
 		return &upload{name: cleanBatchName(name), data: data, user: r.URL.Query().Get("user")}, true
-	case ctype == "multipart/form-data":
+	case "multipart/form-data":
 		mr := multipart.NewReader(http.MaxBytesReader(w, r.Body, studio.MaxBatchCSV+(64<<10)), params["boundary"])
 		u := &upload{user: r.URL.Query().Get("user")}
 		var got bool
@@ -307,7 +307,7 @@ func readUpload(w http.ResponseWriter, r *http.Request) (*upload, bool) {
 		}
 		u.name = cleanBatchName(u.name)
 		return u, true
-	case ctype == "" || ctype == "application/json":
+	case "", "application/json":
 		var in struct {
 			FileName string `json:"file_name"`
 			CSV      string `json:"csv"`

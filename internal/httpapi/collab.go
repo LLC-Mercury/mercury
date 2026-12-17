@@ -83,7 +83,7 @@ func (s *Server) collabStream(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	hello, _ := json.Marshal(j.Hello)
-	fmt.Fprintf(w, "retry: 2000\nevent: hello\ndata: %s\n\n", hello)
+	_, _ = fmt.Fprintf(w, "retry: 2000\nevent: hello\ndata: %s\n\n", hello)
 	flusher.Flush()
 
 	heartbeat := time.NewTicker(15 * time.Second)
@@ -96,13 +96,13 @@ func (s *Server) collabStream(w http.ResponseWriter, r *http.Request) {
 			if !s.stillAuthed(r) {
 				return
 			}
-			fmt.Fprint(w, ": ping\n\n")
+			_, _ = fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
 		case ev, ok := <-j.Sub.C:
 			if !ok {
 				return // too slow; the client reconnects and gets the whole state again
 			}
-			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, ev.Data)
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, ev.Data)
 			flusher.Flush()
 		}
 	}

@@ -202,7 +202,7 @@ func TestTextGeneratorOverHTTP(t *testing.T) {
 	}
 
 	// The Service API: blocking and streaming, with or without a named user.
-	resp, b = e.do(t, "POST", "/api/v1/service/completion", "mk-nope", map[string]any{"inputs": map[string]any{"product": "x"}})
+	resp, _ = e.do(t, "POST", "/api/v1/service/completion", "mk-nope", map[string]any{"inputs": map[string]any{"product": "x"}})
 	if resp.StatusCode != 401 {
 		t.Fatalf("bad key: %d", resp.StatusCode)
 	}

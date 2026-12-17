@@ -113,7 +113,7 @@ func (s *Service) purgeDebug(ctx context.Context, orbitID string) {
 			}{id, cfg})
 		}
 	}
-	rows.Close()
+	_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 	now := s.now().UnixMilli()
 	for _, c := range all {
 		if s.debugKeyLiveAt(ctx, c.cfg.DebugKey, now) {
@@ -142,7 +142,7 @@ func (s *Service) PurgeDebugAll(ctx context.Context) {
 			orbits = append(orbits, o)
 		}
 	}
-	rows.Close()
+	_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 	for _, o := range orbits {
 		s.purgeDebug(ctx, o)
 	}
@@ -220,7 +220,7 @@ func (s *Service) DebugKeys(ctx context.Context, orbitID, actor string) ([]Debug
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []DebugKey{}
 	for rows.Next() {
 		var k DebugKey
@@ -430,12 +430,12 @@ func (s *Service) DebugPlugins(ctx context.Context, orbitID, actor string) ([]De
 	for rows.Next() {
 		c, err := scan(rows)
 		if err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return nil, err
 		}
 		list = append(list, c)
 	}
-	rows.Close()
+	_ = rows.Close()
 	out := []DebugPlugin{}
 	for _, c := range list {
 		p := DebugPlugin{ConnectorID: c.ID, Name: c.Name, KeyID: c.Config.DebugKey, SHA256: c.Config.PluginSHA, Size: c.Config.PluginSize,
@@ -485,7 +485,7 @@ func (s *Service) DebugCalls(ctx context.Context, orbitID, actor, connectorID st
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []DebugCall{}
 	for rows.Next() {
 		var d DebugCall

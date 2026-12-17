@@ -3,6 +3,7 @@ package pyruntime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -304,7 +305,8 @@ func (pl *Pool) Run(ctx context.Context, code string, inputs map[string]any, tim
 	pl.mu.Unlock()
 	if err != nil {
 		pl.failed.Add(1)
-		if e, ok := err.(*Error); ok && e.Code == CodeTimeout {
+		var e *Error
+		if errors.As(err, &e) && e.Code == CodeTimeout {
 			pl.timedOut.Add(1)
 		}
 		if ctx.Err() != nil {

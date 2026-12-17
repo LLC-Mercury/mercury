@@ -37,7 +37,7 @@ func ExtraRoots(path string) (*x509.CertPool, error) {
 	if path == "" {
 		return nil, nil
 	}
-	pem, err := os.ReadFile(path)
+	pem, err := os.ReadFile(path) //nolint:gosec // operator-configured CA bundle
 	if err != nil {
 		return nil, fmt.Errorf("extra root certificates: %w", err)
 	}

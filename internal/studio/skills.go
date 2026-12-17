@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"regexp"
 	"slices"
@@ -239,14 +240,14 @@ func ParseSkillZip(data []byte) (in SkillInput, skipped []string, err error) {
 	}
 	var budget int64 = MaxSkillUpload
 	read := func(f *zip.File, limit int64) ([]byte, bool, error) {
-		if int64(f.UncompressedSize64) > limit {
+		if f.UncompressedSize64 > math.MaxInt64 || int64(f.UncompressedSize64) > limit { //nolint:gosec // the first test rules out a wrap-around
 			return nil, false, nil
 		}
 		rc, err := f.Open()
 		if err != nil {
 			return nil, false, validation("file", "bad_zip", "cannot read "+f.Name)
 		}
-		defer rc.Close()
+		defer func() { _ = rc.Close() }()
 		b, err := io.ReadAll(io.LimitReader(rc, limit+1))
 		if err != nil {
 			return nil, false, validation("file", "bad_zip", "cannot read "+f.Name)
@@ -341,7 +342,7 @@ func (s *Service) ListSkills(ctx context.Context, orbitID, actor string) ([]Skil
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Skill{}
 	for rows.Next() {
 		sk, err := scanSkill(rows)
@@ -458,7 +459,7 @@ func (s *Service) DeleteSkill(ctx context.Context, orbitID, actor, id string) er
 		for rows.Next() {
 			var d draft
 			if err := rows.Scan(&d.id, &d.config); err != nil {
-				rows.Close()
+				_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 				return err
 			}
 			drafts = append(drafts, d)
@@ -466,7 +467,7 @@ func (s *Service) DeleteSkill(ctx context.Context, orbitID, actor, id string) er
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		rows.Close()
+		_ = rows.Close()
 		for _, d := range drafts {
 			var cfg Config
 			if json.Unmarshal([]byte(d.config), &cfg) != nil {

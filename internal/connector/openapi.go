@@ -45,7 +45,7 @@ func (s *Service) fetchSpec(ctx context.Context, raw string) (string, error) {
 	if err != nil {
 		return "", reachFailure(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var b bytes.Buffer
 	n, _ := b.ReadFrom(http.MaxBytesReader(nil, resp.Body, maxSpec+1))
 	if resp.StatusCode != http.StatusOK {

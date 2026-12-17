@@ -110,16 +110,16 @@ func (f *fakeOAuth) serve(w http.ResponseWriter, r *http.Request) {
 		json.NewDecoder(r.Body).Decode(&m)
 		switch m.Method {
 		case "initialize":
-			j(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(m.ID), "result": map[string]any{"protocolVersion": mcpProtocol}})
+			j(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{"protocolVersion": mcpProtocol}})
 		case "tools/list":
-			j(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(m.ID), "result": map[string]any{"tools": []map[string]any{
+			j(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{"tools": []map[string]any{
 				{"name": "echo", "description": "Echo", "inputSchema": map[string]any{"type": "object"}}}}})
 		case "tools/call":
 			text := "pong"
 			if f.echoToken {
 				text = "token is " + f.access
 			}
-			j(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(m.ID), "result": map[string]any{"content": []map[string]any{{"type": "text", "text": text}}}})
+			j(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{"content": []map[string]any{{"type": "text", "text": text}}}})
 		default:
 			w.WriteHeader(http.StatusAccepted)
 		}

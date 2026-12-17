@@ -92,7 +92,7 @@ func (s *Service) ListAgentFiles(ctx context.Context, orbitID, actor, assistantI
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []AgentFile{}
 	for rows.Next() {
 		var f AgentFile
@@ -179,7 +179,7 @@ func (s *Service) agentFileTexts(ctx context.Context, assistantID string) ([]fil
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []fileText
 	for rows.Next() {
 		var f fileText
@@ -227,7 +227,7 @@ func (s *Service) OrbitAgentFileKeys(ctx context.Context, orbitID string) ([]str
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var keys []string
 	for rows.Next() {
 		var k string
@@ -263,7 +263,7 @@ func (s *Service) agentFileKeys(ctx context.Context, assistantID string) []strin
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var keys []string
 	for rows.Next() {
 		var k string

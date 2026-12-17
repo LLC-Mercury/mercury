@@ -362,7 +362,7 @@ func (s *Server) page(h pageHandler) http.HandlerFunc {
 				b := make([]byte, 16)
 				_, _ = rand.Read(b)
 				v.id = base64.RawURLEncoding.EncodeToString(b)
-				http.SetCookie(w, &http.Cookie{Name: visitorCookie, Value: v.id, Path: "/api/v1/public/",
+				http.SetCookie(w, &http.Cookie{Name: visitorCookie, Value: v.id, Path: "/api/v1/public/", //nolint:gosec // Secure follows the deployment's TLS setting (plain HTTP only for local development)
 					MaxAge: int((365 * 24 * time.Hour).Seconds()), HttpOnly: true, Secure: s.d.Secure, SameSite: http.SameSiteLaxMode})
 			}
 			w.Header().Set(visitorHeader, v.id)

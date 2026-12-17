@@ -2,6 +2,7 @@ package pyruntime
 
 import (
 	"bufio"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -69,33 +70,33 @@ func startProc(c procConfig) (*proc, error) {
 	}
 	work := filepath.Join(root, "work")
 	if err := os.Mkdir(work, 0o700); err != nil {
-		os.RemoveAll(root)
+		_ = os.RemoveAll(root)
 		return nil, err
 	}
-	cmd := exec.Command(c.Interpreter, "-I", "-X", "utf8", "-c", runnerSource)
+	cmd := exec.CommandContext(context.Background(), c.Interpreter, "-I", "-X", "utf8", "-c", runnerSource) //nolint:gosec // runs the managed interpreter with arguments Mercury builds itself
 	cmd.Dir = work
 	cmd.Env = runEnv(c, work)
 	p := &proc{cmd: cmd, root: root, logPath: filepath.Join(root, "log"), stderr: &tail{max: 4 << 10},
 		msgs: make(chan []byte, 4), done: make(chan struct{}), started: time.Now()}
 	cmd.Stderr = p.stderr
 	if p.stdin, err = cmd.StdinPipe(); err != nil {
-		os.RemoveAll(root)
+		_ = os.RemoveAll(root)
 		return nil, err
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		os.RemoveAll(root)
+		_ = os.RemoveAll(root)
 		return nil, err
 	}
 	configure(cmd)
 	if err := cmd.Start(); err != nil {
-		os.RemoveAll(root)
+		_ = os.RemoveAll(root)
 		return nil, fmt.Errorf("start Python: %w", err)
 	}
 	if p.tree, err = adopt(cmd, c.MemoryMB); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		os.RemoveAll(root)
+		_ = os.RemoveAll(root)
 		return nil, err
 	}
 	go p.read(out)
@@ -114,7 +115,6 @@ func (p *proc) read(out io.Reader) {
 		line = append(line, chunk...)
 		if len(line) > maxLine {
 			p.kill()
-			line = nil
 			_, _ = io.Copy(io.Discard, br)
 			break
 		}
@@ -181,17 +181,17 @@ func (p *proc) waitReady(timeout time.Duration) error {
 	select {
 	case line, ok := <-p.msgs:
 		if !ok {
-			return fmt.Errorf("Python stopped while starting: %s", p.startupError())
+			return fmt.Errorf("Python stopped while starting: %s", p.startupError()) //nolint:staticcheck // Python is a proper noun
 		}
 		var m struct {
 			Ready bool `json:"ready"`
 		}
 		if json.Unmarshal(line, &m) != nil || !m.Ready {
-			return errors.New("Python started but did not say it was ready")
+			return errors.New("Python started but did not say it was ready") //nolint:staticcheck // Python is a proper noun
 		}
 		return nil
 	case <-t.C:
-		return errors.New("Python did not start in time")
+		return errors.New("Python did not start in time") //nolint:staticcheck // Python is a proper noun
 	}
 }
 
@@ -306,7 +306,7 @@ func (p *proc) logs() string {
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	b, _ := io.ReadAll(io.LimitReader(f, maxLog+256))
 	return strings.ToValidUTF8(string(b), "\uFFFD")
 }

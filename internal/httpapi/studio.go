@@ -375,7 +375,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, run chatRunn
 					return
 				case <-t.C:
 					mu.Lock()
-					fmt.Fprint(w, ": ping\n\n")
+					_, _ = fmt.Fprint(w, ": ping\n\n")
 					flusher.Flush()
 					mu.Unlock()
 				}
@@ -398,21 +398,21 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, run chatRunn
 		pl, isPlan := planLimitEvent(r, err)
 		switch {
 		case isPlan:
-			send("error", pl)
+			_ = send("error", pl)
 		case errors.As(err, &pf):
-			send("error", map[string]string{"code": pf.Code, "message": s.providerDetail(r, pf)})
+			_ = send("error", map[string]string{"code": pf.Code, "message": s.providerDetail(r, pf)})
 		case errors.Is(err, studio.ErrStepLimit):
-			send("error", map[string]string{"code": "agent_step_limit", "message": err.Error()})
+			_ = send("error", map[string]string{"code": "agent_step_limit", "message": err.Error()})
 		case errors.Is(err, studio.ErrSpendLimit):
-			send("error", map[string]string{"code": "spend_limit_reached", "message": err.Error()})
+			_ = send("error", map[string]string{"code": "spend_limit_reached", "message": err.Error()})
 		default:
 			s.d.Log.Error("chat failed", "err", err)
-			send("error", map[string]string{"code": "internal", "message": "internal error"})
+			_ = send("error", map[string]string{"code": "internal", "message": "internal error"})
 		}
 	}
 	if res != nil && r.Context().Err() == nil {
 		res.Answer = "" // already streamed
-		send("message_end", chatPayload(r, res))
+		_ = send("message_end", chatPayload(r, res))
 	}
 }
 

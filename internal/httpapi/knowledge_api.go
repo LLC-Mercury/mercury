@@ -375,9 +375,9 @@ func (s *Server) kbFile(w http.ResponseWriter, r *http.Request) (name string, bo
 				return
 			}
 			if part.FormName() == "file" && part.FileName() != "" {
-				return part.FileName(), part, func() { part.Close() }, true
+				return part.FileName(), part, func() { _ = part.Close() }, true
 			}
-			part.Close()
+			_ = part.Close()
 		}
 	case "application/json":
 		var in struct {

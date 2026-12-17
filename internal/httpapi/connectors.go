@@ -184,7 +184,7 @@ func (s *Server) oauthStart(w http.ResponseWriter, r *http.Request) {
 		s.connectorError(w, r, err, nil)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: oauthCookie, Value: state, Path: oauthCallbackPath, MaxAge: int(oauthCookieTTL.Seconds()),
+	http.SetCookie(w, &http.Cookie{Name: oauthCookie, Value: state, Path: oauthCallbackPath, MaxAge: int(oauthCookieTTL.Seconds()), //nolint:gosec // Secure follows the deployment's TLS setting (plain HTTP only for local development)
 		HttpOnly: true, Secure: s.d.Secure, SameSite: http.SameSiteLaxMode}) // Lax: the callback is a cross-site redirect
 	s.audit(r, orbitID, "connector.oauth_start", id, nil)
 	writeJSON(w, http.StatusOK, map[string]string{"url": authURL})
@@ -201,7 +201,7 @@ func oauthDone(w http.ResponseWriter, r *http.Request, result, connectorID strin
 // oauthCallback is where the authorization server sends the browser back.
 func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	c, err := r.Cookie(oauthCookie)
-	http.SetCookie(w, &http.Cookie{Name: oauthCookie, Value: "", Path: oauthCallbackPath, MaxAge: -1,
+	http.SetCookie(w, &http.Cookie{Name: oauthCookie, Value: "", Path: oauthCallbackPath, MaxAge: -1, //nolint:gosec // Secure follows the deployment's TLS setting (plain HTTP only for local development)
 		HttpOnly: true, Secure: s.d.Secure, SameSite: http.SameSiteLaxMode}) // one try per cookie
 	q := r.URL.Query()
 	state := q.Get("state")
@@ -260,7 +260,7 @@ func readPluginForm(w http.ResponseWriter, r *http.Request) (*pluginForm, bool) 
 	var f pluginForm
 	for {
 		part, err := mr.NextPart()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		var mbe *http.MaxBytesError
@@ -281,7 +281,7 @@ func readPluginForm(w http.ResponseWriter, r *http.Request) (*pluginForm, bool) 
 		case "config":
 			f.config, err = io.ReadAll(io.LimitReader(part, 64<<10))
 		}
-		part.Close()
+		_ = part.Close()
 		if errors.As(err, &mbe) {
 			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "the plugin is larger than 20 MB")
 			return nil, false

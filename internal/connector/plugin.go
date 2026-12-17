@@ -271,7 +271,7 @@ func (s *Service) ingestPlugin(ctx context.Context, orbitID, actor string, wasm 
 			werr = os.Rename(tmp.Name(), dst)
 		}
 		if werr != nil {
-			os.Remove(tmp.Name())
+			_ = os.Remove(tmp.Name())
 			return nil, werr
 		}
 	}
@@ -332,7 +332,7 @@ func (s *Service) OrbitPluginFiles(ctx context.Context, orbitID string) ([]strin
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []string
 	for rows.Next() {
 		var sha string
@@ -348,7 +348,7 @@ func (s *Service) OrbitPluginFiles(ctx context.Context, orbitID string) ([]strin
 	if err != nil {
 		return nil, err
 	}
-	defer crows.Close()
+	defer func() { _ = crows.Close() }()
 	for crows.Next() {
 		var raw string
 		if err := crows.Scan(&raw); err != nil {
@@ -441,7 +441,7 @@ func pluginManifest(c *Connector) (*PluginManifest, error) {
 func pluginValues(c *Connector) map[string]string {
 	vals := map[string]string{}
 	if c.secret != "" {
-		json.Unmarshal([]byte(c.secret), &vals)
+		_ = json.Unmarshal([]byte(c.secret), &vals)
 	}
 	return vals
 }
@@ -525,7 +525,7 @@ func (s *Service) applyPlugin(c *Connector, cfg *Config, in Input, prevSecret st
 	// Settings: given keys replace stored ones, an empty value removes one.
 	vals := map[string]string{}
 	if prevSecret != "" {
-		json.Unmarshal([]byte(prevSecret), &vals)
+		_ = json.Unmarshal([]byte(prevSecret), &vals)
 	}
 	allowed := map[string]bool{}
 	for _, k := range m.Permissions.Config {

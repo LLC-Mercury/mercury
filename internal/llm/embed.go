@@ -100,7 +100,7 @@ func (p *openAI) embedBatch(ctx context.Context, model string, texts []string, p
 		if err != nil {
 			return err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		return json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&res)
 	})
 	if err != nil {
@@ -150,7 +150,7 @@ func (p *gemini) Embed(ctx context.Context, model string, texts []string, purpos
 			} `json:"embeddings"`
 		}
 		err = json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&res)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if err != nil {
 			return nil, Usage{}, err
 		}

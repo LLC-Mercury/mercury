@@ -104,7 +104,7 @@ func seal(aead cipher.AEAD, plaintext, ad []byte) ([]byte, error) {
 	if _, err := rand.Read(out[1:]); err != nil {
 		return nil, err
 	}
-	return aead.Seal(out, out[1:], plaintext, ad), nil
+	return aead.Seal(out, out[1:], plaintext, ad), nil //nolint:gosec // the nonce is random: it is read from crypto/rand just above
 }
 
 func open(aead cipher.AEAD, data, ad []byte) ([]byte, error) {

@@ -184,12 +184,12 @@ func (s *Service) Endpoints(ctx context.Context, orbitID, actor string) ([]Endpo
 	for rows.Next() {
 		c, err := scan(rows)
 		if err != nil {
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return nil, err
 		}
 		conns = append(conns, c)
 	}
-	rows.Close()
+	_ = rows.Close()
 	stored := map[string]*endpointRow{}
 	erows, err := s.db.R.QueryContext(ctx, `SELECT `+endpointCols+` FROM plugin_endpoints WHERE orbit_id = ?`, orbitID)
 	if err != nil {
@@ -198,12 +198,12 @@ func (s *Service) Endpoints(ctx context.Context, orbitID, actor string) ([]Endpo
 	for erows.Next() {
 		e, err := scanEndpoint(erows)
 		if err != nil {
-			erows.Close()
+			_ = erows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 			return nil, err
 		}
 		stored[e.connectorID+"\x00"+e.name] = e
 	}
-	erows.Close()
+	_ = erows.Close()
 	out := []EndpointState{}
 	declared := map[string]bool{}
 	for _, c := range conns {
@@ -251,7 +251,7 @@ func (s *Service) dropEndpoints(ctx context.Context, connectorID string) {
 			ids = append(ids, id)
 		}
 	}
-	rows.Close()
+	_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 	for _, id := range ids {
 		s.dropEndpoint(ctx, id)
 	}
@@ -435,7 +435,7 @@ func (s *Service) EndpointCalls(ctx context.Context, orbitID, actor, endpointID 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []EndpointCall{}
 	for rows.Next() {
 		var c EndpointCall

@@ -111,7 +111,7 @@ func (s *Server) previewPipeline(w http.ResponseWriter, r *http.Request) {
 		}
 		for {
 			part, err := mr.NextPart()
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				break
 			}
 			if err != nil {
@@ -125,7 +125,7 @@ func (s *Server) previewPipeline(w http.ResponseWriter, r *http.Request) {
 					err = json.Unmarshal(raw, &in.Steps)
 				}
 				if err != nil {
-					part.Close()
+					_ = part.Close()
 					writeError(w, http.StatusBadRequest, "bad_request", "steps must be a JSON array")
 					return
 				}
@@ -134,7 +134,7 @@ func (s *Server) previewPipeline(w http.ResponseWriter, r *http.Request) {
 				sample, err = io.ReadAll(io.LimitReader(part, maxSample+1))
 				if err != nil {
 					var mbe *http.MaxBytesError
-					part.Close()
+					_ = part.Close()
 					if errors.As(err, &mbe) {
 						writeError(w, http.StatusRequestEntityTooLarge, "too_large", "file is too large")
 						return
@@ -143,7 +143,7 @@ func (s *Server) previewPipeline(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			part.Close()
+			_ = part.Close()
 		}
 		if sample != nil {
 			in.Data = bytes.NewReader(sample)

@@ -734,7 +734,7 @@ func (h *httpNode) run(ctx context.Context, x *exec) (*result, error) {
 	if err != nil {
 		return &result{inputs: inputs}, httpFailure(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPBody+1))
 	if err != nil {
 		return &result{inputs: inputs}, err
@@ -902,7 +902,7 @@ feed:
 			if ne.Code == "step_limit" {
 				return &result{inputs: inputs}, firstErr
 			}
-			return &result{inputs: inputs}, fmt.Errorf("step %q failed: %v", ne.Title, ne.Err)
+			return &result{inputs: inputs}, fmt.Errorf("step %q failed: %w", ne.Title, ne.Err)
 		}
 		return &result{inputs: inputs}, firstErr
 	}

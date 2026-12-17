@@ -265,7 +265,7 @@ func (s *Service) interruptLost(ctx context.Context) {
 			lost = append(lost, m)
 		}
 	}
-	rows.Close()
+	_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 	const msg = "the server stopped during the run"
 	for _, m := range lost {
 		s.mu.Lock()
@@ -327,7 +327,7 @@ func (s *Service) renewLeases() {
 		}
 		s.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, err := s.db.W.ExecContext(ctx, `UPDATE flow_runs SET lease_until = ? WHERE status = 'running' AND id IN (?`+
+		_, err := s.db.W.ExecContext(ctx, `UPDATE flow_runs SET lease_until = ? WHERE status = 'running' AND id IN (?`+ //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 			strings.Repeat(", ?", len(args)-2)+`)`, args...)
 		cancel()
 		if err != nil {
@@ -468,7 +468,7 @@ func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Flow, erro
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Flow{}
 	for rows.Next() {
 		f, err := scanFlow(rows, false)
@@ -480,7 +480,7 @@ func (s *Service) List(ctx context.Context, orbitID, actor string) ([]Flow, erro
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows.Close()
+	_ = rows.Close()
 	tags, err := apptag.IDs(ctx, s.db.R, orbitID, apptag.Flow)
 	if err != nil {
 		return nil, err
@@ -695,7 +695,7 @@ func (s *Service) Delete(ctx context.Context, orbitID, actor, id string) error {
 					runIDs = append(runIDs, rid)
 				}
 			}
-			rows.Close()
+			_ = rows.Close() //nolint:sqlclosecheck // closed eagerly: the connection is needed again below
 		}
 	}
 	res, err := s.db.W.ExecContext(ctx, `DELETE FROM flows WHERE id = ? AND orbit_id = ?`, id, orbitID)
@@ -766,7 +766,7 @@ func (s *Service) Versions(ctx context.Context, orbitID, actor, id string) ([]Ve
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []VersionInfo{}
 	for rows.Next() {
 		var v VersionInfo
@@ -1305,7 +1305,7 @@ func (s *Service) history(ctx context.Context, convID string) ([]llm.Message, er
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var turns [][2]string
 	budget := 16000
 	for rows.Next() {
@@ -1347,7 +1347,7 @@ func (s *Service) Conversations(ctx context.Context, orbitID, actor, id string) 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []Conversation{}
 	for rows.Next() {
 		var c Conversation
@@ -1459,7 +1459,7 @@ func (s *Service) Runs(ctx context.Context, orbitID, actor, id, conversationID s
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []RunSummary{}
 	for rows.Next() {
 		r, err := scanRun(rows)
@@ -1490,7 +1490,7 @@ func (s *Service) RunTrace(ctx context.Context, orbitID, actor, id, runID string
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var e NodeEvent
 		var iter sql.NullInt64

@@ -237,19 +237,19 @@ func (p *openAI) Chat(ctx context.Context, req Request, onDelta func(string) err
 	var resp *http.Response
 	err := p.call(ctx, func(h map[string]string) error {
 		var err error
-		resp, err = postJSON(ctx, p.client, p.base+"/chat/completions", body, h)
+		resp, err = postJSON(ctx, p.client, p.base+"/chat/completions", body, h) //nolint:bodyclose // the body is closed by the caller once p.call returns
 		var pe *ProviderError
 		// Some compatible servers refuse stream_options; ask again without it.
 		if errors.As(err, &pe) && (pe.Status == 400 || pe.Status == 422) && strings.Contains(pe.Message, "stream_options") {
 			delete(body, "stream_options")
-			resp, err = postJSON(ctx, p.client, p.base+"/chat/completions", body, h)
+			resp, err = postJSON(ctx, p.client, p.base+"/chat/completions", body, h) //nolint:bodyclose // the body is closed by the caller once p.call returns
 		}
 		return err
 	})
 	if err != nil {
 		return Reply{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var usage Usage
 	var calls callBuilder

@@ -283,7 +283,7 @@ func build(d Deps) (*Server, http.Handler) {
 	})
 
 	root := http.NewServeMux()
-	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
 	root.HandleFunc("GET /readyz", s.ready)
 	root.HandleFunc("GET /metrics", s.metrics)
 	root.HandleFunc("GET /embed.js", s.embedScript)
@@ -571,7 +571,7 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if v := recover(); v != nil {
-				if v == http.ErrAbortHandler {
+				if e, ok := v.(error); ok && errors.Is(e, http.ErrAbortHandler) {
 					panic(v)
 				}
 				s.d.Log.Error("panic in handler", "panic", v, "path", redactPath(r.URL.Path))

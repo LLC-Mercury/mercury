@@ -161,7 +161,7 @@ func fetchDoc(ctx context.Context, x *exec, raw string, static bool) (data []byt
 	if err != nil {
 		return nil, "", "", httpFailure(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
 		return nil, "", "", &codedError{"http_status", fmt.Sprintf("the server answered HTTP %d", resp.StatusCode)}
 	}
@@ -358,7 +358,7 @@ func officeTitle(data []byte) string {
 		if err != nil {
 			return ""
 		}
-		defer rc.Close()
+		defer func() { _ = rc.Close() }()
 		dec := xml.NewDecoder(io.LimitReader(rc, 1<<20))
 		in := false
 		for {

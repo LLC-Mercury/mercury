@@ -44,22 +44,23 @@ func adopt(cmd *exec.Cmd, memMB int) (*tree, error) {
 		info.ProcessMemoryLimit = uintptr(memMB) << 20
 	}
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		//nolint:gosec // Win32 job-object call: pointer to a local struct whose size is passed along
 		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
-		windows.CloseHandle(job)
+		_ = windows.CloseHandle(job)
 		return nil, fmt.Errorf("job limits: %w", err)
 	}
-	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.PROCESS_SUSPEND_RESUME, false, uint32(cmd.Process.Pid))
+	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.PROCESS_SUSPEND_RESUME, false, uint32(cmd.Process.Pid)) //nolint:gosec // process ids are small positive integers; exit codes are DWORDs
 	if err != nil {
-		windows.CloseHandle(job)
+		_ = windows.CloseHandle(job)
 		return nil, fmt.Errorf("open process: %w", err)
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }()
 	if err := windows.AssignProcessToJobObject(job, h); err != nil {
-		windows.CloseHandle(job)
+		_ = windows.CloseHandle(job)
 		return nil, fmt.Errorf("assign to job: %w", err)
 	}
 	if r, _, _ := ntResume.Call(uintptr(h)); r != 0 {
-		windows.CloseHandle(job)
+		_ = windows.CloseHandle(job)
 		return nil, fmt.Errorf("resume process: status %#x", r)
 	}
 	return &tree{job: job}, nil
@@ -68,6 +69,7 @@ func adopt(cmd *exec.Cmd, memMB int) (*tree, error) {
 // memoryExit reports whether an exit code is the system's "no memory" status
 // (no memory, commitment limit, quota, insufficient resources).
 func memoryExit(code int) bool {
+	//nolint:gosec // process ids are small positive integers; exit codes are DWORDs
 	switch uint32(code) {
 	case 0xC0000017, 0xC000012D, 0xC0000044, 0xC000009A:
 		return true
@@ -88,6 +90,6 @@ func (t *tree) release() {
 	if t == nil || t.job == 0 {
 		return
 	}
-	windows.CloseHandle(t.job)
+	_ = windows.CloseHandle(t.job)
 	t.job = 0
 }

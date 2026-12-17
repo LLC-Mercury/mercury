@@ -34,7 +34,7 @@ func (s dbStore) List(ctx context.Context) ([]Wanted, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []Wanted
 	for rows.Next() {
 		var w Wanted

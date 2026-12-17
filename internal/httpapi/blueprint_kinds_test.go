@@ -175,7 +175,7 @@ func TestEveryCopyPathKeepsTheKind(t *testing.T) {
 	bob, bobOrbit := e.signUp(t, "bob@example.com")
 	_, b := e.do(t, "POST", orbit+"/providers", ann, map[string]string{"kind": "openai_compatible", "base_url": llm.URL, "api_key": "sk-test-000000", "name": "Main"})
 	cred := b["provider"].(map[string]any)["id"].(string)
-	_, b = e.do(t, "POST", bobOrbit+"/providers", bob, map[string]string{"kind": "openai_compatible", "base_url": llm.URL, "api_key": "sk-test-000000", "name": "Main"})
+	_, _ = e.do(t, "POST", bobOrbit+"/providers", bob, map[string]string{"kind": "openai_compatible", "base_url": llm.URL, "api_key": "sk-test-000000", "name": "Main"})
 	// Bob's orbit has the same skill under another id: matched by name.
 	if resp, b := e.upload(t, bobOrbit+"/skills/upload", bob, "SKILL.md", []byte(apiSkill)); resp.StatusCode != 201 {
 		t.Fatalf("bob skill: %d %v", resp.StatusCode, b)

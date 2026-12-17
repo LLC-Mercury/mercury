@@ -42,7 +42,7 @@ func (p *openAI) yandexModels(ctx context.Context) ([]Model, error) {
 	h, _ := p.headers(ctx, false)
 	err := getJSON(ctx, p.client, p.base+"/models", h, &out)
 	var pe *ProviderError
-	if err != nil && !(errors.As(err, &pe) && (pe.Status == 404 || pe.Status == 405 || pe.Status == 501)) {
+	if err != nil && (!errors.As(err, &pe) || (pe.Status != 404 && pe.Status != 405 && pe.Status != 501)) {
 		return nil, err
 	}
 	models := []Model{}
@@ -144,7 +144,7 @@ func gigaToken(ctx context.Context, client *http.Client, key, scope string, fres
 		}
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out struct {
 		AccessToken string `json:"access_token"`
 		ExpiresAt   int64  `json:"expires_at"`
