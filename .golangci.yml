@@ -16,3 +16,7 @@ linters:
     rules:
       - path: _test\.go
         linters: [gosec, noctx, errcheck]
+      - path: _test\.go
+        # tests drive httptest servers through helpers that return the response and
+        # read the body for the caller; the servers tear everything down at the end
+        linters: [bodyclose]

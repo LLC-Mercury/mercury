@@ -38,7 +38,7 @@ func (c *client) call(method, url string, in, out any) error {
 		b, _ := json.Marshal(in)
 		body = bytes.NewReader(b)
 	}
-	req, _ := http.NewRequest(method, url, body)
+	req, _ := http.NewRequestWithContext(context.Background(), method, url, body)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -51,7 +51,7 @@ func (c *client) call(method, url string, in, out any) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
 		return &apiError{resp.StatusCode, strings.TrimSpace(string(data))}
@@ -66,16 +66,16 @@ func (c *client) upload(url, name string, content []byte) (map[string]any, error
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	fw, _ := mw.CreateFormFile("file", name)
-	fw.Write(content)
-	mw.Close()
-	req, _ := http.NewRequest("POST", url, &buf)
+	_, _ = fw.Write(content)
+	_ = mw.Close()
+	req, _ := http.NewRequestWithContext(context.Background(), "POST", url, &buf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
 		return nil, &apiError{resp.StatusCode, string(data)}
@@ -122,6 +122,7 @@ func setup(base, mockURL string, keys int, logf func(string, ...any)) (*fixture,
 	var sess map[string]any
 	for i, who := range []string{"owner", "editor"} {
 		var s map[string]any
+		//nolint:gosec // synthetic account of the load test
 		err := c.call("POST", base+"/api/v1/auth/register", map[string]string{
 			"email": fmt.Sprintf("bench-%s-%d@example.test", who, time.Now().UnixNano()%1e9), "password": "bench-Load-pass-2026!",
 			"name": "Bench " + who, "orbit_name": "bench-" + who}, &s)
@@ -138,7 +139,7 @@ func setup(base, mockURL string, keys int, logf func(string, ...any)) (*fixture,
 		Data []struct{ ID string }
 	}
 	if err := c.call("GET", base+"/api/v1/orbits", nil, &orbits); err != nil || len(orbits.Data) == 0 {
-		return nil, fmt.Errorf("list orbits: %v", err)
+		return nil, fmt.Errorf("list orbits: %w", err)
 	}
 	fx.OrbitID = orbits.Data[0].ID
 	o := base + "/api/v1/orbits/" + fx.OrbitID
@@ -270,7 +271,7 @@ func benchDocuments() [][]byte {
 			fmt.Fprintf(&b, "Section %d.%d\n", d+1, p+1)
 			for s := 0; s < 4; s++ {
 				for w := 0; w < 14; w++ {
-					b.WriteString(vocab[(int(next())+d*7)%len(vocab)])
+					b.WriteString(vocab[(int(next())+d*7)%len(vocab)]) //nolint:gosec // bench helper: the value is bounded by the modulus or slice length
 					b.WriteByte(' ')
 				}
 				b.WriteString(". ")

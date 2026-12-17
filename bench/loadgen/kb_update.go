@@ -30,7 +30,7 @@ func kbUpdate(args []string) {
 	mode := fs.String("mode", "vector", "search mode of the polling searches")
 	remove := fs.Bool("remove", false, "delete each document after it was found, and time the next search")
 	timeout := fs.Duration("timeout", 120*time.Second, "give up on a document after this")
-	fs.Parse(args)
+	_ = fs.Parse(args)
 
 	fx, err := readFixture(*fxPath)
 	if err != nil {
@@ -80,7 +80,7 @@ func kbUpdate(args []string) {
 		wg.Add(1)
 		go func(k int) {
 			defer wg.Done()
-			rng := rand.New(rand.NewPCG(uint64(k)+7, 1))
+			rng := rand.New(rand.NewPCG(uint64(k)+7, 1)) //nolint:gosec // load generator data: reproducible pseudo-random numbers, not security-sensitive
 			cl := &client{hc: newHTTPClient(), token: c.token}
 			for {
 				select {
@@ -108,7 +108,7 @@ func kbUpdate(args []string) {
 	var visible, firstAfter, polls, afterDelete []time.Duration
 	var peak int64
 	var missed [][2]string
-	run := rand.Uint32()
+	run := rand.Uint32() //nolint:gosec // load generator data: reproducible pseudo-random numbers, not security-sensitive
 	for r := 0; r < *rounds; r++ {
 		a, b := fmt.Sprintf("zqx%dalpha%d", run, r), fmt.Sprintf("zqx%dbeta%d", run, r)
 		// Only the made-up words, so the document's meaning is the query's and the

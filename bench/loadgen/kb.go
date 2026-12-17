@@ -77,7 +77,7 @@ type kbVocab struct {
 }
 
 func newKBVocab() *kbVocab {
-	rng := rand.New(rand.NewPCG(7, 11))
+	rng := rand.New(rand.NewPCG(7, 11)) //nolint:gosec // load generator data: reproducible pseudo-random numbers, not security-sensitive
 	v := &kbVocab{ruF: ruFunc, enF: enFunc}
 	for _, w := range ruBase {
 		for _, e := range ruEnd {
@@ -204,7 +204,7 @@ func (f *kbFixture) login(c *client) error {
 }
 
 func readFixture(path string) (*kbFixture, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // path comes from the operator's command line
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +227,7 @@ func kbBuild(args []string) {
 	maxTokens := fs.Int("chunk-tokens", 0, "if > 0: library chunk size in tokens (default 400)")
 	existing := fs.String("fixture", "", "add to the library of this fixture instead of creating one")
 	seed := fs.Uint64("seed", 1, "document generator seed")
-	fs.Parse(args)
+	_ = fs.Parse(args)
 
 	c := &client{hc: newHTTPClient()}
 	fx := &kbFixture{Base: *base}
@@ -242,7 +242,7 @@ func kbBuild(args []string) {
 		}
 	} else {
 		fx.Email = fmt.Sprintf("kb-%d@mercury.test", time.Now().UnixNano()%1e9)
-		fx.Password = fmt.Sprintf("Kb-%d-Pass-2026!", rand.Int64())
+		fx.Password = fmt.Sprintf("Kb-%d-Pass-2026!", rand.Int64()) //nolint:gosec // load generator data: reproducible pseudo-random numbers, not security-sensitive
 		var sess map[string]any
 		if err := c.call("POST", *base+"/api/v1/auth/register", map[string]string{"email": fx.Email, "password": fx.Password, "name": "KB", "orbit_name": "kb"}, &sess); err != nil {
 			fatal(err)
@@ -250,7 +250,7 @@ func kbBuild(args []string) {
 		c.token = str(sess, "access_token")
 		var orbits struct{ Data []struct{ ID string } }
 		if err := c.call("GET", *base+"/api/v1/orbits", nil, &orbits); err != nil || len(orbits.Data) == 0 {
-			fatal(fmt.Errorf("orbits: %v", err))
+			fatal(fmt.Errorf("orbits: %w", err))
 		}
 		fx.OrbitID = orbits.Data[0].ID
 		o := *base + "/api/v1/orbits/" + fx.OrbitID
@@ -267,14 +267,13 @@ func kbBuild(args []string) {
 			fatal(err)
 		}
 		fx.LibraryID = str(lib, "id")
-		b, _ := json.MarshalIndent(fx, "", " ")
-		os.WriteFile(*outPath, b, 0o600)
+		b, _ := json.MarshalIndent(fx, "", " ") //nolint:gosec // fixture file for the load generator's own synthetic accounts
+		_ = os.WriteFile(*outPath, b, 0o600)
 	}
 	o := fx.Base + "/api/v1/orbits/" + fx.OrbitID + "/libraries/" + fx.LibraryID
 	vocab := newKBVocab()
 
-	var libInfo func() (docsN, passages, pending int)
-	libInfo = func() (int, int, int) {
+	libInfo := func() (docsN, passages, pending int) {
 		var l struct{ Documents, Passages, Pending int }
 		if err := c.call("GET", o, nil, &l); err != nil {
 			return -1, -1, -1
@@ -343,7 +342,7 @@ func kbBuild(args []string) {
 				if i >= *docs {
 					return
 				}
-				rng := rand.New(rand.NewPCG(*seed, uint64(i)+1))
+				rng := rand.New(rand.NewPCG(*seed, uint64(i)+1)) //nolint:gosec // load generator data: reproducible pseudo-random numbers, not security-sensitive
 				var body []byte
 				name := ""
 				switch {
@@ -421,7 +420,7 @@ func kbSearch(args []string) {
 	filterKind := fs.String("filter", "none", "metadata filter: none | half (document_name contains ru-: half of the documents) | one (a single document)")
 	cold := fs.Bool("cold", false, "skip the serial first searches: the measured cells then start on a cold index (the first cell shows what 32 clients see right after a restart)")
 	queryKind := fs.String("queries", "zipf", "zipf (3 words as in prose) | common (3 most frequent real words) | rare (3 tail words)")
-	fs.Parse(args)
+	_ = fs.Parse(args)
 
 	fx, err := readFixture(*fxPath)
 	if err != nil {
@@ -493,7 +492,7 @@ func kbSearch(args []string) {
 			break
 		}
 		t := time.Now()
-		s := one(rand.New(rand.NewPCG(1, 1)), c, m)
+		s := one(rand.New(rand.NewPCG(1, 1)), c, m) //nolint:gosec // load generator data: reproducible pseudo-random numbers, not security-sensitive
 		fmt.Printf("first %s search: %.0f ms ok=%v %s; working set %d MB\n", m, ms(time.Since(t)), s.ok, s.err, pm())
 	}
 	fmt.Println("| mode | clients | requests/s | p50 ms | p95 ms | p99 ms | max ms | errors | peak MB | CPU % of a core |")
@@ -513,7 +512,7 @@ func kbSearch(args []string) {
 				wg.Add(1)
 				go func(k int) {
 					defer wg.Done()
-					rng := rand.New(rand.NewPCG(uint64(k)+100, uint64(time.Now().UnixNano())))
+					rng := rand.New(rand.NewPCG(uint64(k)+100, uint64(time.Now().UnixNano()))) //nolint:gosec // load generator data: reproducible pseudo-random numbers, not security-sensitive
 					cl := &client{hc: newHTTPClient(), token: c.token}
 					for time.Now().Before(deadline) {
 						s := one(rng, cl, m)

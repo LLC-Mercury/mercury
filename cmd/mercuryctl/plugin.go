@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -107,7 +108,7 @@ func (c *client) uploadDebug(ctx context.Context, o *pluginOptions, wasm []byte)
 	if err != nil {
 		return nil, err
 	}
-	fw.Write(wasm)
+	_, _ = fw.Write(wasm)
 	if o.manifest != "" {
 		m, err := os.ReadFile(o.manifest)
 		if err != nil {
@@ -127,9 +128,9 @@ func (c *client) uploadDebug(ctx context.Context, o *pluginOptions, wasm []byte)
 			cfg[k] = v
 		}
 		j, _ := json.Marshal(cfg)
-		mw.WriteField("config", string(j))
+		_ = mw.WriteField("config", string(j))
 	}
-	mw.Close()
+	_ = mw.Close()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/v1/plugin-debug/upload", &b)
 	if err != nil {
 		return nil, err
@@ -142,7 +143,7 @@ func (c *client) uploadDebug(ctx context.Context, o *pluginOptions, wasm []byte)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode/100 != 2 {
 		var env struct {
@@ -173,7 +174,7 @@ func printDebugAnswer(w io.Writer, a *debugAnswer) {
 	if len(sha) > 8 {
 		sha = sha[:8]
 	}
-	fmt.Fprintf(w, "%s %s (%s, %d bytes); tools: %s; debug key expires %s\n", verb, a.Name, sha, a.Size, strings.Join(a.Tools, ", "), a.ExpiresAt)
+	_, _ = fmt.Fprintf(w, "%s %s (%s, %d bytes); tools: %s; debug key expires %s\n", verb, a.Name, sha, a.Size, strings.Join(a.Tools, ", "), a.ExpiresAt)
 }
 
 // stableRead waits until the file stops changing, then reads it: a build that
@@ -194,7 +195,7 @@ func stableRead(ctx context.Context, path string, settle time.Duration) ([]byte,
 			return nil, nil, err
 		}
 		if after.ModTime().Equal(before.ModTime()) && after.Size() == before.Size() || i >= 10 {
-			data, err := os.ReadFile(path)
+			data, err := os.ReadFile(path) //nolint:gosec // path comes from the operator's command line
 			return data, after, err
 		}
 	}
@@ -219,8 +220,9 @@ func runPluginDebug(ctx context.Context, o *pluginOptions, stdout, stderr io.Wri
 		return nil
 	}
 	if err := send(data); err != nil {
-		if _, usage := err.(*usageError); usage {
-			fmt.Fprintf(stderr, "mercuryctl: %v\n", err)
+		var ue *usageError
+		if errors.As(err, &ue) {
+			_, _ = fmt.Fprintf(stderr, "mercuryctl: %v\n", err)
 			return exitUsage
 		}
 		return reportErr(stderr, err)
@@ -228,7 +230,7 @@ func runPluginDebug(ctx context.Context, o *pluginOptions, stdout, stderr io.Wri
 	if !o.watch {
 		return exitOK
 	}
-	fmt.Fprintf(stderr, "watching %s (Ctrl+C to stop)\n", o.path)
+	_, _ = fmt.Fprintf(stderr, "watching %s (Ctrl+C to stop)\n", o.path)
 	last := info
 	tick := time.NewTicker(o.interval)
 	defer tick.Stop()
@@ -250,7 +252,7 @@ func runPluginDebug(ctx context.Context, o *pluginOptions, stdout, stderr io.Wri
 			if ctx.Err() != nil {
 				return exitOK
 			}
-			fmt.Fprintf(stderr, "mercuryctl: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "mercuryctl: %v\n", err)
 			continue
 		}
 		last = info
@@ -258,8 +260,9 @@ func runPluginDebug(ctx context.Context, o *pluginOptions, stdout, stderr io.Wri
 			if ctx.Err() != nil {
 				return exitOK
 			}
-			fmt.Fprintf(stderr, "mercuryctl: %v\n", err)
-			if ae, ok := err.(*apiError); ok && (ae.Status == 401 || ae.Status == 403) {
+			_, _ = fmt.Fprintf(stderr, "mercuryctl: %v\n", err)
+			var ae *apiError
+			if errors.As(err, &ae) && (ae.Status == 401 || ae.Status == 403) {
 				return exitAPI // the key is gone: watching on would only repeat the error
 			}
 		}

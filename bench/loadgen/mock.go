@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -19,28 +20,27 @@ import (
 // benchmark measures Mercury and not a model: time to first token, tokens per
 // second and embeddings latency are settings.
 type mockModel struct {
-	TTFT    time.Duration // first token
-	TPS     float64       // tokens per second after the first
-	Tokens  int           // tokens in every answer
-	Embed   time.Duration // one embeddings call
-	Dims    int
-	chat    atomic.Int64
-	embed   atomic.Int64
-	started time.Time
-	words   sync.Map
-	wordN   atomic.Int64
+	TTFT   time.Duration // first token
+	TPS    float64       // tokens per second after the first
+	Tokens int           // tokens in every answer
+	Embed  time.Duration // one embeddings call
+	Dims   int
+	chat   atomic.Int64
+	embed  atomic.Int64
+	words  sync.Map
+	wordN  atomic.Int64
 }
 
 func (m *mockModel) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"object":"list","data":[{"id":"mock-chat","object":"model"},{"id":"mock-embed","object":"model"}]}`)
+		_, _ = fmt.Fprint(w, `{"object":"list","data":[{"id":"mock-chat","object":"model"},{"id":"mock-embed","object":"model"}]}`)
 	})
 	mux.HandleFunc("POST /v1/chat/completions", m.chatCompletions)
 	mux.HandleFunc("POST /v1/embeddings", m.embeddings)
 	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"chat_calls":%d,"embedding_calls":%d}`, m.chat.Load(), m.embed.Load())
+		_, _ = fmt.Fprintf(w, `{"chat_calls":%d,"embedding_calls":%d}`, m.chat.Load(), m.embed.Load())
 	})
 	return mux
 }
@@ -62,7 +62,7 @@ func (m *mockModel) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		b, _ := json.Marshal(map[string]any{"id": "mock", "object": "chat.completion", "model": in.Model,
 			"choices": []any{map[string]any{"index": 0, "finish_reason": "stop", "message": map[string]string{"role": "assistant", "content": strings.Join(words, "")}}},
 			"usage":   map[string]int{"prompt_tokens": 20, "completion_tokens": m.Tokens, "total_tokens": 20 + m.Tokens}})
-		w.Write(b)
+		_, _ = w.Write(b)
 		return
 	}
 	fl, _ := w.(http.Flusher)
@@ -71,7 +71,7 @@ func (m *mockModel) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	chunk := func(delta string, finish any) {
 		b, _ := json.Marshal(map[string]any{"id": "mock", "object": "chat.completion.chunk", "model": in.Model,
 			"choices": []any{map[string]any{"index": 0, "delta": map[string]string{"content": delta}, "finish_reason": finish}}})
-		fmt.Fprintf(w, "data: %s\n\n", b)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
 		if fl != nil {
 			fl.Flush()
 		}
@@ -87,7 +87,7 @@ func (m *mockModel) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	chunk("", "stop")
 	b, _ := json.Marshal(map[string]any{"id": "mock", "object": "chat.completion.chunk", "model": in.Model, "choices": []any{},
 		"usage": map[string]int{"prompt_tokens": 20, "completion_tokens": m.Tokens, "total_tokens": 20 + m.Tokens}})
-	fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", b)
+	_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", b)
 	if fl != nil {
 		fl.Flush()
 	}
@@ -150,7 +150,7 @@ func (m *mockModel) embeddings(w http.ResponseWriter, r *http.Request) {
 		data[i] = map[string]any{"object": "embedding", "index": i, "embedding": out}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"object": "list", "model": in.Model, "data": data,
+	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "model": in.Model, "data": data,
 		"usage": map[string]int{"prompt_tokens": tokens, "total_tokens": tokens}})
 }
 
@@ -184,12 +184,12 @@ func (m *mockModel) bind(fs *flag.FlagSet) {
 }
 
 func (m *mockModel) serve(addr string) (*http.Server, error) {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	srv := &http.Server{Handler: m.handler()}
-	go srv.Serve(ln)
+	srv := &http.Server{Handler: m.handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
 	return srv, nil
 }
 
@@ -198,7 +198,7 @@ func mockMain(args []string) {
 	m := &mockModel{}
 	m.bind(fs)
 	addr := fs.String("addr", "127.0.0.1:19850", "listen address")
-	fs.Parse(args)
+	_ = fs.Parse(args)
 	if _, err := m.serve(*addr); err != nil {
 		log.Fatal(err)
 	}

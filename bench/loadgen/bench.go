@@ -142,7 +142,7 @@ func benchMain(args []string) {
 	pgEnv := fs.String("pg-env", "MERCURY_BENCH_PG", "environment variable with the server address without a database, postgres://user:password@host:port")
 	fs.BoolVar(&b.doEvents, "events", true, "measure event latency between replicas")
 	fs.BoolVar(&b.doKill, "kill", false, "also kill the last API replica in the middle of a chat run")
-	fs.Parse(args)
+	_ = fs.Parse(args)
 
 	switch strings.ToUpper(b.config) {
 	case "A":
@@ -199,7 +199,7 @@ func (b *bench) start(name, mode, addr string, dataDir string) (*proc, error) {
 	if addr != "" {
 		args = append(args, "-addr", addr)
 	}
-	cmd := exec.Command(b.mercury, args...)
+	cmd := exec.CommandContext(context.Background(), b.mercury, args...) //nolint:gosec // operator-supplied binary and fixed arguments
 	env := []string{}
 	for _, e := range os.Environ() { // nothing of the caller's MERCURY_* reaches the child
 		if !strings.HasPrefix(e, "MERCURY_") {
@@ -216,7 +216,7 @@ func (b *bench) start(name, mode, addr string, dataDir string) (*proc, error) {
 	env = append(env, b.extraEnv...)
 	cmd.Env = env
 	logPath := filepath.Join(b.out, "logs", fmt.Sprintf("%s-%s.log", b.name, name))
-	lf, err := os.Create(logPath)
+	lf, err := os.Create(logPath) //nolint:gosec // path comes from the operator's command line
 	if err != nil {
 		return nil, err
 	}
@@ -226,17 +226,18 @@ func (b *bench) start(name, mode, addr string, dataDir string) (*proc, error) {
 	}
 	p := &proc{Name: name, Mode: mode, Addr: addr, PID: cmd.Process.Pid, cmd: cmd, log: logPath}
 	b.procs = append(b.procs, p)
-	go func() { cmd.Wait(); lf.Close() }()
+	go func() { _ = cmd.Wait(); _ = lf.Close() }()
 	return p, nil
 }
 
 func waitReady(base string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		resp, err := http.Get(base + "/readyz")
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, base+"/readyz", nil)
+		resp, err := http.DefaultClient.Do(req)
 		if err == nil {
-			io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
 			if resp.StatusCode == 200 {
 				return nil
 			}
@@ -249,13 +250,13 @@ func waitReady(base string, timeout time.Duration) error {
 func (b *bench) stopAll() {
 	for _, p := range b.procs {
 		if p.cmd != nil && p.cmd.Process != nil {
-			p.cmd.Process.Kill()
+			_ = p.cmd.Process.Kill()
 		}
 	}
 }
 
 func (b *bench) psql(query string) (string, error) {
-	out, err := exec.Command("docker", "exec", b.pgCtr, "psql", "-U", "postgres", "-d", b.pgDB, "-At", "-F", ",", "-c", query).CombinedOutput()
+	out, err := exec.CommandContext(context.Background(), "docker", "exec", b.pgCtr, "psql", "-U", "postgres", "-d", b.pgDB, "-At", "-F", ",", "-c", query).CombinedOutput() //nolint:gosec // operator-supplied binary and fixed arguments
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -286,8 +287,9 @@ func (a *pgStat) minus(o *pgStat) *pgStat {
 
 func (b *bench) run() error {
 	dataDir := filepath.Join(b.out, "data-"+b.name)
-	os.RemoveAll(dataDir)
+	_ = os.RemoveAll(dataDir)
 	for _, d := range []string{dataDir, filepath.Join(b.out, "logs")} {
+		//nolint:gosec // bench scratch directory
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
 		}
@@ -302,13 +304,13 @@ func (b *bench) run() error {
 	if err != nil {
 		return fmt.Errorf("mock: %w", err)
 	}
-	defer srv.Close()
+	defer func() { _ = srv.Close() }()
 	mockURL := "http://" + b.mockAddr + "/v1"
 
 	if b.dbKind == "postgres" {
-		out, err := exec.Command("docker", "exec", b.pgCtr, "psql", "-U", "postgres", "-c", "DROP DATABASE IF EXISTS "+b.pgDB+" WITH (FORCE)", "-c", "CREATE DATABASE "+b.pgDB).CombinedOutput()
+		out, err := exec.CommandContext(context.Background(), "docker", "exec", b.pgCtr, "psql", "-U", "postgres", "-c", "DROP DATABASE IF EXISTS "+b.pgDB+" WITH (FORCE)", "-c", "CREATE DATABASE "+b.pgDB).CombinedOutput() //nolint:gosec // operator-supplied binary and fixed arguments
 		if err != nil {
-			return fmt.Errorf("create database: %v: %s", err, out)
+			return fmt.Errorf("create database: %w: %s", err, out)
 		}
 	}
 
@@ -383,7 +385,7 @@ func (b *bench) run() error {
 	b.scanLogs()
 
 	js, _ := json.MarshalIndent(b.rep, "", "  ")
-	os.WriteFile(filepath.Join(b.out, "result-"+b.name+".json"), js, 0o644)
+	_ = os.WriteFile(filepath.Join(b.out, "result-"+b.name+".json"), js, 0o644) //nolint:gosec // benchmark results are meant to be read by others
 	b.print()
 	return nil
 }
@@ -452,7 +454,7 @@ func (b *bench) eventTest(fx *fixture, pubBase, subBase, name string, load *targ
 		b.logf("  subscribe: %v", err)
 		return eventResult{Name: name}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	go func() {
 		sc := bufio.NewScanner(resp.Body)
 		ev := ""
@@ -502,7 +504,7 @@ func (b *bench) eventTest(fx *fixture, pubBase, subBase, name string, load *targ
 	}
 	mu.Unlock()
 	for _, id := range ids {
-		c.call("DELETE", pubBase+o+"/assistants/"+id, nil, nil)
+		_ = c.call("DELETE", pubBase+o+"/assistants/"+id, nil, nil)
 	}
 	sortD(d1)
 	sortD(d2)
@@ -531,7 +533,7 @@ func (b *bench) killTest(fx *fixture, bases []string, apis []*proc) *killResult 
 	samples := runLoad(t, chatOp, b.conc, 0, total, func(el time.Duration) {
 		if el >= killAt {
 			once.Do(func() {
-				apis[victim].cmd.Process.Kill()
+				_ = apis[victim].cmd.Process.Kill()
 				killedAt = el
 			})
 		}
@@ -608,7 +610,7 @@ func (b *bench) scanLogs() {
 				counts[lv+" "+trunc(msg, 110)]++
 			}
 		}
-		f.Close()
+		_ = f.Close()
 		b.rep.Logs[p.Name] = map[string]any{"lines": lines, "warn_error": counts}
 	}
 }
@@ -721,7 +723,8 @@ func (b *bench) print() {
 // scrapeRetries adds up the transaction-retry counters of the API processes.
 func (b *bench) scrapeRetries(bases []string) (retries, gaveUp int64) {
 	for _, base := range bases {
-		resp, err := http.Get(base + "/metrics")
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, base+"/metrics", nil)
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			continue
 		}
@@ -738,7 +741,7 @@ func (b *bench) scrapeRetries(bases []string) (retries, gaveUp int64) {
 				}
 			}
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 	}
 	return
 }
@@ -776,14 +779,14 @@ func (b *bench) prewarm(bases []string, fx *fixture) {
 			defer wg.Done()
 			do := func(method, path, key string) {
 				for try := 0; try < 200; try++ {
-					req, _ := http.NewRequest(method, base+path, nil)
+					req, _ := http.NewRequestWithContext(context.Background(), method, base+path, nil)
 					req.Header.Set("Authorization", "Bearer "+key)
 					resp, err := hc.Do(req)
 					if err != nil {
 						return
 					}
-					io.Copy(io.Discard, resp.Body)
-					resp.Body.Close()
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
 					if resp.StatusCode != 429 {
 						return
 					}

@@ -204,29 +204,29 @@ func parseInputs(list []string, allowJSON bool) (map[string]any, error) {
 
 func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help" || args[0] == "help") {
-		fmt.Fprint(stdout, usageText)
+		_, _ = fmt.Fprint(stdout, usageText)
 		return exitOK
 	}
 	o, err := parseArgs(args, getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "mercuryctl: %v\n\n%s", err, usageText)
+		_, _ = fmt.Fprintf(stderr, "mercuryctl: %v\n\n%s", err, usageText)
 		return exitUsage
 	}
 	if o.command == "version" {
-		fmt.Fprintf(stdout, "mercuryctl %s\n", version)
+		_, _ = fmt.Fprintf(stdout, "mercuryctl %s\n", version)
 		return exitOK
 	}
 	if o.command == "plugin" {
 		po, err := parsePluginArgs(o.rest, getenv, o)
 		if err != nil {
-			fmt.Fprintf(stderr, "mercuryctl: %v\n\n%s", err, usageText)
+			_, _ = fmt.Fprintf(stderr, "mercuryctl: %v\n\n%s", err, usageText)
 			return exitUsage
 		}
 		return runPluginDebug(ctx, po, stdout, stderr)
 	}
 	inputs, err := parseInputs(o.inputs, strings.HasPrefix(o.key, "mf-"))
 	if err != nil {
-		fmt.Fprintf(stderr, "mercuryctl: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "mercuryctl: %v\n", err)
 		return exitUsage
 	}
 	c := &client{base: o.url, key: o.key, http: &http.Client{}}
@@ -293,7 +293,7 @@ func (c *client) post(ctx context.Context, path string, body any, stream bool) (
 	if resp.StatusCode/100 == 2 {
 		return resp, nil
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var env struct {
 		Error *apiError `json:"error"`
@@ -321,12 +321,12 @@ func (c *client) stopRun(ctx context.Context, runID string) error {
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	return nil
 }
 
 func reportErr(stderr io.Writer, err error) int {
-	fmt.Fprintf(stderr, "mercuryctl: %v\n", err)
+	_, _ = fmt.Fprintf(stderr, "mercuryctl: %v\n", err)
 	return exitAPI
 }
 
@@ -340,13 +340,13 @@ func (t *lineTracker) write(s string) {
 	if s == "" {
 		return
 	}
-	fmt.Fprint(t.w, s)
+	_, _ = fmt.Fprint(t.w, s)
 	t.open = !strings.HasSuffix(s, "\n")
 }
 
 func (t *lineTracker) endLine() {
 	if t.open {
-		fmt.Fprintln(t.w)
+		_, _ = fmt.Fprintln(t.w)
 		t.open = false
 	}
 }
@@ -366,11 +366,11 @@ func chatAssistant(ctx context.Context, c *client, o *options, inputs map[string
 	resp, err := c.post(ctx, "/api/v1/service/chat", body, true)
 	if err != nil {
 		if ctx.Err() != nil {
-			fmt.Fprintln(stderr, "mercuryctl: stopped")
+			_, _ = fmt.Fprintln(stderr, "mercuryctl: stopped")
 		}
 		return reportErr(stderr, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	out := &lineTracker{w: stdout}
 	var convID, status string
 	var failure *apiError
@@ -395,7 +395,7 @@ func chatAssistant(ctx context.Context, c *client, o *options, inputs map[string
 			title, _ := d["title"].(string)
 			st, _ := d["status"].(string)
 			out.endLine()
-			fmt.Fprintf(stderr, "[tool] %s: %s\n", title, st)
+			_, _ = fmt.Fprintf(stderr, "[tool] %s: %s\n", title, st)
 		case "message_end":
 			status, _ = d["status"].(string)
 			if id, _ := d["conversation_id"].(string); id != "" {
@@ -412,21 +412,21 @@ func chatAssistant(ctx context.Context, c *client, o *options, inputs map[string
 	})
 	out.endLine()
 	if convID != "" {
-		fmt.Fprintf(stderr, "conversation: %s\n", convID)
+		_, _ = fmt.Fprintf(stderr, "conversation: %s\n", convID)
 	}
 	switch {
 	case ctx.Err() != nil:
-		fmt.Fprintln(stderr, "mercuryctl: stopped")
+		_, _ = fmt.Fprintln(stderr, "mercuryctl: stopped")
 		return exitAPI
 	case failure != nil:
-		fmt.Fprintf(stderr, "mercuryctl: %s: %s\n", failure.Code, failure.Message)
+		_, _ = fmt.Fprintf(stderr, "mercuryctl: %s: %s\n", failure.Code, failure.Message)
 		return exitAPI
 	case err != nil:
 		return reportErr(stderr, fmt.Errorf("the stream broke: %w", err))
 	case !ended:
 		return reportErr(stderr, errors.New("the stream ended before the answer finished"))
 	case status != "done":
-		fmt.Fprintf(stderr, "mercuryctl: the answer ended with status %q\n", status)
+		_, _ = fmt.Fprintf(stderr, "mercuryctl: the answer ended with status %q\n", status)
 		return exitAPI
 	}
 	return exitOK
@@ -499,7 +499,7 @@ func runFlow(ctx context.Context, c *client, o *options, inputs map[string]any, 
 		if id != "" {
 			sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			if err := c.stopRun(sctx, id); err != nil {
-				fmt.Fprintf(stderr, "mercuryctl: stopping the run: %v\n", err)
+				_, _ = fmt.Fprintf(stderr, "mercuryctl: stopping the run: %v\n", err)
 			}
 			scancel()
 		}
@@ -514,7 +514,7 @@ func runFlow(ctx context.Context, c *client, o *options, inputs map[string]any, 
 	if err != nil {
 		return reportErr(stderr, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	out := &lineTracker{w: stdout}
 	var result *runResult
 	var rawResult json.RawMessage
@@ -568,10 +568,10 @@ func runFlow(ctx context.Context, c *client, o *options, inputs map[string]any, 
 	out.endLine()
 	switch {
 	case failure != nil:
-		fmt.Fprintf(stderr, "mercuryctl: %s: %s\n", failure.Code, failure.Message)
+		_, _ = fmt.Fprintf(stderr, "mercuryctl: %s: %s\n", failure.Code, failure.Message)
 		return exitAPI
 	case result == nil && ctx.Err() != nil:
-		fmt.Fprintln(stderr, "mercuryctl: stopped")
+		_, _ = fmt.Fprintln(stderr, "mercuryctl: stopped")
 		return exitAPI
 	case result == nil && err != nil:
 		return reportErr(stderr, fmt.Errorf("the stream broke: %w", err))
@@ -589,15 +589,15 @@ func runFlow(ctx context.Context, c *client, o *options, inputs map[string]any, 
 		printOutputs(stdout, result.Outputs)
 	}
 	if result.ConversationID != "" {
-		fmt.Fprintf(stderr, "conversation: %s\n", result.ConversationID)
+		_, _ = fmt.Fprintf(stderr, "conversation: %s\n", result.ConversationID)
 	}
 	if result.Status == "waiting" {
 		// Not a failure: the run goes on once someone answers the form.
 		for _, w := range result.Waits {
-			fmt.Fprintf(stderr, "run is waiting for a person: %s\n", w.Link)
+			_, _ = fmt.Fprintf(stderr, "run is waiting for a person: %s\n", w.Link)
 		}
 		if len(result.Waits) == 0 {
-			fmt.Fprintln(stderr, "run is waiting for a person")
+			_, _ = fmt.Fprintln(stderr, "run is waiting for a person")
 		}
 		return exitOK
 	}
@@ -612,7 +612,7 @@ func runFlow(ctx context.Context, c *client, o *options, inputs map[string]any, 
 		if result.ErrorNode != "" {
 			msg += " at node " + result.ErrorNode
 		}
-		fmt.Fprintf(stderr, "mercuryctl: %s\n", msg)
+		_, _ = fmt.Fprintf(stderr, "mercuryctl: %s\n", msg)
 		return exitAPI
 	}
 	return exitOK
@@ -630,7 +630,7 @@ func printNode(w io.Writer, n nodeEvent) {
 	if n.Error != "" {
 		line += ": " + n.Error
 	}
-	fmt.Fprintln(w, line)
+	_, _ = fmt.Fprintln(w, line)
 }
 
 // printOutputs writes one "name: value" line per output, names sorted; text
@@ -648,6 +648,6 @@ func printOutputs(w io.Writer, outputs map[string]any) {
 			b, _ := json.Marshal(v)
 			s = string(b)
 		}
-		fmt.Fprintf(w, "%s: %s\n", k, s)
+		_, _ = fmt.Fprintf(w, "%s: %s\n", k, s)
 	}
 }

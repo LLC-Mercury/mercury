@@ -82,7 +82,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	log.Info("database", "backend", db.Dialect)
 	if n, err := db.Migrate(ctx); err != nil {
 		return err
@@ -298,7 +298,7 @@ func run(args []string) error {
 			MaxHeaderBytes:    64 << 10,
 			// No WriteTimeout: SSE and LLM streams are long-lived.
 		}
-		ln, err := net.Listen("tcp", cfg.Addr)
+		ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", cfg.Addr)
 		if err != nil {
 			return err
 		}

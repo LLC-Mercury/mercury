@@ -34,13 +34,13 @@ func newTarget(bases []string, fx *fixture, eject bool) *target {
 func (t *target) pick() (int, string) {
 	n := uint64(len(t.bases))
 	for try := uint64(0); try < n; try++ {
-		i := int(t.rr.Add(1) % n)
+		i := int(t.rr.Add(1) % n) //nolint:gosec // bench helper: the value is bounded by the modulus or slice length
 		if t.eject && time.Now().UnixNano() < t.until[i].Load() {
 			continue
 		}
 		return i, t.bases[i]
 	}
-	i := int(t.rr.Add(1) % n)
+	i := int(t.rr.Add(1) % n) //nolint:gosec // bench helper: the value is bounded by the modulus or slice length
 	return i, t.bases[i]
 }
 
@@ -68,7 +68,7 @@ func chatOp(t *target, rng *rand.Rand) sample {
 	body, _ := json.Marshal(map[string]any{"query": words(rng, 8), "user": user, "stream": true})
 	s := sample{op: "chat", replica: i}
 	start := time.Now()
-	req, _ := http.NewRequest("POST", base+"/api/v1/service/chat?user="+user, bytes.NewReader(body))
+	req, _ := http.NewRequestWithContext(context.Background(), "POST", base+"/api/v1/service/chat?user="+user, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -79,7 +79,7 @@ func chatOp(t *target, rng *rand.Rand) sample {
 		s.err, s.dur = errKind(err), time.Since(start)
 		return s
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != 200 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
 		s.err, s.dur = fmt.Sprintf("http %d %s", resp.StatusCode, errCode(b)), time.Since(start)
@@ -100,7 +100,7 @@ func chatOp(t *target, rng *rand.Rand) sample {
 			switch ev {
 			case "message_end":
 				s.ok, s.dur = true, time.Since(start)
-				io.Copy(io.Discard, resp.Body)
+				_, _ = io.Copy(io.Discard, resp.Body)
 				return s
 			case "error":
 				s.err, s.dur = "sse error "+errCode([]byte(line[6:])), time.Since(start)
@@ -118,7 +118,7 @@ func searchOp(t *target, rng *rand.Rand) sample {
 	body, _ := json.Marshal(map[string]any{"query": words(rng, 3), "top_k": 5})
 	s := sample{op: "search", replica: i}
 	start := time.Now()
-	req, _ := http.NewRequest("POST", base+"/api/v1/orbits/"+t.fx.OrbitID+"/libraries/"+t.fx.LibraryID+"/search", bytes.NewReader(body))
+	req, _ := http.NewRequestWithContext(context.Background(), "POST", base+"/api/v1/orbits/"+t.fx.OrbitID+"/libraries/"+t.fx.LibraryID+"/search", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+t.fx.Token)
 	resp, err := t.hc.Do(req)
@@ -127,7 +127,7 @@ func searchOp(t *target, rng *rand.Rand) sample {
 		s.err, s.dur = errKind(err), time.Since(start)
 		return s
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(resp.Body)
 	s.dur = time.Since(start)
 	if resp.StatusCode != 200 {
@@ -152,7 +152,7 @@ func flowOp(t *target, rng *rand.Rand) sample {
 	body, _ := json.Marshal(map[string]any{"inputs": map[string]any{"text": words(rng, 8)}, "user": fmt.Sprintf("u%d", rng.IntN(500)), "stream": false})
 	s := sample{op: "flow", replica: i}
 	start := time.Now()
-	req, _ := http.NewRequest("POST", base+"/api/v1/service/flows/run", bytes.NewReader(body))
+	req, _ := http.NewRequestWithContext(context.Background(), "POST", base+"/api/v1/service/flows/run", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -163,7 +163,7 @@ func flowOp(t *target, rng *rand.Rand) sample {
 		s.err, s.dur = errKind(err), time.Since(start)
 		return s
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(resp.Body)
 	s.dur = time.Since(start)
 	if resp.StatusCode != 200 {
@@ -238,7 +238,7 @@ func runLoad(t *target, fn op, conc int, warmup, dur time.Duration, onTick func(
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rng := rand.New(rand.NewPCG(uint64(w)+1, uint64(time.Now().UnixNano())))
+			rng := rand.New(rand.NewPCG(uint64(w)+1, uint64(time.Now().UnixNano()))) //nolint:gosec // load generator data: reproducible pseudo-random numbers, not security-sensitive
 			for time.Now().Before(end) {
 				s := fn(t, rng)
 				s.at = time.Since(start)
