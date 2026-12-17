@@ -123,6 +123,8 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE }}
+          # latest comes only from the raw rule below (stable tags), never from metadata-action's auto mode.
+          flavor: latest=false
           # A dry run has no tag: give metadata-action a semver-shaped one.
           tags: |
             type=semver,pattern={{version}},value=${{ needs.binaries.outputs.version }}
