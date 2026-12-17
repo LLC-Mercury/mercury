@@ -121,7 +121,7 @@ export function OrbitSwitcher(props: {
         aria-expanded={open}
         aria-controls={open ? popId : undefined}
         aria-label={`${st.switchOrbit}: ${label}`}
-        title={rail ? label : undefined}
+        title={rail ? label : current?.name}
         onClick={() => (open ? close(false) : setOpen(true))}
       >
         {current ? <OrbitGlyph id={current.id} size={32} /> : <span className="switch-blank"><Icon name="orbit" /></span>}
@@ -180,6 +180,7 @@ export function OrbitSwitcher(props: {
                 <Link
                   className="switch-row"
                   to={orbitPath(o.id)}
+                  title={o.name}
                   aria-current={o.id === current?.id ? "true" : undefined}
                   onClick={() => close(false)}
                 >

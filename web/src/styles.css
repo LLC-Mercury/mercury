@@ -988,6 +988,7 @@ a.field-hint:hover {
 
 .assistant-row-name {
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .assistant-row-date {
