@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -164,6 +165,17 @@ func (s *Server) duplicateApp(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.planGate(w, r, orbitID, billing.LimitAssistants, 1) {
 		return
+	}
+	// A copy is new, so every library and app its steps use must be in the role's lists.
+	if s.d.Flows != nil {
+		if f, err := s.d.Flows.Get(r.Context(), orbitID, actor, appID); err == nil && f.Graph != nil {
+			if raw, err := json.Marshal(f.Graph); err == nil {
+				if libs, apps := graphRefs(raw); !s.roleRefsAllowed(r, libs, apps, nil, nil) {
+					writeError(w, http.StatusForbidden, "role_forbids", "your role does not reach a library or app a step points at")
+					return
+				}
+			}
+		}
 	}
 	x, err := s.exportApp(r, orbitID, appID, true)
 	if err != nil {

@@ -62,6 +62,18 @@ func (s *Server) listVersions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) restoreVersion(w http.ResponseWriter, r *http.Request) {
+	// An old version may point at libraries the member's role does not list.
+	orbitID, id := r.PathValue("orbitID"), r.PathValue("assistantID")
+	if old, err := s.d.Studio.VersionConfig(r.Context(), orbitID, accountID(r), id, r.PathValue("versionID")); err == nil && len(old.Knowledge.Libraries) > 0 {
+		var before []string
+		if cur, err := s.d.Studio.GetAssistant(r.Context(), orbitID, accountID(r), id); err == nil {
+			before = cur.Config.Knowledge.Libraries
+		}
+		if !s.roleRefsAllowed(r, old.Knowledge.Libraries, nil, before, nil) {
+			writeError(w, http.StatusForbidden, "role_forbids", "your role does not reach one of the libraries this version uses")
+			return
+		}
+	}
 	a, err := s.d.Studio.RestoreVersion(r.Context(), r.PathValue("orbitID"), accountID(r), r.PathValue("assistantID"), r.PathValue("versionID"))
 	if err != nil {
 		s.studioError(w, r, err)

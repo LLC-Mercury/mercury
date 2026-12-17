@@ -244,7 +244,7 @@ func (s *Server) orbitEvents(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "event: reset\ndata: {}\n\n")
 	}
 	for _, ev := range sub.Replay {
-		if !s.eventVisible(r.Context(), orbitID, me, ev.Type) {
+		if !s.eventVisible(r.Context(), orbitID, me, ev.Type, ev.Data) {
 			continue
 		}
 		fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, ev.Data)
@@ -267,7 +267,7 @@ func (s *Server) orbitEvents(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return // too slow; the client reconnects and resumes
 			}
-			if s.eventVisible(r.Context(), orbitID, me, ev.Type) {
+			if s.eventVisible(r.Context(), orbitID, me, ev.Type, ev.Data) {
 				fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, ev.Data)
 				flusher.Flush()
 			}

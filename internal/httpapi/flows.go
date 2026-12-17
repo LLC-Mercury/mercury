@@ -298,6 +298,23 @@ func (s *Server) flowVersions(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) restoreFlow(w http.ResponseWriter, r *http.Request) {
 	orbitID := r.PathValue("orbitID")
+	// An old version may have steps pointing outside the member's role lists.
+	if v, err := s.d.Flows.Version(r.Context(), orbitID, accountID(r), r.PathValue("flowID"), r.PathValue("versionID")); err == nil && v.Graph != nil {
+		if raw, err := json.Marshal(v.Graph); err == nil {
+			if libs, apps := graphRefs(raw); len(libs)+len(apps) > 0 {
+				var bl, ba []string
+				if cur, err := s.d.Flows.Get(r.Context(), orbitID, accountID(r), r.PathValue("flowID")); err == nil && cur.Graph != nil {
+					if raw, err := json.Marshal(cur.Graph); err == nil {
+						bl, ba = graphRefs(raw)
+					}
+				}
+				if !s.roleRefsAllowed(r, libs, apps, bl, ba) {
+					writeError(w, http.StatusForbidden, "role_forbids", "your role does not reach a library or app a step in this version points at")
+					return
+				}
+			}
+		}
+	}
 	f, err := s.d.Flows.Restore(r.Context(), orbitID, accountID(r), r.PathValue("flowID"), r.PathValue("versionID"))
 	if err != nil {
 		s.flowError(w, r, err)

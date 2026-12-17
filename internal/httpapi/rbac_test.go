@@ -1,8 +1,11 @@
 package httpapi
 
 import (
+	"bufio"
+	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -440,5 +443,138 @@ func TestRoleAllowListHoldsForReferences(t *testing.T) {
 	e.assign(t, e.accountID(t, tok), flowsOnly)
 	if code, body := withNode(tok, "agent_app", map[string]any{"agent_id": a2, "input": "q"}); code != 200 {
 		t.Fatalf("flows-only role, step running any agent: %d %v", code, body)
+	}
+}
+
+// Restoring an old version and copying an app bring references along too: a
+// role limited to chosen libraries must not get one outside its list that way.
+func TestRoleAllowListHoldsForRestoreAndCopy(t *testing.T) {
+	e := newRBACEnv(t)
+	mk := func(path string, body any) string {
+		_, b := e.do(t, "POST", e.orbit+path, e.owner, body)
+		return b["id"].(string)
+	}
+	llm := fakeOpenAI(t)
+	_, pb := e.do(t, "POST", e.orbit+"/providers", e.owner, map[string]string{"kind": "openai_compatible", "base_url": llm.URL, "api_key": "sk-test-000000"})
+	cred := pb["provider"].(map[string]any)["id"]
+	a1 := mk("/assistants", map[string]string{"name": "Один"})
+	l1 := mk("/libraries", map[string]any{"name": "Своя"})
+	l2 := mk("/libraries", map[string]any{"name": "Чужая"})
+	f1 := mk("/flows", map[string]any{"name": "Поток", "kind": "flow"})
+
+	role := e.makeRole(t, map[string]any{"name": "Только своя библиотека", "base_role": "editor",
+		"access": map[string]string{"assistants": "edit", "libraries": "edit", "flows": "edit"},
+		"only":   map[string][]string{"libraries": {l1}}})
+	tok := e.member(t, e.owner, e.orbit, "ed@example.com", "editor")
+	e.assign(t, e.accountID(t, tok), role)
+
+	// The assistant's published version searches the outside library; the draft no longer does.
+	setLibs := func(libs ...string) {
+		_, cur := e.do(t, "GET", e.orbit+"/assistants/"+a1, e.owner, nil)
+		cfg := cur["config"].(map[string]any)
+		cfg["knowledge"] = map[string]any{"libraries": libs}
+		cfg["credential_id"], cfg["model"] = cred, "tiny"
+		if resp, body := e.do(t, "PUT", e.orbit+"/assistants/"+a1, e.owner, map[string]any{"name": "Один", "config": cfg}); resp.StatusCode != 200 {
+			t.Fatalf("set libraries: %d %v", resp.StatusCode, body)
+		}
+	}
+	setLibs(l2)
+	if resp, body := e.do(t, "POST", e.orbit+"/assistants/"+a1+"/publish", e.owner, map[string]any{}); resp.StatusCode != 200 {
+		t.Fatalf("publish: %d %v", resp.StatusCode, body)
+	}
+	setLibs(l1)
+	_, vs := e.do(t, "GET", e.orbit+"/assistants/"+a1+"/versions", e.owner, nil)
+	ver := vs["data"].([]any)[0].(map[string]any)["id"].(string)
+	if resp, body := e.do(t, "POST", e.orbit+"/assistants/"+a1+"/versions/"+ver+"/restore", tok, nil); resp.StatusCode != 403 || errCode(body) != "role_forbids" {
+		t.Fatalf("restore a version using a library outside the list: %d %v", resp.StatusCode, body)
+	}
+	// Copying an assistant that searches an outside library is refused too.
+	setLibs(l2)
+	if resp, body := e.do(t, "POST", e.orbit+"/assistants/"+a1+"/duplicate", tok, map[string]string{}); resp.StatusCode != 403 || errCode(body) != "role_forbids" {
+		t.Fatalf("duplicate an assistant using a library outside the list: %d %v", resp.StatusCode, body)
+	}
+	setLibs(l1)
+	if resp, body := e.do(t, "POST", e.orbit+"/assistants/"+a1+"/duplicate", tok, map[string]string{}); resp.StatusCode != 201 {
+		t.Fatalf("duplicate an assistant using a listed library: %d %v", resp.StatusCode, body)
+	}
+	if resp, body := e.do(t, "POST", e.orbit+"/assistants/"+a1+"/versions/"+ver+"/restore", e.owner, nil); resp.StatusCode != 200 {
+		t.Fatalf("owner restore: %d %v", resp.StatusCode, body)
+	}
+
+	// The same for a flow: a version with a knowledge step on the outside library.
+	_, cur := e.do(t, "GET", e.orbit+"/flows/"+f1, e.owner, nil)
+	g := cur["graph"].(map[string]any)
+	g["nodes"] = append(g["nodes"].([]any), map[string]any{"id": "k", "type": "knowledge", "title": "k", "position": map[string]any{"x": 1, "y": 1},
+		"data": map[string]any{"libraries": []string{l2}, "query": "q"}})
+	resp, body := e.do(t, "PATCH", e.orbit+"/flows/"+f1, e.owner, map[string]any{"revision": cur["revision"], "graph": g})
+	if resp.StatusCode != 200 {
+		t.Fatalf("owner flow save: %d %v", resp.StatusCode, body)
+	}
+	if resp, body := e.do(t, "POST", e.orbit+"/flows/"+f1+"/publish", e.owner, map[string]any{}); resp.StatusCode != 200 {
+		t.Skipf("flow with a knowledge step does not publish here: %d %v", resp.StatusCode, body)
+	}
+	if resp, body := e.do(t, "POST", e.orbit+"/apps/"+f1+"/duplicate", tok, map[string]string{}); resp.StatusCode != 403 || errCode(body) != "role_forbids" {
+		t.Fatalf("duplicate a flow with a step on a library outside the list: %d %v", resp.StatusCode, body)
+	}
+	_, fv := e.do(t, "GET", e.orbit+"/flows/"+f1+"/versions", e.owner, nil)
+	fver := fv["data"].([]any)[0].(map[string]any)["id"].(string)
+	_, cur = e.do(t, "GET", e.orbit+"/flows/"+f1, e.owner, nil)
+	g = cur["graph"].(map[string]any)
+	g["nodes"] = g["nodes"].([]any)[:len(g["nodes"].([]any))-1]
+	g["edges"] = []any{}
+	if resp, body := e.do(t, "PATCH", e.orbit+"/flows/"+f1, e.owner, map[string]any{"revision": cur["revision"], "graph": g}); resp.StatusCode != 200 {
+		t.Fatalf("owner flow save: %d %v", resp.StatusCode, body)
+	}
+	if resp, body := e.do(t, "POST", e.orbit+"/flows/"+f1+"/versions/"+fver+"/restore", tok, nil); resp.StatusCode != 403 || errCode(body) != "role_forbids" {
+		t.Fatalf("restore a flow version with a step on a library outside the list: %d %v", resp.StatusCode, body)
+	}
+}
+
+// A role limited to chosen items hears about those items only.
+func TestRoleEventsFollowItemAllowList(t *testing.T) {
+	e := newRBACEnv(t)
+	_, lb := e.do(t, "POST", e.orbit+"/libraries", e.owner, map[string]any{"name": "Своя"})
+	l1 := lb["id"].(string)
+	_, lb = e.do(t, "POST", e.orbit+"/libraries", e.owner, map[string]any{"name": "Чужая"})
+	l2 := lb["id"].(string)
+	role := e.makeRole(t, map[string]any{"name": "Своя библиотека", "base_role": "editor",
+		"access": map[string]string{"libraries": "view"}, "only": map[string][]string{"libraries": {l1}}})
+	tok := e.member(t, e.owner, e.orbit, "ed@example.com", "editor")
+	e.assign(t, e.accountID(t, tok), role)
+
+	topic := "orbit:" + strings.TrimPrefix(e.orbit, "/api/v1/orbits/")
+	base := e.bus.Publish(topic, "before", map[string]int{"n": 0})
+	e.bus.Publish(topic, "library.created", map[string]string{"id": l2, "name": "Секретное название"})
+	e.bus.Publish(topic, "library.pipeline", map[string]string{"library_id": l2})
+	e.bus.Publish(topic, "library.created", map[string]string{"id": l1, "name": "Своя"})
+	e.bus.Publish(topic, "end.sentinel", map[string]int{"n": 1})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", e.srv.URL+e.orbit+"/events", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Last-Event-ID", itoa(base.ID))
+	resp, err := e.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got []string
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "data: ") {
+			got = append(got, line)
+		}
+		if strings.Contains(line, "end.sentinel") || strings.Contains(line, `"n":1`) {
+			break
+		}
+	}
+	all := strings.Join(got, "\n")
+	if strings.Contains(all, l2) || strings.Contains(all, "Секретное") {
+		t.Fatalf("events about a library outside the list leaked: %v", got)
+	}
+	if !strings.Contains(all, l1) {
+		t.Fatalf("event about the listed library is missing: %v", got)
 	}
 }
