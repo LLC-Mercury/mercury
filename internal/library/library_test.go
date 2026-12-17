@@ -717,3 +717,34 @@ func TestWordSearchDropsCommonStems(t *testing.T) {
 		t.Fatalf("small library: %d passages match, want 21", n)
 	}
 }
+
+// A document's passages are written in one long transaction; other work on
+// the library's row (here a commit of its index version) must not make it fail.
+// On PostgreSQL under SERIALIZABLE the transaction used to update that row
+// itself, so every concurrent commit to it ended in 40001 until the attempts
+// ran out and the document was left in "error": with 8 workers indexing 135
+// documents of one library, 3 of them were.
+func TestIndexingSurvivesCommitsToLibraryRow(t *testing.T) {
+	e := setup(t)
+	if !e.db.PG() {
+		t.Skip("PostgreSQL only: SQLite has one writer, nothing runs beside the transaction")
+	}
+	ctx := context.Background()
+	lib, err := e.s.CreateLibrary(ctx, e.orbit, "owner", LibraryInput{Name: "Row", CredentialID: e.cred, EmbeddingModel: "emb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.upload(t, lib.ID, "first.txt", delivery)
+	e.wait(t, lib.ID) // the first document fixes the dimensions
+	e.s.inWriteTx = func() {
+		if _, err := e.db.W.Exec(`UPDATE libraries SET index_version = index_version + 1 WHERE id = ?`, lib.ID); err != nil {
+			t.Error(err)
+		}
+	}
+	e.upload(t, lib.ID, "second.txt", returns)
+	for _, d := range e.wait(t, lib.ID) {
+		if d.Status != "ready" {
+			t.Errorf("%s: status %s: %s", d.Name, d.Status, d.Error)
+		}
+	}
+}

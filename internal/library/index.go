@@ -364,8 +364,11 @@ func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, 
 		if err != nil {
 			return err
 		}
-		if lib.Semantic() {
-			// The first document fixes the library's dimensions.
+		if lib.Semantic() && lib.Dims == 0 {
+			// The first document fixes the library's dimensions. Later ones
+			// were embedded to the same size already (embedRows checks), and
+			// must not write the library's row: under SERIALIZABLE any
+			// concurrent commit to it fails this long transaction.
 			res, err := tx.ExecContext(ctx, `UPDATE libraries SET dims = ? WHERE id = ? AND (dims = 0 OR dims = ?)`, dims, lib.ID, dims)
 			if err != nil {
 				return err
@@ -408,12 +411,23 @@ func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, 
 		if _, err := tx.ExecContext(ctx, `UPDATE documents SET status = 'ready', error = '', done = passages, pipeline_version = ?, updated_at = ? WHERE id = ?`, d.pipeVer, now, d.ID); err != nil {
 			return err
 		}
-		return bumpIndex(ctx, tx, lib.ID)
+		if s.inWriteTx != nil {
+			s.inWriteTx()
+		}
+		return nil
 	})
-	if err == nil {
-		s.notifyDocument(ctx, d)
+	if err != nil {
+		return err
 	}
-	return err
+	// The index version moves after the passages are in, in a short transaction
+	// of its own: every document of a library bumps the same row, and inside
+	// the long one above, workers finishing together failed each other with
+	// 40001 (on 100k passages, 3 documents of 135 stayed in "error").
+	if err := s.db.TxCommitted(ctx, func(tx *sql.Tx) error { return bumpIndex(ctx, tx, lib.ID) }); err != nil {
+		return err
+	}
+	s.notifyDocument(ctx, d)
+	return nil
 }
 
 func nullBytes(b []byte) any {
