@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mercury/internal/testenv"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -68,6 +69,9 @@ func TestRun(t *testing.T) {
 		{"recursion", `function f() { return f() + 1 } function main() { return { v: f() } }`, "memory"},
 	}
 	for _, c := range cases {
+		if c.name == "memory" && testenv.Race {
+			continue // filling 64 MB string by string takes longer than the 5 s limit under the race detector
+		}
 		_, err := s.Run(ctx, c.code, nil, 0)
 		if kindOf(err) != c.kind {
 			t.Errorf("%s: want %s, got %v", c.name, c.kind, err)

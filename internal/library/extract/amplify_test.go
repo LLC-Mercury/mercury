@@ -143,7 +143,7 @@ func TestPDFManyRunsIsFast(t *testing.T) {
 	start := time.Now()
 	d, err := File("x.pdf", data)
 	el := time.Since(start)
-	if el > 3*time.Second {
+	if el > testenv.Scale(3*time.Second, 5) { // the race detector slows the parser several times
 		t.Fatalf("160k runs took %v", el)
 	}
 	if err != nil && !errors.Is(err, ErrTruncated) {

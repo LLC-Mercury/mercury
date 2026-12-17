@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mercury/internal/testenv"
 	"strings"
 	"testing"
 	"time"
@@ -170,7 +171,8 @@ func run(t *testing.T, ts string, input map[string]any) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := box.Run(context.Background(), js, input, 10*time.Second)
+	box.Warm()
+	res, err := box.Run(context.Background(), js, input, testenv.Scale(10*time.Second, 5))
 	if err != nil {
 		t.Fatalf("run: %v\n%s", err, js)
 	}
