@@ -699,6 +699,9 @@ func TestWordSearchDropsCommonStems(t *testing.T) {
 	}
 	e.upload(t, lib.ID, "rare.txt", "Доставка дирижаблем и ракетой в Антарктиду.")
 	e.wait(t, lib.ID)
+	if e.db.PG() {
+		e.db.W.Exec(`ANALYZE passages_fts`) // the entry counts are planner estimates
+	}
 
 	find := func(total int) int {
 		cands := map[int64]*Hit{}

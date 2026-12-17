@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,6 +72,13 @@ func (s *Service) memIndex(ctx context.Context, lib *Library) (*memIndex, error)
 	}
 	defer rows.Close()
 	ix = &memIndex{version: lib.indexVersion, words: (lib.Dims + 63) / 64}
+	if n := lib.Passages; n > 0 {
+		// Room for every passage up front: growing by appends held two copies
+		// at once and left garbage per row, 1M passages peaked at 425 MB for a
+		// 104 MB index.
+		ix.ids = make([]int64, 0, n+n/50)
+		ix.bits = make([]uint64, 0, (n+n/50)*ix.words)
+	}
 	for rows.Next() {
 		var id int64
 		var b []byte
@@ -81,7 +89,9 @@ func (s *Service) memIndex(ctx context.Context, lib *Library) (*memIndex, error)
 			continue
 		}
 		ix.ids = append(ix.ids, id)
-		ix.bits = append(ix.bits, toWords(b)...)
+		for i := 0; i < len(b); i += 8 {
+			ix.bits = append(ix.bits, binary.LittleEndian.Uint64(b[i:]))
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -464,6 +474,9 @@ var wordScanBudget = 50000
 
 // dropCommonStems applies wordScanBudget to a query's stems. total is the
 // number of passages in the searched libraries (0 when not known: no change).
+// On PostgreSQL the entry counts are the planner's estimates, so they are as
+// fresh as the table's statistics (autovacuum analyzes after a tenth of the
+// rows changed).
 func (s *Service) dropCommonStems(ctx context.Context, stems []string, total int) []string {
 	if len(stems) < 2 || total <= wordScanBudget {
 		return stems
@@ -476,8 +489,21 @@ func (s *Service) dropCommonStems(ctx context.Context, stems []string, total int
 		var n int
 		var err error
 		if s.db.PG() {
+			// Counting would read the whole table for a common word (0.3 s on
+			// a million passages); the planner's row estimate comes from the
+			// statistics of the most common words and is close enough.
 			_, w := matchTSStems([]string{st}, nil)
-			err = s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM passages_fts WHERE terms @@ to_tsquery('simple', ?)`, w).Scan(&n)
+			var plan string
+			if err = s.db.R.QueryRowContext(ctx, `EXPLAIN (FORMAT JSON) SELECT 1 FROM passages_fts WHERE terms @@ to_tsquery('simple', ?)`, w).Scan(&plan); err == nil {
+				var p []struct {
+					Plan struct {
+						Rows float64 `json:"Plan Rows"`
+					}
+				}
+				if err = json.Unmarshal([]byte(plan), &p); err == nil && len(p) > 0 {
+					n = int(p[0].Plan.Rows)
+				}
+			}
 		} else {
 			err = s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM passages_fts WHERE passages_fts MATCH ?`, `"`+st+`"`).Scan(&n)
 		}
