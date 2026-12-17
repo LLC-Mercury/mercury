@@ -30,6 +30,15 @@ services:
       MERCURY_SMTP_TLS: ${MERCURY_SMTP_TLS:-}
     volumes:
       - mercury-data:/data
+    # The image has no shell: the binary checks itself.
+    healthcheck:
+      test: ["CMD", "/mercury", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    # Mercury stops within 8 s; leave some room.
+    stop_grace_period: 15s
     depends_on:
       postgres:
         condition: service_healthy

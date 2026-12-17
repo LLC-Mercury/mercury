@@ -26,4 +26,6 @@ ENV MERCURY_DATA_DIR=/data MERCURY_ADDR=:8080
 VOLUME ["/data"]
 EXPOSE 8080
 USER nonroot:nonroot
+# No shell and no curl here: the binary checks itself (GET /healthz on MERCURY_ADDR).
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 CMD ["/mercury", "healthcheck"]
 ENTRYPOINT ["/mercury"]
