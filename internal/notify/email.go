@@ -343,7 +343,7 @@ func plainBody(m Message) string {
 	if m.Link != "" {
 		b.WriteString(m.Button + ": " + m.Link + "\n\n")
 	}
-	b.WriteString(footer + "\n")
+	b.WriteString(m.footer() + "\n")
 	return strings.ReplaceAll(b.String(), "\n", "\r\n")
 }
 
@@ -362,8 +362,15 @@ func htmlBody(m Message) string {
 			html.EscapeString(m.Button) + `</a></p>`)
 		b.WriteString(`<p style="margin:0 0 16px;font-size:13px;color:#6e6e73">` + link + `</p>`)
 	}
-	b.WriteString(`<p style="margin:24px 0 0;font-size:13px;color:#6e6e73">` + html.EscapeString(footer) + `</p></body></html>`)
+	b.WriteString(`<p style="margin:24px 0 0;font-size:13px;color:#6e6e73">` + html.EscapeString(m.footer()) + `</p></body></html>`)
 	return b.String()
+}
+
+func (m Message) footer() string {
+	if m.Footer != "" {
+		return m.Footer
+	}
+	return footer
 }
 
 func oneLine(s string) string {

@@ -295,6 +295,8 @@ func (s *Server) identityError(w http.ResponseWriter, r *http.Request, err error
 		writeError(w, http.StatusForbidden, "account_disabled", "account is disabled")
 	case errors.Is(err, identity.ErrRefreshInvalid), errors.Is(err, identity.ErrRefreshReused):
 		writeError(w, http.StatusUnauthorized, "session_expired", "session expired, please sign in again")
+	case errors.Is(err, identity.ErrResetInvalid):
+		writeError(w, http.StatusGone, "reset_invalid", "this link is invalid, expired or already used")
 	case errors.Is(err, identity.ErrInviteInvalid):
 		writeError(w, http.StatusGone, "invite_invalid", "this invite is invalid, expired or already used")
 	case errors.Is(err, identity.ErrInviteEmailMismatch):

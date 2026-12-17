@@ -4865,3 +4865,8 @@ a.topbar-brand {
 .wait-foot {
   padding-top: 16px;
 }
+
+.invite-link-toggle {
+  align-self: flex-start;
+  padding: 4px 0;
+}

@@ -24,3 +24,9 @@
   color: var(--muted);
   font-size: 0.875rem;
 }
+
+.forgot-link {
+  align-self: flex-start;
+  margin-top: -8px;
+  font-size: 0.875rem;
+}

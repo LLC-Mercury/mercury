@@ -38,6 +38,8 @@ export type Permissions = {
 };
 export type Role = "owner" | "admin" | "editor" | "viewer";
 export type Invite = { id: string; orbit_id: string; email: string; role: Role; invited_by: string; expires_at: string; created_at: string };
+/** The answer to creating or resending an invite: the link is always there; emailed says whether it was mailed. */
+export type InviteResult = { invite: Invite; url: string; emailed: boolean; email_error?: string };
 export type InvitePreview = { orbit_name: string; inviter_name: string; email: string; role: Role; expires_at: string };
 
 export type ProviderKind = "gemini" | "yandex" | "gigachat" | "anymodel" | "apilsin" | "openai" | "anthropic" | "openai_compatible";
@@ -769,7 +771,16 @@ export const api = {
       password_login?: boolean;
       /** A Python sidecar is configured: the flow step "Python" is offered. */
       python?: boolean;
+      /** The server can email a password reset link (SMTP is set up and password sign-in is on). */
+      password_reset?: boolean;
+      /** The server can send email: invitations are mailed, and a pending one can be sent again. */
+      email?: boolean;
     }>("GET", "/api/v1/meta"),
+  /** Asks for a reset link by email. The server answers the same whether or not the account exists. */
+  forgotPassword: (email: string) => call<{ status: string }>("POST", "/api/v1/auth/password/forgot", { email }),
+  /** Resolves when the link can still be used; rejects with reset_invalid when it cannot. */
+  checkReset: (token: string) => call<void>("POST", "/api/v1/auth/password/reset/check", { token }),
+  resetPassword: (token: string, password: string) => call<void>("POST", "/api/v1/auth/password/reset", { token, password }),
   register: (b: { email: string; password: string; name: string; locale: string }) => startSession("/api/v1/auth/register", b),
   login: (b: { email: string; password: string }) => startSession("/api/v1/auth/login", b),
   logout: async () => {
@@ -802,7 +813,9 @@ export const api = {
   removeMember: (orbitId: string, accountId: string) => call<void>("DELETE", `/api/v1/orbits/${orbitId}/members/${accountId}`),
   invites: (orbitId: string) => call<{ data: Invite[] }>("GET", `/api/v1/orbits/${orbitId}/invites`).then((r) => r.data),
   createInvite: (orbitId: string, email: string, role: Role) =>
-    call<{ invite: Invite; url: string }>("POST", `/api/v1/orbits/${orbitId}/invites`, { email, role }),
+    call<InviteResult>("POST", `/api/v1/orbits/${orbitId}/invites`, { email, role }),
+  /** Sends a pending invite again by email, with a new link (the old one stops working). */
+  resendInvite: (orbitId: string, inviteId: string) => call<InviteResult>("POST", `/api/v1/orbits/${orbitId}/invites/${inviteId}/resend`),
   revokeInvite: (orbitId: string, inviteId: string) => call<void>("DELETE", `/api/v1/orbits/${orbitId}/invites/${inviteId}`),
   previewInvite: (token: string) => call<InvitePreview>("GET", `/api/v1/invites/${encodeURIComponent(token)}`),
   acceptInvite: (token: string) => call<Orbit>("POST", `/api/v1/invites/${encodeURIComponent(token)}/accept`),

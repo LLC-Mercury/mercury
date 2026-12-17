@@ -2,9 +2,9 @@ package httpapi
 
 import (
 	"net/http"
-	"strings"
 
 	"mercury/internal/billing"
+	"mercury/internal/identity"
 )
 
 // Membership changes are published on the orbit's topic, so every open console
@@ -67,11 +67,57 @@ func (s *Server) createInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.d.Bus.Publish(s.orbitTopic(orbitID), "invite.created", map[string]string{"id": inv.ID})
-	// Email delivery comes later; for now the inviter copies the link.
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"invite": inv,
-		"url":    strings.TrimRight(s.d.PublicURL, "/") + "/invite/" + token,
-	})
+	// With email on the server the link is mailed to the invitee; the answer
+	// says whether that worked. The link is returned either way, so the inviter
+	// can still pass it on by hand (always, when the server has no email).
+	var sent bool
+	var why string
+	if s.d.Notify.EmailConfigured() {
+		if s.inviteMailAllowed(orbitID, inv.Email) {
+			sent, why = s.mailInvite(r, orbitID, inv.Email, inv.Role, token)
+		} else {
+			why = "rate_limited"
+		}
+	}
+	writeJSON(w, http.StatusCreated, inviteAnswer(inv, s.publicBase()+"/invite/"+token, sent, why))
+}
+
+func inviteAnswer(inv *identity.Invite, link string, sent bool, why string) map[string]any {
+	m := map[string]any{"invite": inv, "url": link, "emailed": sent}
+	if why != "" {
+		m["email_error"] = why
+	}
+	return m
+}
+
+// resendInvite sends a pending invitation again, by email. Only hashes of
+// tokens are kept, so this gives the invite a new link (and seven new days);
+// the old link stops working.
+func (s *Server) resendInvite(w http.ResponseWriter, r *http.Request) {
+	orbitID, inviteID := r.PathValue("orbitID"), r.PathValue("inviteID")
+	if !s.d.Notify.EmailConfigured() {
+		writeError(w, http.StatusConflict, "email_not_configured", "this server cannot send email; copy the link instead")
+		return
+	}
+	old, err := s.d.Identity.PendingInvite(r.Context(), orbitID, accountID(r), inviteID)
+	if err != nil {
+		s.identityError(w, r, err)
+		return
+	}
+	if !s.inviteMailAllowed(orbitID, old.Email) {
+		w.Header().Set("Retry-After", "600")
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "this invitation was sent too often, try again later")
+		return
+	}
+	inv, token, err := s.d.Identity.ResendInvite(r.Context(), orbitID, accountID(r), inviteID)
+	if err != nil {
+		s.identityError(w, r, err)
+		return
+	}
+	s.d.Bus.Publish(s.orbitTopic(orbitID), "invite.revoked", map[string]string{"id": inviteID})
+	s.d.Bus.Publish(s.orbitTopic(orbitID), "invite.created", map[string]string{"id": inv.ID})
+	sent, why := s.mailInvite(r, orbitID, inv.Email, inv.Role, token)
+	writeJSON(w, http.StatusOK, inviteAnswer(inv, s.publicBase()+"/invite/"+token, sent, why))
 }
 
 func (s *Server) revokeInvite(w http.ResponseWriter, r *http.Request) {
