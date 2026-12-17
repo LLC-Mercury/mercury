@@ -5,7 +5,7 @@
 //   - memory: the module's linear memory gets a hard maximum written into its
 //     memory section, so a script that allocates too much gets "out of memory"
 //     instead of growing the server;
-//   - time: wazero closes the module when the run's context ends, and the host
+//   - time: wazero stops the module when the run's context ends, and the host
 //     side stops waiting for the module at the deadline anyway (see eval), so a
 //     blocking host call cannot hold a slot of the pool;
 //   - host access: QuickJS's std, os and bjson modules are removed from the
@@ -211,18 +211,25 @@ func timerPrelude(timeout time.Duration) string {
 // eval runs one script in a fresh runtime. The qjs package panics when the
 // module is closed under it (the deadline), so panics become errors here.
 //
-// The module runs in its own goroutine. When ctx ends, eval closes the wazero
-// runtime from outside and returns after a short grace even if the module has
-// not come back: a host call that cannot be interrupted (a sleep inside WASI)
-// then leaves only that goroutine behind, counted in s.stuck, and not a held
-// slot of the pool.
+// The module runs in its own goroutine. When ctx ends, wazero (started with
+// CloseOnContextDone) stops the running call itself, and eval waits a short
+// grace for it and returns even if the module has not come back: a host call
+// that cannot be interrupted (a sleep inside WASI) then leaves only that
+// goroutine behind, counted in s.stuck, and not a held slot of the pool.
+//
+// The wazero runtime is closed only by the goroutine that ran the module, after
+// its call has returned (the deferred closeWazero in evalIn). Closing it from
+// another goroutine while a call is inside a host function races: closing
+// frees the module's system context (ModuleInstance.Sys) with plain writes
+// while WASI functions such as poll_oneoff read it, with no synchronisation in
+// wazero. Closed by its own goroutine afterwards, every access is ordered by
+// the run's own control flow, and an abandoned goroutine releases its runtime
+// as soon as its host call finally ends.
 func (s *Sandbox) eval(ctx context.Context, script string, logs *capped) (string, error) {
 	type outcome struct {
 		out string
 		err error
 	}
-	var mu sync.Mutex
-	var rt *qjs.Runtime
 	done := make(chan outcome, 1)
 	var abandoned atomic.Bool
 	go func() {
@@ -231,11 +238,7 @@ func (s *Sandbox) eval(ctx context.Context, script string, logs *capped) (string
 				s.stuck.Add(-1)
 			}
 		}()
-		out, err := s.evalIn(ctx, script, logs, func(r *qjs.Runtime) {
-			mu.Lock()
-			rt = r
-			mu.Unlock()
-		})
+		out, err := s.evalIn(ctx, script, logs)
 		done <- outcome{out, err}
 	}()
 
@@ -243,12 +246,6 @@ func (s *Sandbox) eval(ctx context.Context, script string, logs *capped) (string
 	case o := <-done:
 		return o.out, o.err
 	case <-ctx.Done():
-	}
-	mu.Lock()
-	r := rt
-	mu.Unlock()
-	if r != nil {
-		go closeWazero(r) //nolint:gosec // the runtime is closed in the background on purpose, after the request context is gone
 	}
 	select {
 	case o := <-done:
@@ -270,7 +267,7 @@ func (s *Sandbox) eval(ctx context.Context, script string, logs *capped) (string
 	}
 }
 
-func (s *Sandbox) evalIn(ctx context.Context, script string, logs *capped, publish func(*qjs.Runtime)) (out string, err error) {
+func (s *Sandbox) evalIn(ctx context.Context, script string, logs *capped) (out string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			if ctx.Err() != nil {
@@ -300,7 +297,6 @@ func (s *Sandbox) evalIn(ctx context.Context, script string, logs *capped, publi
 		}
 		return "", fmt.Errorf("sandbox: %w", err)
 	}
-	publish(rt)
 	defer func() {
 		func() {
 			defer func() { _ = recover() }()
