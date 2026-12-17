@@ -439,6 +439,24 @@ func TestBatchInterruptedByRestart(t *testing.T) {
 	waitBatch(t, e, v, b.ID, BatchDone)
 }
 
+// A batch that finished a moment after it was read as running is reported as
+// what it became, not as interrupted: the run leaves the registry only after
+// it has saved its final status.
+func TestBatchFinishedWhileReadIsNotInterrupted(t *testing.T) {
+	e := setup(t)
+	a, _ := textGen(t, e, "Slogan for {{product}}", []varspec.Spec{{Name: "product", Required: true}})
+	now := time.Now().UnixMilli()
+	e.db.W.Exec(`INSERT INTO completion_batches(id, orbit_id, assistant_id, end_user, source, file_name, status, total, columns_json, created_at)
+		VALUES ('late', ?, ?, 'api:tester', 'api', 'x.csv', 'stopped', 2, '["product"]', ?)`, e.orbit, a.ID, now)
+	e.db.W.Exec(`INSERT INTO completion_batch_rows(batch_id, idx, inputs_json, status) VALUES ('late', 0, '{"product":"a"}', 'done'), ('late', 1, '{"product":"b"}', 'stopped')`)
+	// The reader saw "running" before the run saved "stopped" and left the registry.
+	stale := &Batch{ID: "late", Status: BatchRunning}
+	e.svc.settleBatch(context.Background(), stale)
+	if stale.Status != BatchStopped {
+		t.Fatalf("status %q, want stopped", stale.Status)
+	}
+}
+
 // ---- resume, console, per-key limit ----
 
 func TestBatchResumeRunsOnlyTheRest(t *testing.T) {
