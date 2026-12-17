@@ -30,6 +30,7 @@ func TestMain(m *testing.M) {
 //	pid           -> outputs {"pid": <pid>}
 //	sleep         -> sleeps a minute (to be killed)
 //	crash         -> exits without an answer
+//	selfkill      -> kills itself (as if killed from outside)
 //	log:<text>    -> writes <text> to the log file and answers {"logged": true}
 //	echo          -> outputs the inputs
 //	spawn         -> starts a child that sleeps and reports its pid in outputs
@@ -60,6 +61,10 @@ func fakeRunner() {
 		time.Sleep(time.Minute)
 	case job.Code == "crash":
 		os.Exit(3)
+	case job.Code == "selfkill":
+		p, _ := os.FindProcess(os.Getpid())
+		_ = p.Kill()
+		time.Sleep(time.Minute)
 	case strings.HasPrefix(job.Code, "log:"):
 		_ = os.WriteFile(job.LogPath, []byte(strings.TrimPrefix(job.Code, "log:")), 0o600)
 		send(map[string]any{"outputs": map[string]any{"logged": true}})

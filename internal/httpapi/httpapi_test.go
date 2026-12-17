@@ -189,6 +189,21 @@ func TestLoginRateLimit(t *testing.T) {
 	}
 }
 
+// Every page load refreshes the session; a burst of reloads (or a login limit
+// already spent) must not turn into 429 and a sign-out.
+func TestRefreshHasItsOwnLimit(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < 12; i++ {
+		e.do(t, "POST", "/api/v1/auth/login", "", map[string]string{"email": "a@b.co", "password": "wrong pass"})
+	}
+	for i := 0; i < 30; i++ {
+		resp, _ := e.do(t, "POST", "/api/v1/auth/refresh", "", map[string]string{})
+		if resp.StatusCode == http.StatusTooManyRequests {
+			t.Fatalf("refresh #%d was rate limited", i)
+		}
+	}
+}
+
 func TestOrbitsAndIsolation(t *testing.T) {
 	e := newEnv(t)
 	_, a := e.do(t, "POST", "/api/v1/auth/register", "", map[string]string{"email": "ann@example.com", "password": "correct horse", "name": "Ann"})

@@ -622,6 +622,13 @@ func (s *Service) settleBatch(ctx context.Context, b *Batch) {
 	if b.Status != BatchRunning || s.batches.has(b.ID) {
 		return
 	}
+	// The run leaves the registry only after it has saved its final status,
+	// so a batch that just finished may be read as running a moment before:
+	// look again before calling it interrupted.
+	if fresh, err := s.scanBatch(s.db.R.QueryRowContext(ctx, `SELECT `+batchColumns+` FROM completion_batches WHERE id = ?`, b.ID)); err == nil && fresh.Status != BatchRunning {
+		*b = *fresh
+		return
+	}
 	now := s.now()
 	_, _ = s.db.W.ExecContext(ctx, `UPDATE completion_batch_rows SET status = ? WHERE batch_id = ? AND status IN (?, ?)`, RowStopped, b.ID, RowPending, RowRunning)
 	_, _ = s.db.W.ExecContext(ctx, `UPDATE completion_batches SET status = ?, finished_at = ? WHERE id = ? AND status = ?`, BatchInterrupted, now.UnixMilli(), b.ID, BatchRunning)

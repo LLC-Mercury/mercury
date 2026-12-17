@@ -11,6 +11,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -433,19 +434,56 @@ func (s *Service) UpdateSkill(ctx context.Context, orbitID, actor, id string, in
 	return s.skill(ctx, orbitID, id)
 }
 
-// DeleteSkill removes a skill. Agents that listed it simply stop seeing it.
+// DeleteSkill removes a skill and takes its id out of the agents that listed
+// it (their drafts; a published version is a snapshot and stays as it was,
+// where a missing skill is skipped when the agent runs).
 func (s *Service) DeleteSkill(ctx context.Context, orbitID, actor, id string) error {
 	if _, err := s.require(ctx, orbitID, actor, identity.RoleEditor); err != nil {
 		return err
 	}
-	res, err := s.db.W.ExecContext(ctx, `DELETE FROM agent_skills WHERE id = ? AND orbit_id = ?`, id, orbitID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return identity.ErrNotFound
-	}
-	return nil
+	return s.db.Tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM agent_skills WHERE id = ? AND orbit_id = ?`, id, orbitID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return identity.ErrNotFound
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id, config_json FROM assistants WHERE orbit_id = ? AND config_json LIKE ?`, orbitID, "%"+id+"%")
+		if err != nil {
+			return err
+		}
+		type draft struct{ id, config string }
+		var drafts []draft
+		for rows.Next() {
+			var d draft
+			if err := rows.Scan(&d.id, &d.config); err != nil {
+				rows.Close()
+				return err
+			}
+			drafts = append(drafts, d)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		for _, d := range drafts {
+			var cfg Config
+			if json.Unmarshal([]byte(d.config), &cfg) != nil {
+				continue
+			}
+			kept := slices.DeleteFunc(slices.Clone(cfg.Agent.Skills), func(x string) bool { return x == id })
+			if len(kept) == len(cfg.Agent.Skills) {
+				continue
+			}
+			cfg.Agent.Skills = kept
+			body, _ := json.Marshal(cfg)
+			if _, err := tx.ExecContext(ctx, `UPDATE assistants SET config_json = ? WHERE id = ?`, string(body), d.id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // ImportSkill reads an uploaded .md (a SKILL.md) or .zip (a skill folder) and

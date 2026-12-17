@@ -288,6 +288,11 @@ func (s *Server) duplicateAssistant(w http.ResponseWriter, r *http.Request) {
 		name = copyName(src.Name)
 	}
 	cfg := src.Config
+	// A copy is new, so every library it searches must be in the role's list.
+	if !s.roleRefsAllowed(r, cfg.Knowledge.Libraries, nil, nil, nil) {
+		writeError(w, http.StatusForbidden, "role_forbids", "your role does not reach one of the libraries this assistant uses")
+		return
+	}
 	a, err := s.d.Studio.CreateFromConfig(r.Context(), orbitID, actor, name, cfg)
 	if err != nil {
 		s.studioError(w, r, err)

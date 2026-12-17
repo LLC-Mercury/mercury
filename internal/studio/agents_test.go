@@ -460,6 +460,39 @@ func TestSkillStoreAndLoadTool(t *testing.T) {
 	}
 }
 
+// Deleting a skill takes its id out of the agents that used it.
+func TestDeleteSkillRemovesItFromAgents(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	keep, _, err := e.svc.ImportSkill(ctx, e.orbit, e.owner, "SKILL.md", []byte(sampleSkill))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, _, err := e.svc.ImportSkill(ctx, e.orbit, e.owner, "SKILL.md", []byte(strings.Replace(sampleSkill, "pdf-report", "other", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := e.svc.CreateAgent(ctx, e.orbit, e.owner, AgentInput{Name: "Reporter", Role: "Makes reports", Icon: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := a.Config
+	cfg.Agent.Skills = []string{keep.ID, gone.ID}
+	if _, err := e.svc.UpdateAssistant(ctx, e.orbit, e.owner, a.ID, a.Name, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.DeleteSkill(ctx, e.orbit, e.owner, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.svc.GetAssistant(ctx, e.orbit, e.owner, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Config.Agent.Skills) != 1 || got.Config.Agent.Skills[0] != keep.ID {
+		t.Fatalf("skills after delete: %v", got.Config.Agent.Skills)
+	}
+}
+
 func TestAgentSkillsAreLoadedOnDemand(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()

@@ -102,6 +102,26 @@ func (s *Service) ListVersions(ctx context.Context, orbitID, actor, id string) (
 	return out, rows.Err()
 }
 
+// VersionConfig reads the config a published version holds, so a caller can
+// look at what a restore would bring back.
+func (s *Service) VersionConfig(ctx context.Context, orbitID, actor, id, versionID string) (*Config, error) {
+	if _, err := s.require(ctx, orbitID, actor, identity.RoleViewer); err != nil {
+		return nil, err
+	}
+	if _, err := s.assistant(ctx, orbitID, id); err != nil {
+		return nil, err
+	}
+	var raw string
+	if err := s.db.R.QueryRowContext(ctx, `SELECT config_json FROM assistant_versions WHERE id = ? AND assistant_id = ?`, versionID, id).Scan(&raw); err != nil {
+		return nil, notFound(err)
+	}
+	cfg := NewConfig()
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
 // RestoreVersion copies a published version back into the draft. The live
 // version does not change until the draft is published again.
 func (s *Service) RestoreVersion(ctx context.Context, orbitID, actor, id, versionID string) (*Assistant, error) {
@@ -196,7 +216,7 @@ func PublicVisitor(code, visitorID string) Visitor {
 // APIVisitor is an end user named by a Service API caller.
 func APIVisitor(secret, user string) Visitor {
 	h := sha256.Sum256([]byte(secret))
-	return Visitor{keyHash: h[:], user: "api:" + user}
+	return Visitor{keyHash: h[:], user: "api:" + strings.TrimSpace(user)}
 }
 
 // endUser resolves v for calls that touch conversations, which belong to one end user.

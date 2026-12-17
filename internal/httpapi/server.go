@@ -112,13 +112,14 @@ type Deps struct {
 
 // Server holds handler state.
 type Server struct {
-	d           Deps
-	authLimit   *rateLimiter
-	appLimit    *rateLimiter // public chat messages per IP
-	keyLimit    *rateLimiter // Service API calls per key
-	newKeyLimit *rateLimiter // keys never seen before, per IP
-	publicHost  string
-	visitorKey  []byte
+	d            Deps
+	authLimit    *rateLimiter
+	refreshLimit *rateLimiter
+	appLimit     *rateLimiter // public chat messages per IP
+	keyLimit     *rateLimiter // Service API calls per key
+	newKeyLimit  *rateLimiter // keys never seen before, per IP
+	publicHost   string
+	visitorKey   []byte
 
 	notifyLimit *rateLimiter // test sends and Telegram lookups per orbit
 	collab      *collab.Hub
@@ -170,7 +171,8 @@ func build(d Deps) (*Server, http.Handler) {
 		d.Onboarding = onboarding.New(d.DB, d.Identity)
 	}
 	s := &Server{d: d, authLimit: newRateLimiter(10, time.Minute, 5),
-		appLimit: newRateLimiter(20, time.Minute, 10), keyLimit: newRateLimiter(600, time.Minute, 120),
+		refreshLimit: newRateLimiter(300, time.Minute, 60),
+		appLimit:     newRateLimiter(20, time.Minute, 10), keyLimit: newRateLimiter(600, time.Minute, 120),
 		newKeyLimit: newRateLimiter(120, time.Minute, 60),
 		collab:      collab.NewHub(d.Bus, collab.Options{}), collabLimit: newRateLimiter(6000, time.Minute, 200)}
 	s.visitorKey = d.VisitorKey
@@ -188,7 +190,7 @@ func build(d Deps) (*Server, http.Handler) {
 	api.HandleFunc("GET /api/v1/meta", s.meta)
 	api.HandleFunc("POST /api/v1/auth/register", s.passwordRoute(s.limited(s.register)))
 	api.HandleFunc("POST /api/v1/auth/login", s.passwordRoute(s.limited(s.login)))
-	api.HandleFunc("POST /api/v1/auth/refresh", s.limited(s.refresh))
+	api.HandleFunc("POST /api/v1/auth/refresh", s.limitedBy(&s.refreshLimit, s.refresh))
 	api.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	api.HandleFunc("GET /api/v1/me", s.authed(s.me))
 	api.HandleFunc("POST /api/v1/me/password", s.limited(s.authed(s.changePassword)))
@@ -441,6 +443,19 @@ func (s *Server) limited(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.authLimit.allow(s.clientIP(r)) {
 			w.Header().Set("Retry-After", "60")
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, try again later")
+			return
+		}
+		h(w, r)
+	}
+}
+
+// limitedBy is limited with its own limiter, for endpoints that already
+// need a valid secret (the refresh token) and are hit on every page load.
+func (s *Server) limitedBy(l **rateLimiter, h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !(*l).allow(s.clientIP(r)) {
+			w.Header().Set("Retry-After", "10")
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, try again later")
 			return
 		}

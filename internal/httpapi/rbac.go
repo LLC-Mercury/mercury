@@ -695,8 +695,10 @@ func eventArea(typ string) string {
 	return ""
 }
 
-// eventVisible reports whether the member may see an orbit event.
-func (s *Server) eventVisible(ctx context.Context, orbitID, account, typ string) bool {
+// eventVisible reports whether the member may see an orbit event: the area
+// must be visible to the role, and a role limited to chosen items sees events
+// about those items only.
+func (s *Server) eventVisible(ctx context.Context, orbitID, account, typ string, data []byte) bool {
 	area := eventArea(typ)
 	if area == "" {
 		return true
@@ -705,5 +707,21 @@ func (s *Server) eventVisible(ctx context.Context, orbitID, account, typ string)
 	if err != nil || role == nil {
 		return err == nil
 	}
-	return role.AtLeast(area, identity.AccessView)
+	if !role.AtLeast(area, identity.AccessView) {
+		return false
+	}
+	only := role.Only[area]
+	if len(only) == 0 || (area != aAssistants && area != aFlows && area != aLibraries) {
+		return true
+	}
+	var ref struct {
+		ID        string `json:"id"`
+		LibraryID string `json:"library_id"`
+	}
+	_ = json.Unmarshal(data, &ref)
+	id := ref.ID
+	if id == "" {
+		id = ref.LibraryID
+	}
+	return toSet(only)[id]
 }
