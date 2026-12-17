@@ -149,11 +149,13 @@ function FirstRun(props: { orbits: Orbit[] | null; missing: boolean; error: stri
 }
 
 /** Which kind of app an id is. The lists tell it; an app that is not in them yet (just made) is asked for. */
-function useAppKind(orbitId: string, id: string, assistants: Assistant[], flows: Flow[]): "assistant" | "flow" | "none" | null {
+function useAppKind(orbitId: string, id: string, assistants: Assistant[], flows: Flow[], listsLoaded: boolean): "assistant" | "flow" | "none" | null {
   const known = assistants.some((a) => a.id === id) ? "assistant" : flows.some((f) => f.id === id) ? "flow" : null;
   const [asked, setAsked] = useState<{ id: string; kind: "assistant" | "flow" | "none" } | null>(null);
   useEffect(() => {
-    if (known || !id) return;
+    // Until both lists have answered, the app may simply not be in them yet: asking now would
+    // only make a failed request (a 404 in the console) for a flow opened by its address.
+    if (known || !id || !listsLoaded) return;
     let live = true;
     api.assistant(orbitId, id).then(
       () => live && setAsked({ id, kind: "assistant" }),
@@ -166,16 +168,16 @@ function useAppKind(orbitId: string, id: string, assistants: Assistant[], flows:
     return () => {
       live = false;
     };
-  }, [orbitId, id, known]);
+  }, [orbitId, id, known, listsLoaded]);
   return known ?? (asked?.id === id ? asked.kind : null);
 }
 
 /** An assistant, a flow or a knowledge base opened on a page of its own. */
-function ItemPage(props: { orbit: Orbit; perms: OrbitPermissions; route: OrbitRoute; assistants: Assistant[]; flows: Flow[] }) {
-  const { orbit, perms, route, assistants, flows } = props;
+function ItemPage(props: { orbit: Orbit; perms: OrbitPermissions; route: OrbitRoute; assistants: Assistant[]; flows: Flow[]; listsLoaded: boolean }) {
+  const { orbit, perms, route, assistants, flows, listsLoaded } = props;
   const item = route.item!;
   const isApp = route.tab === "apps";
-  const kind = useAppKind(orbit.id, isApp ? item : "", isApp ? assistants : [], isApp ? flows : []);
+  const kind = useAppKind(orbit.id, isApp ? item : "", isApp ? assistants : [], isApp ? flows : [], listsLoaded);
   const area: Area = !isApp ? "libraries" : kind === "flow" ? "flows" : "assistants";
   const [providers, setProviders] = useState<Provider[] | null>(() => providersSeen.get(orbit.id) ?? null);
   useEffect(() => {
@@ -248,6 +250,8 @@ function OrbitWorkspace(props: {
   const [libraries, setLibraries] = useState<Library[]>([]);
   const [connectors, setConnectors] = useState<Connector[]>([]);
   const [flows, setFlows] = useState<Flow[]>([]);
+  const [assistantsLoaded, setAssistantsLoaded] = useState(false);
+  const [flowsLoaded, setFlowsLoaded] = useState(false);
   const [live, setLive] = useState(false);
   const canSeeInvites = orbit.role === "owner" || orbit.role === "admin";
 
@@ -273,7 +277,8 @@ function OrbitWorkspace(props: {
     api
       .assistants(orbit.id)
       .then(setAssistants)
-      .catch(() => setAssistants([]));
+      .catch(() => setAssistants([]))
+      .finally(() => setAssistantsLoaded(true));
 
   const loadLibraries = () =>
     api
@@ -285,7 +290,8 @@ function OrbitWorkspace(props: {
     api
       .flows(orbit.id)
       .then(setFlows)
-      .catch(() => setFlows([]));
+      .catch(() => setFlows([]))
+      .finally(() => setFlowsLoaded(true));
 
   const loadConnectors = () =>
     api
@@ -490,7 +496,7 @@ function OrbitWorkspace(props: {
           onClose={() => navigate(orbitPath(orbit.id, "studio"))}
         />
       ) : isItem ? (
-        <ItemPage orbit={orbit} perms={perms} route={route!} assistants={assistants} flows={flows} />
+        <ItemPage orbit={orbit} perms={perms} route={route!} assistants={assistants} flows={flows} listsLoaded={assistantsLoaded && flowsLoaded} />
       ) : (
         <main className={wide ? "shell-page is-wide" : "shell-page"} aria-live="polite">
           {!tabAllowed && <NotFound what="tab" back={visible[0] ? orbitPath(orbit.id, visible[0].id) : undefined} />}

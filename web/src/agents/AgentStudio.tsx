@@ -356,7 +356,7 @@ export function AgentStudio(props: {
             </Section>
 
             <Section title={a.secTools} count={c.agent?.tools?.length}>
-              <ToolsPicker orbitId={orbit.id} value={c.agent} hideSteps onChange={(ag) => setConfig({ agent: { ...c.agent, ...ag } })} />
+              <ToolsPicker orbitId={orbit.id} value={c.agent} hideSteps hideLegend onChange={(ag) => setConfig({ agent: { ...c.agent, ...ag } })} />
             </Section>
 
             <Section title={a.secKnowledge} count={c.knowledge?.libraries?.length}>

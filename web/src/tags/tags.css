@@ -77,7 +77,7 @@
   z-index: 40;
   top: calc(100% + 6px);
   left: 0;
-  width: min(280px, 86vw);
+  width: min(300px, 86vw);
   padding: 10px;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -114,10 +114,16 @@
 .tag-pop-foot {
   display: flex;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--line);
+}
+
+.tag-pop-foot .btn-text {
+  white-space: nowrap;
+  padding-inline: 8px;
 }
 
 .tag-pop-foot:empty {

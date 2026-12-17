@@ -45,7 +45,7 @@ export function InvitePage(props: {
             <strong>{preview.inviter_name}</strong> {t.invitedTo} <strong>{preview.orbit_name}</strong>. {t.signInToAccept}
           </p>
         </section>
-        <Auth allowSignup={allowSignup} onSignedIn={onSignedIn} presetEmail={preview.email} />
+        <Auth allowSignup={allowSignup} onSignedIn={onSignedIn} presetEmail={preview.email} invite />
       </>
     );
   }

@@ -10,6 +10,7 @@
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Markdown } from "./markdown";
+import { initial, problems, specsOf, toInputs, type VarSpec } from "./vars";
 import css from "./widget.css?inline";
 
 const accentColor: Record<string, string> = {
@@ -26,6 +27,8 @@ type Info = {
   kind: string;
   name: string;
   greeting?: string;
+  variables?: string[];
+  variable_specs?: VarSpec[];
   site: { title: string; icon: string; accent: string; starters: string[]; access: string; interface: string; follow_ups: boolean; widget_position: string; branding: boolean };
   /** The orbit's brand, already merged with the app's own settings by the server. */
   brand?: { name?: string; logo_url?: string; accent_hex?: string; hide_label: boolean };
@@ -34,8 +37,8 @@ type Msg = { id: string; role: "me" | "bot" | "err"; text: string; done?: boolea
 type Config = { code: string; origin: string; color?: string; icon?: string; label?: string; side?: string; mode: string; lang: string };
 
 const text = {
-  ru: { ask: "Задайте вопрос", send: "Отправить", stop: "Стоп", close: "Закрыть", again: "Новый диалог", chat: "Чат", next: "Что спросить дальше", fail: "Не получилось ответить. Попробуйте ещё раз.", limit: "Слишком много сообщений. Подождите минуту.", spend: "Ассистент сейчас недоступен.", powered: "На платформе Mercury", thinking: "Думаю" },
-  en: { ask: "Ask a question", send: "Send", stop: "Stop", close: "Close", again: "New chat", chat: "Chat", next: "What to ask next", fail: "Could not answer. Please try again.", limit: "Too many messages. Wait a minute.", spend: "The assistant is unavailable right now.", powered: "Powered by Mercury", thinking: "Thinking" },
+  ru: { ask: "Задайте вопрос", send: "Отправить", stop: "Стоп", close: "Закрыть", again: "Новый диалог", chat: "Чат", next: "Что спросить дальше", fail: "Не получилось ответить. Попробуйте ещё раз.", limit: "Слишком много сообщений. Подождите минуту.", spend: "Ассистент сейчас недоступен.", powered: "На платформе Mercury", thinking: "Думаю", fields: "Поля", needVars: "Заполните поля над сообщением и отправьте снова.", req: "Заполните это поле", num: "Нужно число", opt: "Выберите вариант из списка" },
+  en: { ask: "Ask a question", send: "Send", stop: "Stop", close: "Close", again: "New chat", chat: "Chat", next: "What to ask next", fail: "Could not answer. Please try again.", limit: "Too many messages. Wait a minute.", spend: "The assistant is unavailable right now.", powered: "Powered by Mercury", thinking: "Thinking", fields: "Fields", needVars: "Fill in the fields above the message and send again.", req: "This field is required", num: "Enter a number", opt: "Pick an option from the list" },
 };
 
 const visitorKey = "mercury-visitor";
@@ -127,6 +130,8 @@ function Widget({ cfg }: { cfg: Config }) {
   const [chips, setChips] = useState<string[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState<AbortController | null>(null);
+  const [vars, setVars] = useState<Record<string, string> | null>(null);
+  const [varErrors, setVarErrors] = useState<Record<string, string>>({});
   const conv = useRef<string>(get(`mercury-conv-${cfg.code}`, safe(() => sessionStorage)) ?? "");
   const log = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -143,6 +148,7 @@ function Widget({ cfg }: { cfg: Config }) {
     api.info().then(
       async (i) => {
         setInfo(i);
+        setVars(initial(specsOf(i)));
         if (i.kind !== "assistant" || i.site.access !== "link" || i.site.interface !== "chat") return setFrame(true);
         if (conv.current) {
           try {
@@ -197,6 +203,14 @@ function Widget({ cfg }: { cfg: Config }) {
   async function send(asked?: string) {
     const q = (asked ?? input).trim();
     if (!q || busy) return;
+    // The variables of the prompt are asked once, before the first message of a chat.
+    const specs = info ? specsOf(info) : [];
+    const first = !conv.current && specs.length > 0;
+    if (first) {
+      const bad = problems(specs, vars ?? {}, { required: tx.req, number: tx.num, option: tx.opt });
+      setVarErrors(bad);
+      if (Object.keys(bad).length > 0) return;
+    }
     setInput("");
     setChips([]);
     const c = new AbortController();
@@ -206,7 +220,7 @@ function Widget({ cfg }: { cfg: Config }) {
     let mid = "";
     const patch = (f: (m: Msg) => Msg) => setMsgs((l) => l.map((m) => (m.id === id ? f(m) : m)));
     try {
-      await api.ask({ query: q, conversation_id: conv.current || undefined }, c.signal, (type, d) => {
+      await api.ask({ query: q, conversation_id: conv.current || undefined, inputs: first ? toInputs(specs, vars ?? {}) : undefined }, c.signal, (type, d) => {
         if (type === "start") {
           conv.current = String(d.conversation_id);
           mid = String(d.message_id);
@@ -215,13 +229,13 @@ function Widget({ cfg }: { cfg: Config }) {
         else if (type === "message_end") patch((m) => ({ ...m, done: true }));
         else if (type === "error") {
           const code = String(d.code);
-          setMsgs((l) => [...l.filter((m) => m.id !== id || m.text), { id: id + "e", role: "err", text: code === "rate_limited" ? tx.limit : code === "spend_limit_reached" ? tx.spend : tx.fail }]);
+          setMsgs((l) => [...l.filter((m) => m.id !== id || m.text), { id: id + "e", role: "err", text: code === "rate_limited" ? tx.limit : code === "missing_variable" || code === "invalid_variable" ? tx.needVars : code === "spend_limit_reached" ? tx.spend : tx.fail }]);
         }
       });
       if (site?.follow_ups && mid) api.followUps(mid).then((r) => setChips(r.data), () => undefined);
     } catch (e) {
       if (c.signal.aborted) patch((m) => ({ ...m, done: true }));
-      else setMsgs((l) => [...l.filter((m) => m.id !== id || m.text), { id: id + "e", role: "err", text: e instanceof ApiFail && e.status === 429 ? tx.limit : e instanceof ApiFail && e.code === "spend_limit_reached" ? tx.spend : tx.fail }]);
+      else setMsgs((l) => [...l.filter((m) => m.id !== id || m.text), { id: id + "e", role: "err", text: e instanceof ApiFail && e.status === 429 ? tx.limit : e instanceof ApiFail && (e.code === "missing_variable" || e.code === "invalid_variable") ? tx.needVars : e instanceof ApiFail && e.code === "spend_limit_reached" ? tx.spend : tx.fail }]);
     } finally {
       setBusy(null);
       field.current?.focus();
@@ -238,6 +252,8 @@ function Widget({ cfg }: { cfg: Config }) {
 
   const idle = icon ? <span aria-hidden="true">{icon.replace(/[<>&"]/g, "")}</span> : chatIcon;
   const started = msgs.length > 0;
+  const specs = info ? specsOf(info) : [];
+  const showVars = specs.length > 0 && !conv.current && vars !== null;
   const last = msgs[msgs.length - 1];
 
   return (
@@ -261,6 +277,41 @@ function Widget({ cfg }: { cfg: Config }) {
             </div>
             <div class="log" ref={log} role="log" aria-live="polite" aria-relevant="additions text">
               {info?.greeting && <div class="m bot">{info.greeting}</div>}
+              {showVars && (
+                <div class="vars" role="group" aria-label={tx.fields}>
+                  {specs.map((v) => {
+                    const id = `mcy-v-${v.name}`;
+                    const val = vars?.[v.name] ?? "";
+                    const set = (x: string) => {
+                      setVars({ ...vars, [v.name]: x });
+                      if (varErrors[v.name]) setVarErrors({ ...varErrors, [v.name]: "" });
+                    };
+                    return (
+                      <div class="vf" key={v.name}>
+                        <label for={id}>
+                          {v.label || v.name}
+                          {v.required ? " *" : ""}
+                        </label>
+                        {v.type === "select" ? (
+                          <select id={id} value={val} aria-invalid={!!varErrors[v.name]} onChange={(e) => set((e.target as HTMLSelectElement).value)}>
+                            <option value="">—</option>
+                            {(v.options ?? []).map((o) => (
+                              <option key={o} value={o}>
+                                {o}
+                              </option>
+                            ))}
+                          </select>
+                        ) : v.type === "paragraph" ? (
+                          <textarea id={id} rows={3} value={val} maxLength={2000} aria-invalid={!!varErrors[v.name]} onInput={(e) => set((e.target as HTMLTextAreaElement).value)} />
+                        ) : (
+                          <input id={id} type={(v.type === "number" ? "number" : "text") as "text"} value={val} maxLength={2000} aria-invalid={!!varErrors[v.name]} onInput={(e) => set((e.target as HTMLInputElement).value)} />
+                        )}
+                        {varErrors[v.name] && <span class="ve" role="alert">{varErrors[v.name]}</span>}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
               {msgs.map((m) =>
                 m.role === "err" ? (
                   <div class="err" role="alert" key={m.id}>

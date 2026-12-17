@@ -7,6 +7,7 @@ import { launchApi, type AppKind, type ArchivedRange, type Day, type LogQuery, t
 import "../moderation/moderation.css";
 import { useModerationLogText } from "../moderation/moderationStrings";
 import { setQuery } from "../router";
+import { isRunLog, statusLabel, statusTone } from "./logModel";
 import { useLaunchText } from "./strings";
 
 type AppRef = { id: string; name: string; kind: AppKind };
@@ -44,10 +45,10 @@ export function Insights({ orbit, apps }: { orbit: Orbit; apps: AppRef[] }) {
 }
 
 /** The logs of one app: the orbit's list, fixed to this app. */
-export function AppLogs({ orbit, appId }: { orbit: Orbit; appId: string }) {
+export function AppLogs({ orbit, appId, kind }: { orbit: Orbit; appId: string; kind?: AppKind }) {
   return (
     <div className="insights">
-      <Logs orbit={orbit} app={appId} />
+      <Logs orbit={orbit} app={appId} kind={kind} bare />
     </div>
   );
 }
@@ -326,7 +327,8 @@ function AppTable({ apps, onPick }: { apps: Stats["apps"]; onPick: (id: string) 
   );
 }
 
-function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
+function Logs({ orbit, app, kind, bare }: { orbit: Orbit; app: string; kind?: AppKind; bare?: boolean }) {
+  const runs = isRunLog(kind);
   const lt = useLaunchText();
   const mt = useModerationLogText();
   const { t, lang } = useI18n();
@@ -362,9 +364,11 @@ function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
 
   return (
     <section className="insights-logs" aria-labelledby="logs-title">
-      <h3 id="logs-title">{lt.logs}</h3>
+      <h3 id="logs-title" className={bare ? "sr-only" : undefined}>
+        {lt.logs}
+      </h3>
       <div className="logs-filters">
-        <input type="search" value={q} placeholder={lt.searchLogs} aria-label={lt.searchLogs} onChange={(e) => setQ(e.target.value)} />
+        <input type="search" value={q} placeholder={runs ? lt.searchRuns : lt.searchLogs} aria-label={runs ? lt.searchRuns : lt.searchLogs} onChange={(e) => setQ(e.target.value)} />
         <select aria-label={lt.anySource} value={filter.source ?? ""} onChange={(e) => setFilter({ ...filter, source: e.target.value })}>
           <option value="">{lt.anySource}</option>
           {Object.entries(lt.sources).map(([k, v]) => (
@@ -373,11 +377,13 @@ function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
             </option>
           ))}
         </select>
+        {!runs && (
         <select aria-label={lt.anyRating} value={filter.rating ?? ""} onChange={(e) => setFilter({ ...filter, rating: e.target.value })}>
           <option value="">{lt.anyRating}</option>
           <option value="like">{lt.liked}</option>
           <option value="dislike">{lt.disliked}</option>
         </select>
+        )}
         <label className="check">
           <input type="checkbox" checked={filter.status === "error"} onChange={(e) => setFilter({ ...filter, status: e.target.checked ? "error" : "" })} />
           {lt.onlyErrors}
@@ -392,14 +398,14 @@ function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
           {error}
         </p>
       )}
-      {list && list.length === 0 && <p className="access-note">{lt.noLogs}</p>}
+      {list && list.length === 0 && <p className="access-note">{runs ? lt.noRuns : lt.noLogs}</p>}
       {list && list.length > 0 && (
-        <ul className="log-list">
+        <ul className="log-list" data-runs={runs || undefined}>
           {list.map((x) => (
             <li key={x.id} className="log-item" data-open={open === x.id} data-status={x.status}>
               <button className="log-row" aria-expanded={open === x.id} onClick={() => setOpen(open === x.id ? null : x.id)}>
                 <span className="log-when">{when.format(new Date(x.created_at))}</span>
-                <span className="log-app">{x.app_name}</span>
+                {!runs && <span className="log-app">{x.app_name}</span>}
                 <span className="log-q">{x.query || x.inputs || "—"}</span>
                 <span className="log-flags">
                   {x.rating === 1 && <span title={lt.liked}>👍</span>}
@@ -410,7 +416,13 @@ function Logs({ orbit, app }: { orbit: Orbit; app: string }) {
                       {mt.badge[x.moderated] ?? mt.badge.any}
                     </span>
                   )}
-                  {x.status !== "done" && x.status !== "succeeded" && <span className="log-bad">{lt.status[x.status] ?? x.status}</span>}
+                  {runs ? (
+                    <span className="log-status" data-tone={statusTone(x.status)}>
+                      {statusLabel(lt.status, x.status)}
+                    </span>
+                  ) : (
+                    x.status !== "done" && x.status !== "succeeded" && <span className="log-bad">{lt.status[x.status] ?? x.status}</span>
+                  )}
                 </span>
               </button>
               <AnimatePresence initial={false}>

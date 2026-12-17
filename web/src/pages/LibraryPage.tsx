@@ -1,6 +1,7 @@
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
+  ApiError,
   api,
   streamOrbit,
   type ChunkSettings,
@@ -16,7 +17,7 @@ import {
   type SearchSettings,
 } from "../api";
 import { codeText, errorText } from "../errors";
-import { useI18n } from "../i18n";
+import { useI18n, type Strings } from "../i18n";
 import {
   EmbeddingPicker,
   LibraryMark,
@@ -43,7 +44,18 @@ import { AppFrame, type AppNavProps } from "../shell/AppNav";
 import { useShellText } from "../shell/shellStrings";
 import { EmbeddingFallbackPicker, fallbackOf, fallbackToSend } from "./EmbeddingFallback";
 import { OCRPicker, ocrFormatsNote, ocrOf, ocrToSend } from "./LibraryOCR";
+import { documentErrorCode, reasonSentence } from "./uploadModel";
 import { LibrarySources, SourceBadge, SourceFileBadge, isSourced } from "./LibrarySources";
+
+/** A refused file in plain words: the reason alone, without the name of the form field the server named. */
+function uploadErrorText(t: Strings, e: unknown): string {
+  if (e instanceof ApiError && e.code === "validation" && e.field === "file") {
+    const reason = (t.reasons as Record<string, string>)[e.reason ?? ""] ?? e.message;
+    const text = reasonSentence(reason);
+    if (text) return text;
+  }
+  return errorText(t, e);
+}
 
 const ACCEPT = ".pdf,.docx,.pptx,.xlsx,.html,.htm,.md,.markdown,.txt,.csv";
 const ACCEPT_IMAGES = ".png,.jpg,.jpeg,.webp,.gif";
@@ -276,7 +288,7 @@ function Documents(props: {
           onDoc(d);
           setUploads((list) => list.filter((u) => u.key !== key));
         } catch (e) {
-          patch(key, { error: errorText(t, e) });
+          patch(key, { error: uploadErrorText(t, e) });
         }
       }
     };
@@ -366,7 +378,7 @@ function Documents(props: {
                     setUploads((list) => list.filter((x) => x.key !== u.key))
                   }
                 >
-                  {t.cancel}
+                  {t.lib.dismissUpload}
                 </button>
               ) : (
                 <span className="phase-track" aria-hidden="true">
@@ -515,7 +527,7 @@ function DocRow(props: {
           <span className="doc-meta">{meta.join(", ")}</span>
           <SourceBadge doc={doc} />
           {doc.status === "error" && (
-            <span className="doc-error">{codeText(t, code, detail)}</span>
+            <span className="doc-error">{codeText(t, documentErrorCode(code, doc.name), detail)}</span>
           )}
           {error && (
             <span className="doc-error" role="alert">

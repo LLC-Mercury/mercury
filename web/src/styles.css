@@ -988,6 +988,7 @@ a.field-hint:hover {
 
 .assistant-row-name {
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .assistant-row-date {
@@ -1867,6 +1868,8 @@ input[type="range"] {
 .public-page .chat-head h2 {
   font-family: var(--font-display);
   font-size: 1.5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .public-foot {
@@ -3709,6 +3712,11 @@ input[type="range"] {
   min-width: 0;
 }
 
+.public-title h1,
+.public-title p {
+  overflow-wrap: anywhere;
+}
+
 .public-title h1 {
   font-family: var(--font-display);
   font-size: clamp(1.25rem, 2.4vw, 1.625rem);
@@ -4259,6 +4267,28 @@ button.insight-tile:hover {
   align-items: center;
 }
 
+.log-status {
+  font-size: 0.75rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.log-status[data-tone="ok"] {
+  color: var(--ink);
+}
+
+.log-status[data-tone="bad"] {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.log-list[data-runs] .log-row {
+  grid-template-columns: 112px minmax(0, 1fr) auto;
+}
+
 .log-bad {
   color: var(--danger);
   font-size: 0.75rem;
@@ -4308,7 +4338,8 @@ button.insight-tile:hover {
 }
 
 @media (max-width: 640px) {
-  .log-row {
+  .log-row,
+  .log-list[data-runs] .log-row {
     grid-template-columns: 1fr auto;
   }
   .log-when,
@@ -4770,6 +4801,10 @@ a.topbar-brand {
 .var-form-hint {
   grid-column: 1 / -1;
   margin: 0;
+}
+/* The form before the first message keeps its room from the message box below it. */
+.chat-inputs.var-form {
+  padding: 12px 0;
 }
 
 /* The setup editor is hidden, not unmounted, while another section of the assistant is open. */

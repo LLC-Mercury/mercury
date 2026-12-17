@@ -145,8 +145,14 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
   font-weight: 600;
+  line-height: 1.25;
+  /* A long name takes up to three lines before it is cut; the full name is in the title. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow-wrap: break-word;
 }
 
 .switch-role {
@@ -266,6 +272,7 @@
   margin: 0;
   padding: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
 }
 
@@ -559,6 +566,16 @@
 .plan-chip:hover {
   color: var(--ink);
   border-color: var(--qs-2);
+}
+
+.plan-chip-mark {
+  font-size: 9px;
+  font-weight: 600;
+  fill: var(--ink);
+}
+
+.plan-chip-mark[data-small] {
+  font-size: 8px;
 }
 
 .plan-chip-name {
