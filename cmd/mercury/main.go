@@ -57,6 +57,13 @@ func main() {
 		fmt.Println("mercury", version)
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		if err := healthcheck(); err != nil {
+			fmt.Fprintln(os.Stderr, "mercury: unhealthy:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "mercury:", err)
 		os.Exit(1)
@@ -282,6 +289,9 @@ func run(args []string) error {
 	}
 
 	var srv *http.Server
+	// Request contexts come from baseCtx, so a stop can end the streams (SSE) that never finish by themselves.
+	baseCtx, baseCancel := context.WithCancel(context.Background())
+	defer baseCancel()
 	if cfg.RunsHTTP() {
 		handler := httpapi.New(httpapi.Deps{
 			Log: log, DB: db, Identity: ids, Studio: studioSvc, Library: librarySvc, Connectors: connectorSvc, Flows: flowSvc, Triggers: triggerSvc, Launch: launchSvc, Billing: billingSvc, MaxUpload: int64(max(cfg.MaxUploadMB, 1)) << 20, Bus: bus, Storage: files, Mode: string(cfg.Mode), Metrics: reg, SPA: web.Handler(), EmbedJS: web.EmbedScript(),
@@ -296,6 +306,7 @@ func run(args []string) error {
 			ReadTimeout:       30 * time.Second,
 			IdleTimeout:       120 * time.Second,
 			MaxHeaderBytes:    64 << 10,
+			BaseContext:       func(net.Listener) context.Context { return baseCtx },
 			// No WriteTimeout: SSE and LLM streams are long-lived.
 		}
 		ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", cfg.Addr)
@@ -325,12 +336,10 @@ func run(args []string) error {
 		return err
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if srv != nil {
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			log.Warn("http shutdown", "err", err)
-		}
+		stopHTTP(shutdownCtx, srv, baseCancel, streamGrace, log)
 	}
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
