@@ -118,4 +118,5 @@ func (s *Service) Close() {
 	}
 	c.mu.Unlock()
 	s.flushHits()
+	s.refreshes.Wait()
 }

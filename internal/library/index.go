@@ -428,7 +428,7 @@ func (s *Service) writePassages(ctx context.Context, d *Document, lib *Library, 
 	// of its own: every document of a library bumps the same row, and inside
 	// the long one above, workers finishing together failed each other with
 	// 40001 (on 100k passages, 3 documents of 135 stayed in "error").
-	if err := s.db.TxCommitted(ctx, func(tx *sql.Tx) error { return bumpIndex(ctx, tx, lib.ID) }); err != nil {
+	if err := s.db.TxCommitted(ctx, func(tx *sql.Tx) error { return bumpIndex(ctx, tx, lib.ID, d.ID) }); err != nil {
 		return err
 	}
 	s.notifyDocument(ctx, d)
