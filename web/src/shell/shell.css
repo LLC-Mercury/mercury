@@ -561,6 +561,16 @@
   border-color: var(--qs-2);
 }
 
+.plan-chip-mark {
+  font-size: 9px;
+  font-weight: 600;
+  fill: var(--ink);
+}
+
+.plan-chip-mark[data-small] {
+  font-size: 8px;
+}
+
 .plan-chip-name {
   max-width: 100%;
   overflow: hidden;

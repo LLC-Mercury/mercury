@@ -8,8 +8,8 @@ import { cachedMeta, loadMeta, ssoStartURL, type SignInMeta } from "../signin";
 import { useSsoText } from "./ssoStrings";
 import "./sso.css";
 
-export function Auth(props: { onSignedIn: (a: Account) => void; allowSignup: boolean; presetEmail?: string }) {
-  const { onSignedIn, allowSignup, presetEmail } = props;
+export function Auth(props: { onSignedIn: (a: Account) => void; allowSignup: boolean; presetEmail?: string; invite?: boolean }) {
+  const { onSignedIn, allowSignup, presetEmail, invite } = props;
   const { t, lang } = useI18n();
   const [mode, setMode] = useState<"in" | "up">("in");
   const [busy, setBusy] = useState(false);
@@ -148,8 +148,14 @@ export function Auth(props: { onSignedIn: (a: Account) => void; allowSignup: boo
                 {busy ? (mode === "in" ? t.signingIn : t.creating) : mode === "in" ? t.signIn : t.signUp}
               </button>
               {(allowSignup || mode === "up") && (
-                <button type="button" className="btn-link" onClick={switchMode}>
-                  {mode === "in" ? t.toSignUp : t.toSignIn}
+                <button
+                  type="button"
+                  // The invite preview does not say whether the email has an account, so a newcomer
+                  // must find "create" at once: a full button, not a small link.
+                  className={invite && mode === "in" ? "btn btn-quiet" : "btn-link"}
+                  onClick={switchMode}
+                >
+                  {mode === "in" ? (invite ? t.toSignUpInvite : t.toSignUp) : t.toSignIn}
                 </button>
               )}
             </>

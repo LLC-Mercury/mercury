@@ -28,7 +28,7 @@ const ru = {
   poweredBy: "Mercury",
   workspaceSettings: "Настройки пространства",
   inviteMembers: "Пригласить участников",
-  planChip: (plan: string, pct: number | null) => (pct === null ? `Тариф ${plan}` : `Тариф ${plan}, использовано ${pct}%`),
+  planChip: (plan: string, pct: number | null) => (pct === null ? `Тариф ${plan}: без ограничений` : `Тариф ${plan}, использовано ${pct}%`),
   planChipNone: "Тариф",
   // Home.
   greetNight: "Доброй ночи",
@@ -193,7 +193,7 @@ const en: typeof ru = {
   poweredBy: "Mercury",
   workspaceSettings: "Workspace settings",
   inviteMembers: "Invite members",
-  planChip: (plan: string, pct: number | null) => (pct === null ? `Plan ${plan}` : `Plan ${plan}, ${pct}% used`),
+  planChip: (plan: string, pct: number | null) => (pct === null ? `Plan ${plan}: no limits` : `Plan ${plan}, ${pct}% used`),
   planChipNone: "Plan",
   greetNight: "Good night",
   greetMorning: "Good morning",

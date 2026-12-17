@@ -42,6 +42,8 @@ export function PlanChip({ orbit }: { orbit: Orbit }) {
   const pct = share === null ? null : Math.round(share * 100);
   const name = view.plan?.name ?? st.planChipNone;
   const label = st.planChip(name, pct);
+  // The number in the ring says what it is: the percent of the tightest limit, or the infinity sign when nothing is limited.
+  const mark = pct === null ? "∞" : String(pct);
   const r = 12;
   const c = 2 * Math.PI * r;
   return (
@@ -61,6 +63,9 @@ export function PlanChip({ orbit }: { orbit: Orbit }) {
             transform="rotate(-90 16 16)"
           />
         )}
+        <text x="16" y="16" textAnchor="middle" dominantBaseline="central" className="plan-chip-mark" data-small={mark.length > 2 || undefined}>
+          {mark}
+        </text>
       </svg>
       <span className="plan-chip-name">{name}</span>
     </button>
