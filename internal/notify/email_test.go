@@ -44,7 +44,10 @@ type fakeMail struct {
 	TLS      bool
 }
 
-func newFakeSMTP(t *testing.T, ln net.Listener) *fakeSMTP {
+// newFakeSMTP starts the server. The options configure it before the accept
+// loop starts, so serve never reads a field a test writes later (the fields
+// are read without a lock).
+func newFakeSMTP(t *testing.T, ln net.Listener, opts ...func(*fakeSMTP)) *fakeSMTP {
 	t.Helper()
 	if ln == nil {
 		var err error
@@ -54,6 +57,9 @@ func newFakeSMTP(t *testing.T, ln net.Listener) *fakeSMTP {
 		}
 	}
 	f := &fakeSMTP{t: t, ln: ln}
+	for _, o := range opts {
+		o(f)
+	}
 	t.Cleanup(func() { ln.Close() })
 	go func() {
 		for {
@@ -65,6 +71,11 @@ func newFakeSMTP(t *testing.T, ln net.Listener) *fakeSMTP {
 		}
 	}()
 	return f
+}
+
+// withAuth makes the server require AUTH PLAIN with this login.
+func withAuth(user, pass string) func(*fakeSMTP) {
+	return func(f *fakeSMTP) { f.user, f.pass = user, pass }
 }
 
 func (f *fakeSMTP) port() int { return f.ln.Addr().(*net.TCPAddr).Port }
@@ -223,8 +234,7 @@ func code(err error) string {
 }
 
 func TestEmailPlainOnLoopbackWithAuth(t *testing.T) {
-	f := newFakeSMTP(t, nil)
-	f.user, f.pass = "bot", "s3cret"
+	f := newFakeSMTP(t, nil, withAuth("bot", "s3cret"))
 	s := emailService(SMTP{Host: "127.0.0.1", Port: f.port(), User: "bot", Password: "s3cret", From: "Mercury <bot@example.com>", TLS: TLSNone})
 	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
@@ -297,8 +307,7 @@ func TestEmailPlainOnLoopbackWithAuth(t *testing.T) {
 }
 
 func TestEmailWrongPassword(t *testing.T) {
-	f := newFakeSMTP(t, nil)
-	f.user, f.pass = "bot", "right"
+	f := newFakeSMTP(t, nil, withAuth("bot", "right"))
 	s := emailService(SMTP{Host: "127.0.0.1", Port: f.port(), User: "bot", Password: "wrong", From: "bot@example.com", TLS: TLSNone})
 	err := s.Send(context.Background(), Message{Email: []string{"a@example.com"}, Subject: "x"}).Email
 	if code(err) != CodeEmailAuth {
@@ -311,9 +320,9 @@ func TestEmailWrongPassword(t *testing.T) {
 
 func TestEmailStartTLS(t *testing.T) {
 	cert, pool := selfSigned(t)
-	f := newFakeSMTP(t, nil)
-	f.user, f.pass = "bot", "pw"
-	f.startTLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	f := newFakeSMTP(t, nil, withAuth("bot", "pw"), func(f *fakeSMTP) {
+		f.startTLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	})
 	cfg := SMTP{Host: "127.0.0.1", Port: f.port(), User: "bot", Password: "pw", From: "bot@example.com", TLS: TLSStartTLS, RootCAs: pool}
 	if err := emailService(cfg).Send(context.Background(), Message{Email: []string{"a@example.com"}, Subject: "hi"}).Email; err != nil {
 		t.Fatal(err)
@@ -332,8 +341,7 @@ func TestEmailStartTLS(t *testing.T) {
 
 	// A server without STARTTLS is refused in starttls mode, and the
 	// password is not sent in the clear.
-	plain := newFakeSMTP(t, nil)
-	plain.user, plain.pass = "bot", "pw"
+	plain := newFakeSMTP(t, nil, withAuth("bot", "pw"))
 	cfg = SMTP{Host: "127.0.0.1", Port: plain.port(), User: "bot", Password: "pw", From: "bot@example.com", TLS: TLSStartTLS}
 	err = emailService(cfg).Send(context.Background(), Message{Email: []string{"a@example.com"}, Subject: "hi"}).Email
 	if code(err) != CodeEmailUnreachable || plain.logins() != 0 {
