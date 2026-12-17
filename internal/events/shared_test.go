@@ -145,7 +145,17 @@ func TestLateStarterSkipsOldRows(t *testing.T) {
 	db, _ := sharedDB(t)
 	a := newShared(t, db, DBOptions{})
 	a.Publish("t", "old", nil)
-	time.Sleep(100 * time.Millisecond)
+	// The writer inserts in the background: wait for the row, not a fixed time.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		var n int
+		_ = db.R.QueryRow(`SELECT COUNT(*) FROM bus_events`).Scan(&n)
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the old row was never written")
+		}
+	}
 	b := newShared(t, db, DBOptions{})
 	s := b.Subscribe("t", 0)
 	defer s.Close()

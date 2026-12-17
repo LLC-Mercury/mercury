@@ -18,10 +18,14 @@ COPY internal/ internal/
 COPY --from=web /src/internal/web/dist/ internal/web/dist/
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/mercury ./cmd/mercury
+# An empty data directory for the final stage: distroless has no shell to create it there.
+RUN mkdir -p /out/data
 
 # cc, not static: the managed Python (docs/python.md) is a glibc build and needs libc, libm and libstdc++ (numpy and friends).
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /out/mercury /mercury
+# Owned by nonroot before VOLUME: a new named volume copies this ownership, so the server can write /data.
+COPY --from=build --chown=65532:65532 /out/data /data
 ENV MERCURY_DATA_DIR=/data MERCURY_ADDR=:8080
 VOLUME ["/data"]
 EXPOSE 8080

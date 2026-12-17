@@ -48,6 +48,8 @@ curl -fsS http://127.0.0.1:8080/readyz
 
 Без PostgreSQL, на SQLite: запустите только сервис `mercury`, уберите `MERCURY_DB` и `depends_on`. Папка данных `/data` — том `mercury-data`.
 
+Mercury в контейнере работает не от root, а от пользователя с UID 65532. Именованный том `mercury-data` получает нужного владельца сам. Если вместо тома подключаете папку с сервера, отдайте её этому пользователю: `sudo chown -R 65532:65532 /путь/к/папке`.
+
 ## Способ 2. Один бинарник под systemd
 
 1. Скачайте или соберите бинарник (`CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o mercury ./cmd/mercury`) и положите его в `/usr/local/bin/mercury`.
@@ -263,6 +265,7 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env logs -f mercu
 | `403 bad_origin` при входе | прокси подменяет `Host`, или `MERCURY_PUBLIC_URL` не совпадает с адресом в браузере |
 | после входа сразу выкидывает | `MERCURY_PUBLIC_URL` с `https://`, а открыли по `http://` (куки `Secure` не сохраняются) |
 | консоль не обновляется сама, ответы приходят целиком в конце | прокси буферизует потоки (nginx: `proxy_buffering off`) |
+| `mkdir /data/...: permission denied` | папка данных подключена с сервера и принадлежит root: `sudo chown -R 65532:65532 <папка>` |
 | контейнер `unhealthy` | `docker compose logs mercury`; чаще всего неверный `MERCURY_MASTER_KEY` или пароль базы |
 | `could not resize shared memory segment` | у PostgreSQL мало `/dev/shm`: нужен `shm_size: 1gb` |
 | процесс Python не стартует под systemd | что-то из защиты закрывает папку данных: проверьте `ReadWritePaths` и права на `/var/lib/mercury` |
