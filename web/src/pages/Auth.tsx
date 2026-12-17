@@ -37,6 +37,13 @@ export function Auth(props: { onSignedIn: (a: Account) => void; allowSignup: boo
     const f = new FormData(e.currentTarget);
     const email = String(f.get("email") ?? "");
     const password = String(f.get("password") ?? "");
+    // An empty field is told here, not by a round trip that answers "wrong email or password".
+    const empty = !email.trim() ? "email" : !password ? "password" : null;
+    if (mode === "in" && empty) {
+      const field = (t.fields as Record<string, string>)[empty] ?? empty;
+      setError({ text: `${t.errors.validation} «${field}»: ${t.reasons.required}.`, field: empty });
+      return;
+    }
     setBusy(true);
     setError(null);
     try {

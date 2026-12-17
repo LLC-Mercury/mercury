@@ -159,7 +159,7 @@ const en: typeof ru = {
   paid: "Stripe subscription",
   more: "Show more",
   noOrbits: "Nothing found.",
-  usage: (m, a, mb, spend, runs) => `${m} members, ${a} apps, ${mb} MB, ${spend}, ${runs} answers`,
+  usage: (m, a, mb, spend, runs) => `${m} ${m === 1 ? "member" : "members"}, ${a} ${a === 1 ? "app" : "apps"}, ${mb} MB, ${spend}, ${runs} ${runs === 1 ? "answer" : "answers"}`,
   saved: "Saved.",
   back: "Back to orbits",
 };

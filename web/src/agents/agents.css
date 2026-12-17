@@ -499,3 +499,14 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* A phone: the back link and the icon take a row, the name gets the whole next one. */
+@media (max-width: 600px) {
+  .agent-head-name {
+    flex-wrap: wrap;
+  }
+
+  .agent-head-name .studio-name {
+    flex-basis: 100%;
+  }
+}
