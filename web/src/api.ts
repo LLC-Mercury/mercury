@@ -633,7 +633,12 @@ export function refresh(): Promise<Account | null> {
       accessToken = null;
       return null;
     }
-    const res = await raw("POST", "/api/v1/auth/refresh", {}, { "X-CSRF-Token": csrfToken() });
+    let res = await raw("POST", "/api/v1/auth/refresh", {}, { "X-CSRF-Token": csrfToken() });
+    // A 429 means "slow down", not "signed out": wait and try again before giving up.
+    for (let wait = 1000; res.status === 429 && wait <= 4000; wait *= 2) {
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      res = await raw("POST", "/api/v1/auth/refresh", {}, { "X-CSRF-Token": csrfToken() });
+    }
     if (!res.ok) {
       accessToken = null;
       return null;
