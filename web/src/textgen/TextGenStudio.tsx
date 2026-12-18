@@ -1,3 +1,4 @@
+import { flushDraft } from "../components/flushDraft";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, api, type Assistant, type Orbit, type Provider } from "../api";
 import { VarEditor } from "../components/VarEditor";
@@ -78,35 +79,27 @@ export function TextGenStudio(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orbit.id, appId]);
 
-  const flush = useCallback(async () => {
+  const flush = useCallback(() => {
     window.clearTimeout(timer.current);
-    if (inflight.current) await inflight.current;
-    if (!dirty.current || !draftRef.current) return;
-    dirty.current = false;
-    const d = draftRef.current;
-    setSave({ kind: "saving" });
-    inflight.current = textGenApi
-      .update(orbit.id, appId, d.name, d.config)
-      .then(
-        (a) => {
-          setApp(a);
-          setSave(dirty.current ? { kind: "saving" } : { kind: "saved" });
-        },
-        (e) => setSave({ kind: "error", text: errorText(t, e), field: e instanceof ApiError ? e.field : undefined }),
-      )
-      .finally(() => {
-        inflight.current = null;
-      });
-    await inflight.current;
+    return flushDraft(draftRef, dirty, inflight, async (d) => {
+      setSave({ kind: "saving" });
+      try {
+        setApp(await textGenApi.update(orbit.id, appId, d.name, d.config));
+        setSave(dirty.current ? { kind: "saving" } : { kind: "saved" });
+      } catch (e) {
+        setSave({ kind: "error", text: errorText(t, e), field: e instanceof ApiError ? e.field : undefined });
+        throw e;
+      }
+    });
   }, [orbit.id, appId, t]);
-  useEffect(() => () => void flush(), [flush]);
+  useEffect(() => () => void flush().catch(() => undefined), [flush]);
 
   const update = (fn: (d: Draft) => Draft) => {
     setDraft((d) => (d ? fn(d) : d));
     dirty.current = true;
     setSave({ kind: "saving" });
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void flush(), 600);
+    timer.current = window.setTimeout(() => void flush().catch(() => undefined), 600);
   };
   const setConfig = (patch: Partial<TextGenConfig>) => update((d) => ({ ...d, config: { ...d.config, ...patch } }));
   const setProfile = (patch: Partial<NonNullable<TextGenConfig["profile"]>>) => setConfig({ profile: { ...draft?.config.profile, ...patch } });
@@ -153,8 +146,8 @@ export function TextGenStudio(props: {
   async function publish() {
     setPublishing(true);
     try {
-      await flush();
-      adopt((await api.publish(orbit.id, appId)) as unknown as TextGenApp);
+      if (!(await flush().then(() => true, () => false))) return;
+      setApp((await api.publish(orbit.id, appId)) as unknown as TextGenApp);
     } catch (e) {
       setSave({ kind: "error", text: errorText(t, e) });
     } finally {
@@ -187,7 +180,7 @@ export function TextGenStudio(props: {
     <main className="studio agent-studio textgen-studio">
       <header className="studio-head">
         <div className="agent-head-name">
-          <Link className="btn-text agent-back" to={textGenPath(orbit.id)} onClick={() => void flush()}>
+          <Link className="btn-text agent-back" to={textGenPath(orbit.id)} onClick={() => void flush().catch(() => undefined)}>
             ← {x.back}
           </Link>
           <span className="agent-icon" aria-hidden="true">
@@ -212,7 +205,7 @@ export function TextGenStudio(props: {
             {status}
           </span>
           {canEdit && (
-            <button className="btn btn-primary" title={x.publishHint} disabled={publishing || !ready || !c.prompt.trim() || (live && save.kind !== "saving")} onClick={publish}>
+            <button className="btn btn-primary" title={x.publishHint} disabled={publishing || !ready || !c.prompt.trim() || (live && (save.kind === "idle" || save.kind === "saved"))} onClick={publish}>
               {publishing ? x.publishing : x.publish}
             </button>
           )}

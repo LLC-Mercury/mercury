@@ -1,3 +1,4 @@
+import { flushDraft } from "../components/flushDraft";
 import { m } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -94,42 +95,29 @@ export function AssistantStudio(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orbit.id, assistantId]);
 
-  const flush = useCallback(async () => {
+  const flush = useCallback(() => {
     window.clearTimeout(timer.current);
-    if (inflight.current) await inflight.current;
-    if (!dirty.current || !draftRef.current) return;
-    dirty.current = false;
-    const d = draftRef.current;
-    setSave({ kind: "saving" });
-    inflight.current = api
-      .updateAssistant(orbit.id, assistantId, d.name, d.config)
-      .then(
-        (a) => {
-          setAssistant(a);
-          setSave(dirty.current ? { kind: "saving" } : { kind: "saved" });
-        },
-        (e) =>
-          setSave({
-            kind: "error",
-            text: errorText(t, e),
-            field: e instanceof ApiError ? e.field : undefined,
-          }),
-      )
-      .finally(() => {
-        inflight.current = null;
-      });
-    await inflight.current;
+    return flushDraft(draftRef, dirty, inflight, async (d) => {
+      setSave({ kind: "saving" });
+      try {
+        setAssistant(await api.updateAssistant(orbit.id, assistantId, d.name, d.config));
+        setSave(dirty.current ? { kind: "saving" } : { kind: "saved" });
+      } catch (e) {
+        setSave({ kind: "error", text: errorText(t, e), field: e instanceof ApiError ? e.field : undefined });
+        throw e;
+      }
+    });
   }, [orbit.id, assistantId, t]);
 
   // Save shortly after the last change, and before leaving.
-  useEffect(() => () => void flush(), [flush]);
+  useEffect(() => () => void flush().catch(() => undefined), [flush]);
 
   const update = (fn: (d: Draft) => Draft) => {
     setDraft((d) => (d ? fn(d) : d));
     dirty.current = true;
     setSave({ kind: "saving" });
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void flush(), 600);
+    timer.current = window.setTimeout(() => void flush().catch(() => undefined), 600);
   };
   const setConfig = (patch: Partial<AssistantConfig>) =>
     update((d) => ({ ...d, config: { ...d.config, ...patch } }));
@@ -199,7 +187,7 @@ export function AssistantStudio(props: {
   async function publish() {
     setPublishing(true);
     try {
-      await flush();
+      if (!(await flush().then(() => true, () => false))) return;
       setAssistant(await api.publish(orbit.id, assistantId));
     } catch (e) {
       setSave({ kind: "error", text: errorText(t, e) });
@@ -248,7 +236,7 @@ export function AssistantStudio(props: {
                 ? {
                     label: publishing ? t.publishing : t.publish,
                     title: t.publishHint,
-                    disabled: publishing || !ready || (Boolean(assistant.live) && !assistant.changed && save.kind !== "saving"),
+                    disabled: publishing || !ready || (Boolean(assistant.live) && !assistant.changed && (save.kind === "idle" || save.kind === "saved")),
                     onClick: publish,
                   }
                 : undefined

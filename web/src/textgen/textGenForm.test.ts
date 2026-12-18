@@ -103,6 +103,9 @@ test("a batch CSV is refused for the same reasons as on the server", () => {
   assert.equal(reason("product,PRODUCT\na,b"), "duplicate_column");
   assert.equal(reason("product\n"), "no_rows");
   assert.equal(reason('product\n"open'), "bad_csv");
+  assert.equal(reason('product\n"example"x'), "bad_csv");
+  assert.equal(reason("product\nvalue\0"), "bad_csv");
+  assert.equal(reason("product\n" + ("я".repeat(1400) + "\n").repeat(200)), "too_large");
   const rows200 = "product\n" + "x\n".repeat(200);
   assert.equal(reason(rows200), "ok");
   assert.equal(reason(rows200 + "x\n"), "too_many_rows");

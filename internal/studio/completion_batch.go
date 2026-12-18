@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -30,7 +31,9 @@ const (
 	// MaxBatchCSV is the most bytes of CSV a batch is made from.
 	MaxBatchCSV = 512 << 10
 	// batchWorkers is how many rows of one batch run at the same time.
-	batchWorkers = 3
+	batchWorkers       = 3
+	batchHeartbeat     = 2 * time.Second
+	batchLeaseDuration = 30 * time.Second
 	// maxRunningBatches is how many batches this process runs at once; more
 	// wait for the caller to try again.
 	maxRunningBatches = 16
@@ -71,6 +74,8 @@ type Batch struct {
 	Columns    []string   `json:"columns"`
 	CreatedAt  time.Time  `json:"created_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	runToken   string
+	leaseUntil int64
 }
 
 // BatchRow is one row of a batch. Answer is cut to a short excerpt in the
@@ -93,19 +98,24 @@ type BatchProgress struct {
 // batchRegistry knows the batches running in this process.
 type batchRegistry struct {
 	mu      sync.Mutex
-	running map[string]context.CancelFunc
+	running map[string]batchRun
 }
 
-func (r *batchRegistry) add(id string, cancel context.CancelFunc) bool {
+type batchRun struct {
+	token  string
+	cancel context.CancelFunc
+}
+
+func (r *batchRegistry) add(id, token string, cancel context.CancelFunc) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.running) >= maxRunningBatches {
+	if _, exists := r.running[id]; exists || len(r.running) >= maxRunningBatches {
 		return false
 	}
 	if r.running == nil {
-		r.running = map[string]context.CancelFunc{}
+		r.running = map[string]batchRun{}
 	}
-	r.running[id] = cancel
+	r.running[id] = batchRun{token, cancel}
 	return true
 }
 
@@ -115,21 +125,13 @@ func (r *batchRegistry) remove(id string) {
 	r.mu.Unlock()
 }
 
-func (r *batchRegistry) cancel(id string) bool {
+func (r *batchRegistry) cancel(id, token string) {
 	r.mu.Lock()
-	c, ok := r.running[id]
+	run := r.running[id]
 	r.mu.Unlock()
-	if ok {
-		c()
+	if run.token == token && run.cancel != nil {
+		run.cancel()
 	}
-	return ok
-}
-
-func (r *batchRegistry) has(id string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	_, ok := r.running[id]
-	return ok
 }
 
 // ---- CSV ----
@@ -362,28 +364,33 @@ func (s *Service) consoleSubject(ctx context.Context, orbitID, actor, assistantI
 
 // ---- starting, running ----
 
-// runningCount counts the subject's batches that are really running: a batch
-// that a restart cut off does not block the next one.
-func (s *Service) runningCount(ctx context.Context, sub *batchSubject) (int, error) {
+func batchRunScope(sub *batchSubject) (string, []any) {
+	if sub.keyID != "" {
+		return `assistant_id = ? AND key_id = ? AND status = ?`, []any{sub.rt.assistantID, sub.keyID, BatchRunning}
+	}
+	return `assistant_id = ? AND end_user = ? AND status = ?`, []any{sub.rt.assistantID, sub.endUser, BatchRunning}
+}
+
+// Lock the assistant row so concurrent starts and resumes on any instance
+// check the same batch limit before either can claim a slot.
+func claimBatchSlot(ctx context.Context, tx *sql.Tx, sub *batchSubject) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE assistants SET updated_at = updated_at WHERE id = ?`, sub.rt.assistantID); err != nil {
+		return err
+	}
+	where, args := batchRunScope(sub)
 	var n int
-	var err error
-	if sub.keyID != "" {
-		err = s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM completion_batches WHERE assistant_id = ? AND key_id = ? AND status = ?`,
-			sub.rt.assistantID, sub.keyID, BatchRunning).Scan(&n)
-	} else {
-		err = s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM completion_batches WHERE assistant_id = ? AND end_user = ? AND status = ?`,
-			sub.rt.assistantID, sub.endUser, BatchRunning).Scan(&n)
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM completion_batches WHERE `+where, args...).Scan(&n); err != nil { //nolint:gosec // only fixed SQL and placeholders are concatenated
+		return err
 	}
-	if err != nil || n == 0 {
-		return 0, err
+	if n > 0 {
+		return ErrBatchBusy
 	}
-	var where string
-	var args []any
-	if sub.keyID != "" {
-		where, args = `assistant_id = ? AND key_id = ? AND status = ?`, []any{sub.rt.assistantID, sub.keyID, BatchRunning}
-	} else {
-		where, args = `assistant_id = ? AND end_user = ? AND status = ?`, []any{sub.rt.assistantID, sub.endUser, BatchRunning}
-	}
+	return nil
+}
+
+// runningCount recovers expired runs before checking whether a batch can start.
+func (s *Service) runningCount(ctx context.Context, sub *batchSubject) (int, error) {
+	where, args := batchRunScope(sub)
 	rows, err := s.db.R.QueryContext(ctx, `SELECT `+batchColumns+` FROM completion_batches WHERE `+where, args...) //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
 	if err != nil {
 		return 0, err
@@ -401,9 +408,11 @@ func (s *Service) runningCount(ctx context.Context, sub *batchSubject) (int, err
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
-	n = 0
+	n := 0
 	for i := range list {
-		s.settleBatch(ctx, &list[i])
+		if err := s.settleBatch(ctx, &list[i]); err != nil {
+			return 0, err
+		}
 		if list[i].Status == BatchRunning {
 			n++
 		}
@@ -440,9 +449,9 @@ func (s *Service) startBatch(ctx context.Context, sub *batchSubject, fileName st
 		return nil, ErrBatchBusy
 	}
 
-	id := newID()
+	id, token := newID(), newID()
 	bctx, cancel := context.WithCancel(context.Background())
-	if !s.batches.add(id, cancel) {
+	if !s.batches.add(id, token, cancel) {
 		cancel()
 		return nil, ErrBatchBusy
 	}
@@ -451,12 +460,15 @@ func (s *Service) startBatch(ctx context.Context, sub *batchSubject, fileName st
 	b := &BatchProgress{Batch: Batch{ID: id, Status: BatchRunning, FileName: truncateRunes(fileName, 200), Total: len(rows), Columns: columns, CreatedAt: now}}
 	pending := make([]int, 0, len(rows))
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		if err := claimBatchSlot(ctx, tx, sub); err != nil {
+			return err
+		}
 		// The transaction may run again after a serialization conflict: start
 		// every attempt from nothing, or the counts and rows would double.
 		b.Done, b.Failed, b.Rows = 0, 0, nil
 		pending = pending[:0]
-		if _, err := tx.ExecContext(ctx, `INSERT INTO completion_batches(id, orbit_id, assistant_id, end_user, key_id, source, file_name, status, total, done, failed, columns_json, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`, id, rt.orbitID, rt.assistantID, sub.endUser, sub.keyID, o.source, b.FileName, BatchRunning, len(rows), string(colsJSON), now.UnixMilli()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO completion_batches(id, orbit_id, assistant_id, end_user, key_id, source, file_name, status, total, done, failed, columns_json, created_at, run_token, lease_until)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`, id, rt.orbitID, rt.assistantID, sub.endUser, sub.keyID, o.source, b.FileName, BatchRunning, len(rows), string(colsJSON), now.UnixMilli(), token, time.Now().Add(batchLeaseDuration).UnixMilli()); err != nil {
 			return err
 		}
 		for i, row := range rows {
@@ -484,14 +496,15 @@ func (s *Service) startBatch(ctx context.Context, sub *batchSubject, fileName st
 		return nil, err
 	}
 	s.pruneBatches(ctx, rt.assistantID, sub.endUser)
-	go s.runBatch(bctx, cancel, rt, o, id, rows, pending)
+	go s.runBatch(bctx, cancel, rt, o, id, token, rows, pending)
 	return b, nil
 }
 
 // runBatch runs the rows with a few workers and records each result as it comes.
-func (s *Service) runBatch(ctx context.Context, cancel context.CancelFunc, rt runtime, o owner, id string, rows []map[string]string, pending []int) {
+func (s *Service) runBatch(ctx context.Context, cancel context.CancelFunc, rt runtime, o owner, id, token string, rows []map[string]string, pending []int) {
 	defer cancel()
 	defer s.batches.remove(id)
+	go s.watchBatch(ctx, cancel, id, token)
 	work := make(chan int)
 	var wg sync.WaitGroup
 	for w := 0; w < min(batchWorkers, max(len(pending), 1)); w++ {
@@ -499,7 +512,7 @@ func (s *Service) runBatch(ctx context.Context, cancel context.CancelFunc, rt ru
 		go func() {
 			defer wg.Done()
 			for i := range work {
-				s.runBatchRow(ctx, rt, o, id, i, rows[i])
+				s.runBatchRow(ctx, rt, o, id, token, i, rows[i])
 			}
 		}()
 	}
@@ -514,28 +527,81 @@ feed:
 	close(work)
 	wg.Wait()
 
-	// Whatever never started was stopped.
+	// Finish the batch and its outstanding rows together. A failed row write is
+	// recoverable via resume instead of leaving a completed batch with missing rows.
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer stop()
-	res, err := s.db.W.ExecContext(save, `UPDATE completion_batch_rows SET status = ? WHERE batch_id = ? AND status = ?`, RowStopped, id, RowPending)
-	skipped := int64(0)
-	if err == nil {
-		skipped, _ = res.RowsAffected()
+	err := s.db.TxCommitted(save, func(tx *sql.Tx) error {
+		status := BatchDone
+		if ctx.Err() != nil {
+			status = BatchStopped
+		}
+		res, err := tx.ExecContext(save, `UPDATE completion_batches
+			SET status = CASE WHEN stop_requested = 1 THEN ? WHEN ? = ? AND done < total THEN ? ELSE ? END,
+			    finished_at = ?, run_token = '', lease_until = 0
+			WHERE id = ? AND status = ? AND run_token = ?`,
+			BatchStopped, status, BatchDone, BatchInterrupted, status, s.now().UnixMilli(), id, BatchRunning, token)
+		if ok, err := batchUpdated(res, err); !ok || err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(save, `UPDATE completion_batch_rows SET status = ? WHERE batch_id = ? AND status IN (?, ?)`, RowStopped, id, RowPending, RowRunning)
+		return err
+	})
+	if err != nil {
+		slog.Error("could not finish completion batch", "batch", id, "err", err)
 	}
-	status := BatchDone
-	if ctx.Err() != nil || skipped > 0 {
-		status = BatchStopped
-	}
-	_, _ = s.db.W.ExecContext(save, `UPDATE completion_batches SET status = ?, finished_at = ? WHERE id = ?`, status, s.now().UnixMilli(), id)
 }
 
-func (s *Service) runBatchRow(ctx context.Context, rt runtime, o owner, id string, idx int, inputs map[string]string) {
-	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer stop()
-	if ctx.Err() != nil {
+func (s *Service) watchBatch(ctx context.Context, cancel context.CancelFunc, id, token string) {
+	ticker := time.NewTicker(batchHeartbeat)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			now := time.Now()
+			check, stop := context.WithTimeout(ctx, batchHeartbeat)
+			var requested int
+			err := s.db.W.QueryRowContext(check, `UPDATE completion_batches SET lease_until = ?
+				WHERE id = ? AND status = ? AND run_token = ? AND lease_until > ? RETURNING stop_requested`,
+				now.Add(batchLeaseDuration).UnixMilli(), id, BatchRunning, token, now.UnixMilli()).Scan(&requested)
+			stop()
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && requested != 0) {
+				cancel()
+				return
+			}
+		}
+	}
+}
+
+func batchUpdated(result sql.Result, err error) (bool, error) {
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n != 0, err
+}
+
+func (s *Service) runBatchRow(ctx context.Context, rt runtime, o owner, id, token string, idx int, inputs map[string]string) {
+	start, stop := context.WithTimeout(ctx, 10*time.Second)
+	var started bool
+	err := s.db.TxCommitted(start, func(tx *sql.Tx) error {
+		locked, err := tx.ExecContext(start, `UPDATE completion_batches SET lease_until = lease_until
+			WHERE id = ? AND status = ? AND run_token = ? AND stop_requested = 0`, id, BatchRunning, token)
+		started, err = batchUpdated(locked, err)
+		if !started || err != nil {
+			return err
+		}
+		returned, err := tx.ExecContext(start, `UPDATE completion_batch_rows SET status = ? WHERE batch_id = ? AND idx = ? AND status = ?`,
+			RowRunning, id, idx, RowPending)
+		started, err = batchUpdated(returned, err)
+		return err
+	})
+	stop()
+	if err != nil || !started {
 		return
 	}
-	_, _ = s.db.W.ExecContext(save, `UPDATE completion_batch_rows SET status = ? WHERE batch_id = ? AND idx = ?`, RowRunning, id, idx)
 	res, err := s.run(ctx, rt, o, ChatInput{Inputs: inputs}, func(string, string) error { return nil }, func(string) error { return nil })
 	status, answer, msg, msgID := RowDone, "", "", ""
 	if res != nil {
@@ -565,9 +631,22 @@ func (s *Service) runBatchRow(ctx context.Context, rt runtime, o owner, id strin
 	if status == RowStopped {
 		finished = 0
 	}
-	_, _ = s.db.W.ExecContext(save, `UPDATE completion_batch_rows SET status = ?, answer = ?, error = ?, message_id = ? WHERE batch_id = ? AND idx = ?`,
-		status, answer, msg, msgID, id, idx)
-	_, _ = s.db.W.ExecContext(save, `UPDATE completion_batches SET done = done + ?, failed = failed + ? WHERE id = ?`, finished, failed, id)
+	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer stop()
+	err = s.db.TxCommitted(save, func(tx *sql.Tx) error {
+		// Lock the owning batch before recording either the answer or its counters.
+		updated, err := tx.ExecContext(save, `UPDATE completion_batches SET done = done + ?, failed = failed + ?
+			WHERE id = ? AND status = ? AND run_token = ?`, finished, failed, id, BatchRunning, token)
+		if ok, err := batchUpdated(updated, err); !ok || err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(save, `UPDATE completion_batch_rows SET status = ?, answer = ?, error = ?, message_id = ? WHERE batch_id = ? AND idx = ?`,
+			status, answer, msg, msgID, id, idx)
+		return err
+	})
+	if err != nil {
+		slog.Error("could not save completion batch row", "batch", id, "row", idx, "err", err)
+	}
 }
 
 // batchErrorText is what a row records about its failure: a code, never the
@@ -598,7 +677,7 @@ func (s *Service) scanBatch(r scanner) (*Batch, error) {
 	var cols string
 	var created int64
 	var finished *int64
-	if err := r.Scan(&b.ID, &b.Status, &b.FileName, &b.Total, &b.Done, &b.Failed, &cols, &created, &finished); err != nil {
+	if err := r.Scan(&b.ID, &b.Status, &b.FileName, &b.Total, &b.Done, &b.Failed, &cols, &created, &finished, &b.runToken, &b.leaseUntil); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(cols), &b.Columns)
@@ -613,26 +692,32 @@ func (s *Service) scanBatch(r scanner) (*Batch, error) {
 	return &b, nil
 }
 
-const batchColumns = `id, status, file_name, total, done, failed, columns_json, created_at, finished_at`
+const batchColumns = `id, status, file_name, total, done, failed, columns_json, created_at, finished_at, run_token, lease_until`
 
-// settleBatch marks a batch that claims to run but is not running in this
-// process (the server was restarted) as interrupted. Its unfinished rows are
-// marked stopped; "run the rest" picks them up again.
-func (s *Service) settleBatch(ctx context.Context, b *Batch) {
-	if b.Status != BatchRunning || s.batches.has(b.ID) {
-		return
+// An expired run can be recovered by any API instance. The conditional update
+// protects a concurrent heartbeat, finish, or new run of the same batch.
+func (s *Service) settleBatch(ctx context.Context, b *Batch) error {
+	now := time.Now().UnixMilli()
+	if b.Status != BatchRunning || b.leaseUntil > now {
+		return nil
 	}
-	// The run leaves the registry only after it has saved its final status,
-	// so a batch that just finished may be read as running a moment before:
-	// look again before calling it interrupted.
-	if fresh, err := s.scanBatch(s.db.R.QueryRowContext(ctx, `SELECT `+batchColumns+` FROM completion_batches WHERE id = ?`, b.ID)); err == nil && fresh.Status != BatchRunning {
+	err := s.db.TxCommitted(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE completion_batches SET status = ?, finished_at = ?, run_token = '', lease_until = 0
+			WHERE id = ? AND status = ? AND lease_until <= ?`, BatchInterrupted, s.now().UnixMilli(), b.ID, BatchRunning, now)
+		if ok, err := batchUpdated(res, err); !ok || err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE completion_batch_rows SET status = ? WHERE batch_id = ? AND status IN (?, ?)`, RowStopped, b.ID, RowPending, RowRunning)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	fresh, err := s.scanBatch(s.db.R.QueryRowContext(ctx, `SELECT `+batchColumns+` FROM completion_batches WHERE id = ?`, b.ID))
+	if err == nil {
 		*b = *fresh
-		return
 	}
-	now := s.now()
-	_, _ = s.db.W.ExecContext(ctx, `UPDATE completion_batch_rows SET status = ? WHERE batch_id = ? AND status IN (?, ?)`, RowStopped, b.ID, RowPending, RowRunning)
-	_, _ = s.db.W.ExecContext(ctx, `UPDATE completion_batches SET status = ?, finished_at = ? WHERE id = ? AND status = ?`, BatchInterrupted, now.UnixMilli(), b.ID, BatchRunning)
-	b.Status, b.FinishedAt = BatchInterrupted, &now
+	return notFound(err)
 }
 
 func (s *Service) listBatches(ctx context.Context, sub *batchSubject) ([]Batch, error) {
@@ -655,7 +740,9 @@ func (s *Service) listBatches(ctx context.Context, sub *batchSubject) ([]Batch, 
 		return nil, err
 	}
 	for i := range out {
-		s.settleBatch(ctx, &out[i])
+		if err := s.settleBatch(ctx, &out[i]); err != nil {
+			return nil, err
+		}
 	}
 	if out == nil {
 		out = []Batch{}
@@ -695,7 +782,9 @@ func (s *Service) getBatch(ctx context.Context, sub *batchSubject, id string, fu
 	if err != nil {
 		return nil, notFound(err)
 	}
-	s.settleBatch(ctx, b)
+	if err := s.settleBatch(ctx, b); err != nil {
+		return nil, err
+	}
 	rows, err := s.db.R.QueryContext(ctx, `SELECT idx, inputs_json, status, answer, error, message_id FROM completion_batch_rows WHERE batch_id = ? ORDER BY idx`, id)
 	if err != nil {
 		return nil, err
@@ -736,8 +825,14 @@ func (s *Service) stopBatch(ctx context.Context, sub *batchSubject, id string) e
 	if err != nil {
 		return err
 	}
-	s.batches.cancel(p.ID)
-	return nil
+	if p.Status != BatchRunning {
+		return nil
+	}
+	_, err = s.db.W.ExecContext(ctx, `UPDATE completion_batches SET stop_requested = 1 WHERE id = ? AND status = ? AND run_token = ?`, p.ID, BatchRunning, p.runToken)
+	if err == nil {
+		s.batches.cancel(p.ID, p.runToken)
+	}
+	return err
 }
 
 // ErrNothingToResume means a batch has no row left to run, or is still running.
@@ -777,8 +872,9 @@ func (s *Service) resumeBatch(ctx context.Context, sub *batchSubject, id string)
 	} else if n > 0 {
 		return nil, ErrBatchBusy
 	}
+	token := newID()
 	bctx, cancel := context.WithCancel(context.Background())
-	if !s.batches.add(id, cancel) {
+	if !s.batches.add(id, token, cancel) {
 		cancel()
 		return nil, ErrBatchBusy
 	}
@@ -786,8 +882,18 @@ func (s *Service) resumeBatch(ctx context.Context, sub *batchSubject, id string)
 	var pending []int
 	var done, failed int
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		if err := claimBatchSlot(ctx, tx, sub); err != nil {
+			return err
+		}
 		// Safe to run twice: every statement sets a state, and what is read back
 		// starts from nothing on each attempt.
+		claim, err := tx.ExecContext(ctx, `UPDATE completion_batches SET status = ?, finished_at = NULL, run_token = ?, lease_until = ?, stop_requested = 0
+			WHERE id = ? AND status IN (?, ?)`, BatchRunning, token, time.Now().Add(batchLeaseDuration).UnixMilli(), id, BatchInterrupted, BatchStopped)
+		if ok, err := batchUpdated(claim, err); err != nil {
+			return err
+		} else if !ok {
+			return ErrNothingToResume
+		}
 		pending, done, failed = pending[:0], 0, 0
 		for i := range rows {
 			rows[i] = nil
@@ -829,7 +935,7 @@ func (s *Service) resumeBatch(ctx context.Context, sub *batchSubject, id string)
 		if len(pending) == 0 {
 			return ErrNothingToResume
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE completion_batches SET status = ?, finished_at = NULL, done = ?, failed = ? WHERE id = ?`, BatchRunning, done, failed, id)
+		_, err = tx.ExecContext(ctx, `UPDATE completion_batches SET done = ?, failed = ? WHERE id = ?`, done, failed, id)
 		return err
 	})
 	if err != nil {
@@ -837,7 +943,7 @@ func (s *Service) resumeBatch(ctx context.Context, sub *batchSubject, id string)
 		s.batches.remove(id)
 		return nil, err
 	}
-	go s.runBatch(bctx, cancel, sub.rt, sub.o, id, rows, pending)
+	go s.runBatch(bctx, cancel, sub.rt, sub.o, id, token, rows, pending)
 	return s.getBatch(ctx, sub, id, false)
 }
 

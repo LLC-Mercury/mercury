@@ -1,3 +1,4 @@
+import { flushDraft } from "../components/flushDraft";
 import { m } from "motion/react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, api, consoleChat, type Assistant, type Orbit, type Provider } from "../api";
@@ -79,35 +80,27 @@ export function AgentStudio(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orbit.id, agentId]);
 
-  const flush = useCallback(async () => {
+  const flush = useCallback(() => {
     window.clearTimeout(timer.current);
-    if (inflight.current) await inflight.current;
-    if (!dirty.current || !draftRef.current) return;
-    dirty.current = false;
-    const d = draftRef.current;
-    setSave({ kind: "saving" });
-    inflight.current = agentsApi
-      .update(orbit.id, agentId, d.name, d.config)
-      .then(
-        (x) => {
-          setAgent(x);
-          setSave(dirty.current ? { kind: "saving" } : { kind: "saved" });
-        },
-        (e) => setSave({ kind: "error", text: errorText(t, e), field: e instanceof ApiError ? e.field : undefined }),
-      )
-      .finally(() => {
-        inflight.current = null;
-      });
-    await inflight.current;
+    return flushDraft(draftRef, dirty, inflight, async (d) => {
+      setSave({ kind: "saving" });
+      try {
+        setAgent(await agentsApi.update(orbit.id, agentId, d.name, d.config));
+        setSave(dirty.current ? { kind: "saving" } : { kind: "saved" });
+      } catch (e) {
+        setSave({ kind: "error", text: errorText(t, e), field: e instanceof ApiError ? e.field : undefined });
+        throw e;
+      }
+    });
   }, [orbit.id, agentId, t]);
-  useEffect(() => () => void flush(), [flush]);
+  useEffect(() => () => void flush().catch(() => undefined), [flush]);
 
   const update = (fn: (d: Draft) => Draft) => {
     setDraft((d) => (d ? fn(d) : d));
     dirty.current = true;
     setSave({ kind: "saving" });
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void flush(), 600);
+    timer.current = window.setTimeout(() => void flush().catch(() => undefined), 600);
   };
   const setConfig = (patch: Partial<AgentConfigFull>) => update((d) => ({ ...d, config: { ...d.config, ...patch } }));
   const setAgentCfg = (patch: Partial<NonNullable<AgentConfigFull["agent"]>>) =>
@@ -151,7 +144,7 @@ export function AgentStudio(props: {
   async function publish() {
     setPublishing(true);
     try {
-      await flush();
+      if (!(await flush().then(() => true, () => false))) return;
       adopt((await api.publish(orbit.id, agentId)) as unknown as AgentApp);
     } catch (e) {
       setSave({ kind: "error", text: errorText(t, e) });
@@ -178,7 +171,7 @@ export function AgentStudio(props: {
     <main className="studio agent-studio">
       <header className="studio-head">
         <div className="agent-head-name">
-          <Link className="btn-text agent-back" to={agentPath(orbit.id)} onClick={() => void flush()}>
+          <Link className="btn-text agent-back" to={agentPath(orbit.id)} onClick={() => void flush().catch(() => undefined)}>
             ← {a.back}
           </Link>
           <span className="agent-icon" aria-hidden="true">
@@ -206,7 +199,7 @@ export function AgentStudio(props: {
             <button
               className="btn btn-primary"
               title={a.publishHint}
-              disabled={publishing || !ready || (live && save.kind !== "saving")}
+              disabled={publishing || !ready || (live && (save.kind === "idle" || save.kind === "saved"))}
               onClick={publish}
             >
               {publishing ? a.publishing : a.publish}

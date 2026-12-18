@@ -93,7 +93,7 @@ export function templateCsv(specs: VarSpec[]): string {
 /** Splits CSV text into rows: quotes, doubled quotes, line breaks inside quotes; the separator is the commonest of , ; tab in the first line. */
 export function parseCsvRows(text: string): { rows: string[][]; badQuote: boolean } {
   text = text.replace(/^﻿/, "");
-  const first = text.slice(0, text.search(/\r?\n|$/));
+  const first = text.slice(0, text.search(/[\r\n]|$/));
   const count = (c: string) => first.split(c).length - 1;
   let sep = ",";
   for (const c of [";", "\t"]) if (count(c) > count(sep)) sep = c;
@@ -128,7 +128,10 @@ export function parseCsvRows(text: string): { rows: string[][]; badQuote: boolea
       row = [];
       cell = "";
       wasQuoted = false;
-    } else cell += c;
+    } else {
+      if (wasQuoted) badQuote = true;
+      cell += c;
+    }
   }
   if (quoted) badQuote = true;
   if (cell !== "" || row.length > 0) {
@@ -149,8 +152,9 @@ export type CsvResult =
  * required field without a default must have a column, 1 to 200 rows.
  */
 export function parseBatchCsv(specs: VarSpec[], text: string): CsvResult {
-  if ([...text].length > MAX_BATCH_BYTES) return { ok: false, reason: "too_large" };
+  if (new TextEncoder().encode(text).length > MAX_BATCH_BYTES) return { ok: false, reason: "too_large" };
   if (text.trim() === "") return { ok: false, reason: "empty" };
+  if (text.includes("\0")) return { ok: false, reason: "bad_csv" };
   const { rows: table, badQuote } = parseCsvRows(text);
   if (badQuote || table.length === 0) return { ok: false, reason: "bad_csv" };
   const by = new Map(specs.map((s) => [s.name.toLowerCase(), s.name]));

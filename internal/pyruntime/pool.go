@@ -160,7 +160,7 @@ func (pl *Pool) janitor() {
 			return
 		case <-t.C:
 			pl.mu.Lock()
-			if !pl.cold && len(pl.active) == 0 && time.Since(pl.lastUse) > pl.cfg.IdleRetire {
+			if !pl.cold && len(pl.slots) == 0 && pl.starting == 0 && time.Since(pl.lastUse) > pl.cfg.IdleRetire {
 				pl.cold = true
 				for _, p := range pl.spares {
 					p.discard()
@@ -210,6 +210,9 @@ func (pl *Pool) refill() {
 				return
 			}
 			p.idleAt = time.Now()
+			if len(pl.spares) == 0 {
+				pl.lastUse = p.idleAt
+			}
 			pl.spares = append(pl.spares, p)
 			pl.mu.Unlock()
 		}()

@@ -8,10 +8,12 @@ import (
 	"log/slog"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"mercury/internal/connector"
 	"mercury/internal/egress"
@@ -278,25 +280,34 @@ func TestPluginEndpointRateLimit(t *testing.T) {
 	cid := pe.install(t)
 	url := pe.enableEndpoint(t, cid, "info")["url"].(string)
 	path := url[len("http://localhost"):]
+	// Disable refills so WASM execution time cannot change the expected burst.
+	mux := http.NewServeMux()
+	mux.Handle("/x/{token}", pe.s.serveEndpoint(newRateLimiter(0, time.Minute, 20)))
+	call := func(method, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequest(method, path, nil))
+		return response
+	}
 	limited := 0
 	for i := 0; i < 26; i++ {
-		resp, _ := pe.raw(t, "GET", path, nil)
-		if resp.StatusCode == 429 {
+		resp := call("GET", path)
+		if resp.Code == 429 {
 			limited++
-			if resp.Header.Get("Retry-After") == "" {
+			if resp.Header().Get("Retry-After") == "" {
 				t.Fatal("no Retry-After")
 			}
-		} else if resp.StatusCode != 200 {
-			t.Fatalf("call %d: %d", i, resp.StatusCode)
+		} else if resp.Code != 200 {
+			t.Fatalf("call %d: %d", i, resp.Code)
 		}
 	}
-	if limited < 4 {
+	if limited != 6 {
 		t.Fatalf("only %d calls were limited", limited)
 	}
 	// Another endpoint has its own budget.
 	other := pe.enableEndpoint(t, cid, "echo")["url"].(string)
-	if resp, _ := pe.raw(t, "POST", other[len("http://localhost"):], nil); resp.StatusCode != 200 {
-		t.Fatalf("other endpoint: %d", resp.StatusCode)
+	if resp := call("POST", other[len("http://localhost"):]); resp.Code != 200 {
+		t.Fatalf("other endpoint: %d", resp.Code)
 	}
 }
 

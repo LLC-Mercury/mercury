@@ -451,7 +451,9 @@ func TestBatchFinishedWhileReadIsNotInterrupted(t *testing.T) {
 	e.db.W.Exec(`INSERT INTO completion_batch_rows(batch_id, idx, inputs_json, status) VALUES ('late', 0, '{"product":"a"}', 'done'), ('late', 1, '{"product":"b"}', 'stopped')`)
 	// The reader saw "running" before the run saved "stopped" and left the registry.
 	stale := &Batch{ID: "late", Status: BatchRunning}
-	e.svc.settleBatch(context.Background(), stale)
+	if err := e.svc.settleBatch(context.Background(), stale); err != nil {
+		t.Fatal(err)
+	}
 	if stale.Status != BatchStopped {
 		t.Fatalf("status %q, want stopped", stale.Status)
 	}
@@ -645,5 +647,58 @@ func TestConsoleBatchRunsTheDraft(t *testing.T) {
 	}
 	if _, err := e.svc.ConsoleStartBatch(ctx, e.orbit, viewer.Account.ID, a.ID, "c.csv", cols, rows); !errors.Is(err, identity.ErrForbidden) {
 		t.Fatalf("viewer start: %v", err)
+	}
+}
+
+func TestSlowBatchPersistsResult(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	_, v := textGen(t, e, "Slogan for {{product}}", []varspec.Spec{{Name: "product", Required: true}})
+	gate := make(chan struct{})
+	e.llm.mu.Lock()
+	e.llm.hold = gate
+	e.llm.mu.Unlock()
+	b, err := e.svc.StartBatch(ctx, v, "slow.csv", []string{"product"}, []map[string]string{{"product": "tea"}})
+	if err != nil {
+		close(gate)
+		t.Fatal(err)
+	}
+	time.Sleep(11 * time.Second)
+	close(gate)
+	p := waitBatch(t, e, v, b.ID, BatchDone)
+	if p.Done != 1 || p.Rows[0].Status != RowDone || p.Rows[0].Answer != "echo: Slogan for tea" {
+		t.Fatalf("progress: %+v, rows: %+v", p.Batch, p.Rows)
+	}
+}
+
+func TestBatchIsVisibleAndStoppableFromAnotherInstance(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	_, v := textGen(t, e, "Slogan for {{product}}", []varspec.Spec{{Name: "product", Required: true}})
+	gate := make(chan struct{})
+	defer close(gate)
+	e.llm.mu.Lock()
+	e.llm.hold = gate
+	e.llm.mu.Unlock()
+	rows := []map[string]string{{"product": "tea"}}
+	b, err := e.svc.StartBatch(ctx, v, "slow.csv", []string{"product"}, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = e.svc.AppStopBatch(ctx, v, b.ID) }()
+	other := New(e.db, e.svc.keys, e.ids, e.svc.client, nil)
+	p, err := other.AppBatch(ctx, v, b.ID, false)
+	if err != nil || p.Status != BatchRunning {
+		t.Fatalf("other API instance: %+v %v", p, err)
+	}
+	if _, err := other.StartBatch(ctx, v, "another.csv", []string{"product"}, rows); !errors.Is(err, ErrBatchBusy) {
+		t.Fatalf("second batch: %v", err)
+	}
+	if err := other.AppStopBatch(ctx, v, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	p = waitBatch(t, e, v, b.ID, BatchStopped)
+	if p.Rows[0].Status != RowStopped {
+		t.Fatalf("row: %+v", p.Rows[0])
 	}
 }
