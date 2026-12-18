@@ -14,7 +14,7 @@ import { initial, problems, specsOf, toInputs, type VarSpec } from "./vars";
 import css from "./widget.css?inline";
 
 const accentColor: Record<string, string> = {
-  mercury: "#2b3346",
+  mercury: "#234dc1",
   ocean: "#0e7490",
   forest: "#2f7d4f",
   amber: "#b45309",

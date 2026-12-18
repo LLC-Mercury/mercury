@@ -1,7 +1,7 @@
 import { m } from "motion/react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api";
-import { Droplet } from "../components/Droplet";
+import { MercuryMark } from "../components/MercuryMark";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { loadMeta } from "../signin";
@@ -14,7 +14,7 @@ function Frame(props: { title: string; children: ReactNode }) {
   return (
     <main className="auth">
       <section className="auth-mark" aria-hidden="false">
-        <Droplet size={340} />
+        <MercuryMark size={104} />
         <h1 className="wordmark">Mercury</h1>
         <p className="tagline">{t.tagline}</p>
       </section>

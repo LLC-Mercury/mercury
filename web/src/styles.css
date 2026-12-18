@@ -1,67 +1,82 @@
-/* Mercury console. One memorable element (the quicksilver drop); everything else is quiet. */
+/* Mercury interface tokens. */
 
 :root {
-  --bg: #eef1f6;
-  --surface: #f8f9fc;
-  --ink: #182036;
-  --muted: #5b6479;
-  --line: #d5dae4;
-  --accent: #e39b2e;
-  --accent-ink: #2a1a00;
-  --danger: #b4321f;
-  --focus: #2f5bd3;
-
-  --qs-hi: #ffffff;
-  --qs-1: #d3d8e2;
-  --qs-2: #8c95a8;
-  --qs-3: #3f475b;
-  --qs-shadow: rgba(24, 32, 54, 0.14);
-  --qs-sun: rgba(227, 155, 46, 0.55);
-
-  --font-display: "Unbounded Variable", "Segoe UI", sans-serif;
-  --font-ui: "Golos Text Variable", "Segoe UI", system-ui, sans-serif;
-
   color-scheme: light;
+  --bg: #f7f7f4;
+  --surface: #fffefa;
+  --ink: #171b23;
+  --muted: #59616d;
+  --line: #dedfdc;
+  --accent: #234dc1;
+  --accent-ink: #fff;
+  --focus: #305ad0;
+  --danger: #ad3838;
+  --qs-hi: #fff;
+  --qs-1: #e5e9f2;
+  --qs-2: #8394ac;
+  --qs-3: #3b4d6b;
+  --qs-shadow: #16233b19;
+  --qs-sun: #3159c82e;
+  --font-display: "Manrope Variable", "Inter Variable", "Segoe UI", system-ui, sans-serif;
+  --mercury-sidebar: #efefea;
+  --mercury-tint: #e9eefb;
+  --mercury-canvas: #f1f3f7;
+  --mercury-mark: #234dc1;
+  --mercury-mark-ink: #fff;
+  --mercury-elevation: 0 1px 2px #2229360b, 0 10px 24px -22px #26385854;
+  --font-ui: "Inter Variable", "Segoe UI", system-ui, sans-serif;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0e1322;
-    --surface: #151b2d;
-    --ink: #e6e9f2;
-    --muted: #9099ae;
-    --line: #262e44;
-    --accent: #f0ae47;
-    --accent-ink: #1e1300;
-    --danger: #ff8a75;
-    --focus: #8fb0ff;
-    --qs-hi: #f4f6fa;
-    --qs-1: #b9c0ce;
-    --qs-2: #6b748a;
-    --qs-3: #232a3d;
-    --qs-shadow: rgba(0, 0, 0, 0.45);
-    --qs-sun: rgba(240, 174, 71, 0.6);
     color-scheme: dark;
+    --bg: #15171c;
+    --surface: #1d2027;
+    --ink: #f4f5f7;
+    --muted: #b2bac8;
+    --line: #343a46;
+    --accent: #adc0ff;
+    --accent-ink: #192748;
+    --focus: #b2c5ff;
+    --danger: #ff9d9d;
+    --qs-hi: #f5f7ff;
+    --qs-1: #bbc7df;
+    --qs-2: #788ba9;
+    --qs-3: #364966;
+    --qs-shadow: #0005;
+    --qs-sun: #adc0ff39;
+    --mercury-sidebar: #191c22;
+    --mercury-tint: #29354f;
+    --mercury-canvas: #181d27;
+    --mercury-mark: #adc0ff;
+    --mercury-mark-ink: #192748;
+    --mercury-elevation: 0 1px 2px #0003, 0 10px 24px -22px #000a;
   }
 }
 
 :root[data-theme="dark"] {
-  --bg: #0e1322;
-  --surface: #151b2d;
-  --ink: #e6e9f2;
-  --muted: #9099ae;
-  --line: #262e44;
-  --accent: #f0ae47;
-  --accent-ink: #1e1300;
-  --danger: #ff8a75;
-  --focus: #8fb0ff;
-  --qs-hi: #f4f6fa;
-  --qs-1: #b9c0ce;
-  --qs-2: #6b748a;
-  --qs-3: #232a3d;
-  --qs-shadow: rgba(0, 0, 0, 0.45);
-  --qs-sun: rgba(240, 174, 71, 0.6);
   color-scheme: dark;
+  --bg: #15171c;
+  --surface: #1d2027;
+  --ink: #f4f5f7;
+  --muted: #b2bac8;
+  --line: #343a46;
+  --accent: #adc0ff;
+  --accent-ink: #192748;
+  --focus: #b2c5ff;
+  --danger: #ff9d9d;
+  --qs-hi: #f5f7ff;
+  --qs-1: #bbc7df;
+  --qs-2: #788ba9;
+  --qs-3: #364966;
+  --qs-shadow: #0005;
+  --qs-sun: #adc0ff39;
+  --mercury-sidebar: #191c22;
+  --mercury-tint: #29354f;
+  --mercury-canvas: #181d27;
+  --mercury-mark: #adc0ff;
+  --mercury-mark-ink: #192748;
+  --mercury-elevation: 0 1px 2px #0003, 0 10px 24px -22px #000a;
 }
 
 *,
@@ -248,27 +263,22 @@ input {
   overflow: hidden;
 }
 
-.droplet {
+.mercury-mark {
   display: block;
-  overflow: visible;
+  flex: none;
   max-width: 100%;
   height: auto;
 }
 
-.droplet-shadow {
-  fill: var(--qs-shadow);
-  filter: blur(6px);
+@media (prefers-reduced-motion: no-preference) {
+  .mercury-mark-rings {
+    transform-origin: 15px 15px;
+    animation: mercury-orbit 14s linear infinite;
+  }
 }
 
-.droplet-sun {
-  fill: var(--qs-sun);
-  filter: blur(14px);
-}
-
-.droplet-gloss {
-  fill: var(--qs-hi);
-  opacity: 0.75;
-  filter: blur(8px);
+@keyframes mercury-orbit {
+  to { transform: rotate(1turn); }
 }
 
 .wordmark {
@@ -453,8 +463,8 @@ input {
   .auth-mark {
     padding: 80px 24px 8px;
   }
-  .auth-mark .droplet {
-    width: 140px;
+  .auth-mark .mercury-mark {
+    width: 60px;
   }
   .wordmark {
     margin-top: 16px;

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEven
 import { ApiError, refresh, type FlowRunResult } from "../api";
 import { brandVars, showLabel } from "../branding/brandModel";
 import { BrandMark, PoweredBy } from "../branding/PublicBrandMark";
-import { Droplet } from "../components/Droplet";
+import { MercuryMark } from "../components/MercuryMark";
 import { checkVars, initialValues, plainSpecs, VarForm, varError, type VarSpec } from "../components/VarForm";
 import { useVarText } from "../components/varStrings";
 import { codeText, errorText } from "../errors";
@@ -46,7 +46,7 @@ export function PublicApp({ code, embed }: { code: string; embed: boolean }) {
   if (state.kind === "loading") {
     return (
       <div className="splash" aria-busy="true">
-        <Droplet size={72} />
+        <MercuryMark size={72} />
       </div>
     );
   }
@@ -54,7 +54,7 @@ export function PublicApp({ code, embed }: { code: string; embed: boolean }) {
     const members = state.kind === "members";
     return (
       <main className="public-gone">
-        <Droplet size={72} />
+        <MercuryMark size={72} />
         <h1>{members ? lt.membersOnly : t.chatUnavailable}</h1>
         <p className="muted">{members ? lt.membersOnlyHint : t.chatUnavailableHint}</p>
         {members && (

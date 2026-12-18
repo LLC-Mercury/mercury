@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { api, refresh, setSignedOutHandler, type Account } from "./api";
-import { Droplet } from "./components/Droplet";
+import { MercuryMark } from "./components/MercuryMark";
 import { useBillingText } from "./billing/strings";
 import { Shell, type ShellUser } from "./shell/Shell";
 import { ThemeIcon } from "./shell/icons";
@@ -47,7 +47,7 @@ export function App() {
       <Suspense
         fallback={
           <div className="splash" aria-busy="true">
-            <Droplet size={72} />
+            <MercuryMark size={72} />
           </div>
         }
       >
@@ -134,7 +134,7 @@ function Console() {
   if (state.phase === "loading" || moved) {
     return (
       <div className="splash" aria-busy="true">
-        <Droplet size={96} />
+        <MercuryMark size={96} />
       </div>
     );
   }
@@ -188,7 +188,7 @@ function Console() {
   );
   const splash = (
     <div className="splash" aria-busy="true">
-      <Droplet size={96} />
+      <MercuryMark size={96} />
     </div>
   );
   // The orbit console builds its own sidebar (it knows the sections); other pages get a plain one.

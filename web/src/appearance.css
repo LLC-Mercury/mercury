@@ -1,0 +1,105 @@
+/* Visual refinements shared by the console and published apps. */
+
+.shell-side { background: var(--mercury-sidebar); }
+.side-head { min-height: 78px; }
+.side-brand .side-ico { width: 30px; height: 30px; }
+.side-brand .side-ico .mercury-mark { width: 30px; height: 30px; }
+.side-brand-name { font-size: 1.24rem; font-weight: 750; letter-spacing: -.035em; }
+.shell:not(.is-rail) .switch-btn { gap: 7px; padding: 8px; }
+.shell:not(.is-rail) .switch-btn > svg { width: 26px; height: 26px; flex: none; }
+.shell:not(.is-rail) .switch-btn .switch-name { display: block; font-size: .875rem; white-space: nowrap; }
+.shell:not(.is-rail) .switch-btn .switch-caret svg { width: 14px; }
+.side-link, .side-btn { font-size: .875rem; }
+.side-link[aria-current='page'] { background: var(--mercury-tint); color: var(--accent); font-weight: 650; }
+.side-rule { width: 2px; }
+.side-group-title, .field-label { font-weight: 600; }
+.shell-main:has(.studio-bar) .shell-top { align-items: baseline; margin-top: 23px; }
+.shell-main:has(.studio-bar) .shell-title {
+  font-size: clamp(2rem, 4.4vw, 3.5rem);
+  line-height: 1.06;
+  font-weight: 750;
+  letter-spacing: -.042em;
+  padding-block: 3px 10px;
+}
+.shell-main:has(.studio-bar) .shell-top .live { align-self: center; }
+.shell-main:has(.studio-bar) .shell-page { max-width: 1200px; padding-top: 2px; }
+.shell-main:has(.studio-bar) .section-lead { margin: 0 0 22px; font-size: .9375rem; line-height: 1.55; max-width: 65ch; }
+.shell-page .nudge { border-radius: 12px; background: color-mix(in srgb,var(--mercury-tint) 55%,var(--surface)); border-color: color-mix(in srgb,var(--accent) 13%,var(--line)); box-shadow: var(--mercury-elevation); }
+.studio-bar { margin: 21px 0 17px; gap: 8px; }
+.studio-search input, .shell-page .btn, .shell-page .segmented, .shell-page .field input { min-height: 39px; border-radius: 9px; }
+.studio-search input { background: var(--surface); font-size: .875rem; }
+.studio-bar .studio-search { flex-basis: 155px; max-width: 195px; }
+.studio-bar .btn, .studio-bar select { padding-inline: 10px; font-size: .875rem; }
+.studio-bar .studio-snippets { text-decoration: none; color: var(--ink); }
+.studio-bar > :has(.studio-create) { margin-left: auto; }
+.studio-bar .segmented { background: color-mix(in srgb,var(--ink) 4%,var(--bg)); gap: 2px; }
+.studio-bar .segmented button { font-size: .775rem; border-radius: 6px; padding-inline: 7px; }
+.studio-bar .segmented button[aria-selected='true'] { color: var(--accent); background: var(--surface); box-shadow: var(--mercury-elevation); font-weight: 650; }
+.btn-primary { font-weight: 640; box-shadow: 0 2px 3px color-mix(in srgb,var(--accent) 16%,transparent); }
+.studio-rows {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 0 14px;
+  box-shadow: var(--mercury-elevation);
+  gap: 0;
+}
+.studio-rows li.studio-li { align-items: stretch; border-bottom: 1px solid var(--line); }
+.studio-rows li.studio-li:last-child { border-bottom: 0; }
+.studio-rows li.studio-li > .assistant-row {
+  min-height: 68px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+  padding: 11px 9px;
+}
+.studio-rows li.studio-li > .assistant-row:hover { background: color-mix(in srgb,var(--accent) 5%,transparent); }
+.studio-rows .assistant-row-name { font-weight: 630; letter-spacing: -.014em; }
+.studio-rows .assistant-row-text .muted { font-size: .8125rem; line-height: 1.45; }
+.studio-rows .assistant-row-date { min-width: 88px; text-align: right; font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.studio-rows .app-type-tag { padding: 3px 9px; border: 0; background: color-mix(in srgb,var(--ink) 5%,var(--surface)); font-size: .75rem; }
+.studio-rows .flow-mark { padding: 4px; background: var(--mercury-tint); border-radius: 7px; }
+.studio-row-menu { align-self: center; }
+.assistant-bead { box-shadow: none; }
+.dlg, .flow-pop { border-radius: 15px; }
+.dlg-title { font-weight: 700; letter-spacing: -.03em; }
+.flow-studio .studio-name { font-weight: 730; letter-spacing: -.027em; }
+.flow-studio .studio-head { background: var(--surface); }
+.flow-studio .flow-canvas { background: var(--mercury-canvas); }
+.flow-studio .flow-canvas .react-flow { --xy-background-pattern-dots-color-default: color-mix(in srgb,var(--qs-2) 53%,var(--mercury-canvas)); }
+.flow-side .studio-tabs { background: var(--surface); }
+.flow-side .studio-tabs button { font-weight: 620; }
+.flow-canvas .node-card { border-radius: 12px; box-shadow: var(--mercury-elevation); }
+.flow-canvas .node-card[data-selected] { border-color: var(--focus); box-shadow: 0 0 0 2px color-mix(in srgb,var(--focus) 16%,transparent), var(--mercury-elevation); }
+.node-glyph { border-radius: 7px; }
+.flow-canvas .flow-toolbar { border-radius: 11px; background: var(--surface); box-shadow: var(--mercury-elevation); }
+
+@media (max-width: 900px) {
+  .shell-main:has(.studio-bar) .shell-top { margin-top: 0; align-items: center; }
+  .shell-main:has(.studio-bar) .shell-title { font-size: 1.35rem; letter-spacing: -.04em; padding-block: 0; }
+  .shell-main:has(.studio-bar) .shell-page { padding-top: 13px; }
+  .studio-rows .assistant-row-date { min-width: 0; }
+}
+
+/* Sign-in, password reset, and shared surfaces. */
+.wordmark { font-weight: 760; letter-spacing: -.055em; }
+.auth-mark {
+  background: radial-gradient(ellipse at 14% 50%, color-mix(in srgb, var(--mercury-tint) 75%, transparent), transparent 70%), var(--bg);
+}
+.auth-panel { background: var(--surface); }
+.auth-form h2 { font-weight: 720; letter-spacing: -.03em; }
+.auth-form .btn-primary { border-radius: 9px; }
+.field :is(input, select, textarea), .chat-compose { border-radius: 9px; }
+.chat-compose:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 13%, transparent); }
+.home-hello, .shell-page > h1, .wait-page h1, .public-gone h1 { font-weight: 730; letter-spacing: -.035em; }
+.recent-card, .template-card { border-radius: 12px; box-shadow: var(--mercury-elevation); }
+.shell-main .menu-pop, .shell-side .menu-pop { box-shadow: 0 12px 32px var(--qs-shadow); }
+.public-page .public-title h1 { font-weight: 730; letter-spacing: -.03em; }
+.public-page .public-result { box-shadow: var(--mercury-elevation); }
+.public-page:not(.is-embed) .public-head { padding-top: 28px; }
+.public-icon { border-radius: 11px; }
+
+@media (pointer: coarse) {
+  .shell-page .btn, .studio-bar .segmented button, .studio-search input { min-height: 44px; }
+}

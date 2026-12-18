@@ -42,7 +42,7 @@ import { CreateOrbit, OrbitSwitcher } from "../shell/OrbitSwitcher";
 import { useShellText } from "../shell/shellStrings";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
-import { Droplet } from "../components/Droplet";
+import { MercuryMark } from "../components/MercuryMark";
 import { useAccountText } from "./accountStrings";
 import { appPath, navigate, orbitPath, integrationsPath, setQuery, useRoute, useSearch, useTitle, type OrbitRoute, type Tab } from "../router";
 import { NotFound } from "../router/NotFound";
@@ -192,7 +192,7 @@ function ItemPage(props: { orbit: Orbit; perms: OrbitPermissions; route: OrbitRo
 
   const splash = (
     <div className="splash" aria-busy="true">
-      <Droplet size={72} />
+      <MercuryMark size={72} />
     </div>
   );
   if (isApp && kind === "none") {

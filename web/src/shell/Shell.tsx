@@ -8,6 +8,7 @@ import { useTheme } from "../theme";
 import { Icon, ThemeIcon, type IconName } from "./icons";
 import { Menu, type MenuItem } from "./Menu";
 import { useShellText } from "./shellStrings";
+import { MercuryMark } from "../components/MercuryMark";
 import "./shell.css";
 
 export type NavItem = { id: string; to: string; label: string; icon: IconName; count?: number };
@@ -157,7 +158,7 @@ export function Shell(props: {
         <div className="side-head">
           <Link className="side-brand" to="/" {...lbl("Mercury")}>
             <span className="side-ico">
-              <Icon name="drop" />
+              <MercuryMark size={30} decorative />
             </span>
             <span className={labelClass("side-brand-name")}>Mercury</span>
           </Link>

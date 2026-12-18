@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEven
 import { ApiError } from "../api";
 import { brandVars } from "../branding/brandModel";
 import { BrandMark, PoweredBy } from "../branding/PublicBrandMark";
-import { Droplet } from "../components/Droplet";
+import { MercuryMark } from "../components/MercuryMark";
 import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { useTheme } from "../theme";
@@ -40,7 +40,7 @@ export function WaitPage({ token }: { token: string }) {
   if (state.kind === "loading") {
     return (
       <div className="splash" aria-busy="true">
-        <Droplet size={72} />
+        <MercuryMark size={72} />
       </div>
     );
   }
@@ -78,7 +78,7 @@ export function WaitPage({ token }: { token: string }) {
   return (
     <main className="public-gone wait-done" data-state={state.kind === "closed" ? state.status : state.kind} style={brandVars(info?.brand) as CSSProperties}>
       <m.div className="wait-done-mark" initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ type: "spring", stiffness: 260, damping: 22 }}>
-        {state.kind === "thanks" ? <Check /> : info?.brand?.logo_url ? <BrandMark brand={info.brand} className="wait-logo wait-logo-big" /> : <Droplet size={72} />}
+        {state.kind === "thanks" ? <Check /> : info?.brand?.logo_url ? <BrandMark brand={info.brand} className="wait-logo wait-logo-big" /> : <MercuryMark size={72} />}
       </m.div>
       {info?.title && <p className="wait-flow">{info.flow_name ? `${info.flow_name} · ${info.title}` : info.title}</p>}
       <h1 role={state.kind === "thanks" ? "status" : undefined}>{title}</h1>

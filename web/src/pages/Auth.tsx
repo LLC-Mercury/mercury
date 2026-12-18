@@ -1,7 +1,7 @@
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, type Account } from "../api";
-import { Droplet } from "../components/Droplet";
+import { MercuryMark } from "../components/MercuryMark";
 import { useI18n } from "../i18n";
 import { errorText } from "../errors";
 import { cachedMeta, loadMeta, ssoStartURL, type SignInMeta } from "../signin";
@@ -77,7 +77,7 @@ export function Auth(props: { onSignedIn: (a: Account) => void; allowSignup: boo
   return (
     <main className="auth">
       <section className="auth-mark" aria-hidden="false">
-        <Droplet size={340} />
+        <MercuryMark size={104} />
         <h1 className="wordmark">Mercury</h1>
         <p className="tagline">{t.tagline}</p>
       </section>

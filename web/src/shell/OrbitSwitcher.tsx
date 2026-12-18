@@ -154,7 +154,7 @@ export function OrbitSwitcher(props: {
                   }}
                 >
                   <Icon name="settings" />
-                  {st.workspaceSettings}
+                  <span>{st.workspaceSettings}</span>
                 </button>
               </li>
               {canInvite && (
@@ -168,7 +168,7 @@ export function OrbitSwitcher(props: {
                     }}
                   >
                     <Icon name="members" />
-                    {st.inviteMembers}
+                    <span>{st.inviteMembers}</span>
                   </button>
                 </li>
               )}
@@ -185,8 +185,10 @@ export function OrbitSwitcher(props: {
                   onClick={() => close(false)}
                 >
                   <OrbitGlyph id={o.id} size={28} />
-                  <span className="switch-name">{o.name}</span>
-                  <span className="switch-role">{t.role[o.role]}</span>
+                  <span className="switch-row-text">
+                    <span className="switch-name">{o.name}</span>
+                    <span className="switch-role">{t.role[o.role]}</span>
+                  </span>
                 </Link>
               </li>
             ))}
@@ -203,7 +205,7 @@ export function OrbitSwitcher(props: {
           ) : (
             <button type="button" className="switch-new" onClick={() => setCreating(true)}>
               <Icon name="plus" />
-              {t.newOrbit}
+              <span>{t.newOrbit}</span>
             </button>
           )}
         </div>
