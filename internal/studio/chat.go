@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -14,6 +15,49 @@ import (
 	"mercury/internal/moderation"
 	"mercury/internal/varspec"
 )
+
+const primaryReplyWait = 6 * time.Second
+
+var errPrimaryReplyTimeout = errors.New("primary model did not start replying in time")
+
+// streamWithReplyWait limits the wait for the first text, while allowing the
+// provider to finish a reply it has already started.
+func streamWithReplyWait(ctx context.Context, p llm.Provider, req llm.Request, wait time.Duration, onDelta func(string) error) (llm.Usage, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var first sync.Once
+	timer := time.AfterFunc(wait, func() { first.Do(func() { cancel(errPrimaryReplyTimeout) }) })
+	stopWaiting := func() { first.Do(func() { timer.Stop() }) }
+	defer stopWaiting()
+
+	var leading strings.Builder
+	var started bool
+	usage, err := p.Stream(ctx, req, func(delta string) error {
+		if !started && strings.TrimSpace(delta) == "" {
+			leading.WriteString(delta)
+			return ctx.Err()
+		}
+		stopWaiting()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !started {
+			delta = leading.String() + delta
+			started = true
+		}
+		return onDelta(delta)
+	})
+	if !started {
+		stopWaiting()
+		if cause := context.Cause(ctx); cause != nil {
+			return usage, cause
+		}
+		if err == nil {
+			err = errors.New("provider returned no reply text")
+		}
+	}
+	return usage, err
+}
 
 // Conversation is one chat thread with an assistant.
 type Conversation struct {
@@ -453,14 +497,20 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 		tools, toolErr = s.agentTools(ctx, rt, kb)
 	}
 	var steps []Step
-	generate := func(p llm.Provider, credID, model string) (llm.Usage, error) {
+	generate := func(p llm.Provider, credID, model string, waitForFirstText bool) (llm.Usage, error) {
 		req.Model = model
 		if len(tools) == 0 {
-			var usage llm.Usage
-			usage, err := p.Stream(ctx, req, func(delta string) error {
+			send := func(delta string) error {
 				answer.WriteString(delta)
 				return onDelta(delta)
-			})
+			}
+			var usage llm.Usage
+			var err error
+			if waitForFirstText {
+				usage, err = streamWithReplyWait(ctx, p, req, primaryReplyWait, send)
+			} else {
+				usage, err = p.Stream(ctx, req, send)
+			}
 			return fillUsage(usage, answer.String(), system, userText, hist), err
 		}
 		var kind llm.Kind
@@ -481,14 +531,14 @@ func (s *Service) run(ctx context.Context, rt runtime, o owner, in ChatInput,
 	if toolErr != nil {
 		genErr = toolErr
 	} else {
-		usage, genErr = generate(p, credID, res.Model)
+		usage, genErr = generate(p, credID, res.Model, !completion && rt.config.hasFallback())
 	}
 	// The main model failed before saying or doing anything: let the fallback answer.
 	if genErr != nil && toolErr == nil && answer.Len() == 0 && len(steps) == 0 && ctx.Err() == nil && rt.config.hasFallback() {
 		if fp, err := s.provider(ctx, rt.orbitID, rt.config.FallbackCredentialID); err == nil {
 			credID, res.Model, res.Fallback = rt.config.FallbackCredentialID, rt.config.FallbackModel, true
 			var more llm.Usage
-			more, genErr = generate(fp, credID, res.Model)
+			more, genErr = generate(fp, credID, res.Model, false)
 			usage = addUsage(usage, more)
 		}
 	}
