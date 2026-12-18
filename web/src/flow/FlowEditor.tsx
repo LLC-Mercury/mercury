@@ -480,12 +480,20 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
         warnings: iss.filter((i) => i.severity === "warning").length,
       };
       const isLoop = n.type === "loop";
+      const internal = rf.getInternalNode(n.id);
+      const previous = internal?.internals.userNode.data as StepData | undefined;
+      const before = previous?.node;
+      // Position changes must retain the measured size and handles so React Flow keeps drawing the node.
+      const sameContent = before && before.type === n.type && before.title === n.title
+        && before.data === n.data && before.on_error === n.on_error && before.size === n.size
+        && previous.run === data.run && previous.errors === data.errors && previous.warnings === data.warnings;
       return {
         id: n.id,
         type: isLoop ? "loop" : "step",
         position: n.position,
         parentId: n.parent || undefined,
         extent: n.parent ? ("parent" as const) : undefined,
+        measured: sameContent ? internal?.measured : undefined,
         data,
         selected: selected.has(n.id),
         deletable: n.type !== "start" && canEdit,
@@ -495,6 +503,9 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
       } satisfies Node;
     });
     for (const note of graph.notes) {
+      const id = `note:${note.id}`;
+      const internal = rf.getInternalNode(id);
+      const previous = internal?.internals.userNode.data as NoteData | undefined;
       const data: NoteData = {
         note,
         readOnly: !canEdit,
@@ -504,11 +515,12 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
         },
       };
       out.unshift({
-        id: `note:${note.id}`,
+        id,
         type: "note",
         position: note.position,
+        measured: previous?.note.size === note.size ? internal?.measured : undefined,
         data,
-        selected: selected.has(`note:${note.id}`),
+        selected: selected.has(id),
         style: { width: note.size.w, height: note.size.h },
         zIndex: -1,
         draggable: canEdit,
@@ -516,7 +528,7 @@ function Editor({ orbit, flowId, providers, view: section, insights, onClose }: 
       });
     }
     return out;
-  }, [graph, marks, issuesByNode, selected, canEdit, commit, peerColors]);
+  }, [graph, marks, issuesByNode, selected, canEdit, commit, peerColors, rf]);
 
   const edges: Edge[] = useMemo(
     () =>
