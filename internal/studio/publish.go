@@ -39,21 +39,26 @@ func (s *Service) Publish(ctx context.Context, orbitID, actor, id, notes string)
 	if err != nil {
 		return nil, err
 	}
-	a, err := s.assistant(ctx, orbitID, id)
-	if err != nil {
-		return nil, err
-	}
-	if a.Config.CredentialID == "" || a.Config.Model == "" {
-		return nil, ErrNotConfigured
-	}
-	if a.Config.Kind == KindCompletion && a.Config.Prompt == "" {
-		return nil, validation("prompt", "required", "write the prompt template first")
-	}
-	if !a.Changed {
-		return a, nil
-	}
 	versionID := newID()
 	err = s.db.Tx(ctx, func(tx *sql.Tx) error {
+		// Hold the draft row from validation through the version insert. An edit
+		// or a second publish must wait until this snapshot has been committed.
+		if _, err := tx.ExecContext(ctx, `UPDATE assistants SET updated_at = updated_at WHERE id = ? AND orbit_id = ?`, id, orbitID); err != nil {
+			return err
+		}
+		a, err := scanAssistant(tx.QueryRowContext(ctx, `SELECT `+assistantColumns+` WHERE a.id = ? AND a.orbit_id = ?`, id, orbitID))
+		if err != nil {
+			return notFound(err)
+		}
+		if a.Config.CredentialID == "" || a.Config.Model == "" {
+			return ErrNotConfigured
+		}
+		if a.Config.Kind == KindCompletion && a.Config.Prompt == "" {
+			return validation("prompt", "required", "write the prompt template first")
+		}
+		if !a.Changed {
+			return nil
+		}
 		var next int
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(number), 0) + 1 FROM assistant_versions WHERE assistant_id = ?`, id).Scan(&next); err != nil {
 			return err
@@ -63,7 +68,7 @@ func (s *Service) Publish(ctx context.Context, orbitID, actor, id, notes string)
 			versionID, next, notes, actor, s.now().UnixMilli(), id); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE assistants SET live_version_id = ? WHERE id = ?`, versionID, id)
+		_, err = tx.ExecContext(ctx, `UPDATE assistants SET live_version_id = ? WHERE id = ?`, versionID, id)
 		return err
 	})
 	if err != nil {

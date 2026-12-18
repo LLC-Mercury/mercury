@@ -123,8 +123,10 @@ export function parseCsvRows(text: string): { rows: string[][]; badQuote: boolea
       wasQuoted = false;
     } else if (c === "\n" || c === "\r") {
       if (c === "\r" && text[i + 1] === "\n") i++;
-      row.push(cell);
-      rows.push(row);
+      if (row.length > 0 || cell !== "" || wasQuoted) {
+        row.push(cell);
+        rows.push(row);
+      }
       row = [];
       cell = "";
       wasQuoted = false;
@@ -134,14 +136,14 @@ export function parseCsvRows(text: string): { rows: string[][]; badQuote: boolea
     }
   }
   if (quoted) badQuote = true;
-  if (cell !== "" || row.length > 0) {
+  if (cell !== "" || row.length > 0 || wasQuoted) {
     row.push(cell);
     rows.push(row);
   }
-  return { rows: rows.filter((r) => r.some((x) => x.trim() !== "")), badQuote };
+  return { rows, badQuote };
 }
 
-export type CsvProblem = "empty" | "bad_csv" | "no_columns" | "missing_column" | "duplicate_column" | "no_rows" | "too_many_rows" | "too_large";
+export type CsvProblem = "empty" | "bad_csv" | "no_columns" | "missing_column" | "duplicate_column" | "ambiguous_column" | "no_rows" | "too_many_rows" | "too_large";
 export type CsvResult =
   | { ok: true; columns: string[]; rows: Record<string, string>[] }
   | { ok: false; reason: CsvProblem; column?: string };
@@ -157,12 +159,24 @@ export function parseBatchCsv(specs: VarSpec[], text: string): CsvResult {
   if (text.includes("\0")) return { ok: false, reason: "bad_csv" };
   const { rows: table, badQuote } = parseCsvRows(text);
   if (badQuote || table.length === 0) return { ok: false, reason: "bad_csv" };
-  const by = new Map(specs.map((s) => [s.name.toLowerCase(), s.name]));
+  const exact = new Set(specs.map((s) => s.name));
+  const folded = new Map<string, string[]>();
+  for (const { name } of specs) {
+    const key = name.toLowerCase();
+    const matches = folded.get(key) ?? [];
+    matches.push(name);
+    folded.set(key, matches);
+  }
   const col = new Map<number, string>();
   const have = new Set<string>();
   for (const [i, h] of table[0].entries()) {
-    const name = by.get(h.trim().toLowerCase());
-    if (!name) continue;
+    let name = h.trim();
+    if (!exact.has(name)) {
+      const matches = folded.get(name.toLowerCase());
+      if (!matches) continue;
+      if (matches.length > 1) return { ok: false, reason: "ambiguous_column", column: name };
+      [name] = matches;
+    }
     if (have.has(name)) return { ok: false, reason: "duplicate_column", column: name };
     col.set(i, name);
     have.add(name);

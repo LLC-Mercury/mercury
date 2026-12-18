@@ -308,32 +308,68 @@ func (s *Service) interruptLost(ctx context.Context) {
 	}
 }
 
-// renewLeases keeps the leases of this process's runs fresh while any run
-// is active, and stops when none is.
+// renewLeases checks for remote stops and keeps the run leases fresh.
+// The loop exits after the last locally owned run finishes.
 func (s *Service) renewLeases() {
-	t := time.NewTicker(s.leaseEvery)
-	defer t.Stop()
-	for range t.C {
-		until := s.now().Add(runLease).UnixMilli()
+	renew := time.NewTicker(s.leaseEvery)
+	defer renew.Stop()
+	stops := time.NewTicker(time.Second)
+	defer stops.Stop()
+	for {
+		leases := false
+		select {
+		case <-renew.C:
+			leases = true
+		case <-stops.C:
+		}
 		s.mu.Lock()
 		if len(s.active) == 0 {
 			s.renewing = false
 			s.mu.Unlock()
 			return
 		}
-		args := []any{until}
+		ids := make([]any, 0, len(s.active))
 		for id := range s.active {
-			args = append(args, id)
+			ids = append(ids, id)
 		}
 		s.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, err := s.db.W.ExecContext(ctx, `UPDATE flow_runs SET lease_until = ? WHERE status = 'running' AND id IN (?`+ //nolint:gosec // only placeholders and fixed identifiers are concatenated; values are bound arguments
-			strings.Repeat(", ?", len(args)-2)+`)`, args...)
-		cancel()
-		if err != nil {
-			s.log.Warn("flows: renewing run leases", "err", err)
+
+		if leases {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			args := append([]any{s.now().Add(runLease).UnixMilli()}, ids...)
+			_, err := s.db.W.ExecContext(ctx, `UPDATE flow_runs SET lease_until = ? WHERE status = 'running' AND id IN (?`+ //nolint:gosec // only placeholders are concatenated
+				strings.Repeat(", ?", len(ids)-1)+`)`, args...)
+			cancel()
+			if err != nil {
+				s.log.Warn("flows: renewing run leases", "err", err)
+			}
+		} else if err := s.pollRunStops(ids); err != nil {
+			s.log.Warn("flows: reading stop requests", "err", err)
 		}
 	}
+}
+
+func (s *Service) pollRunStops(ids []any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	rows, err := s.db.R.QueryContext(ctx, `SELECT id FROM flow_runs WHERE status = 'running' AND stop_requested = 1 AND id IN (?`+ //nolint:gosec // only placeholders are concatenated
+		strings.Repeat(", ?", len(ids)-1)+`)`, ids...)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		if a := s.active[id]; a != nil {
+			a.cancel()
+		}
+		s.mu.Unlock()
+	}
+	return rows.Err()
 }
 
 // OnFinish registers fn to hear about runs that went on after waiting for a
@@ -1126,6 +1162,8 @@ func (s *Service) execute(ctx context.Context, m *runMeta, rs *runState, root *s
 	}
 	res.ElapsedMS = m.activeMS + s.now().Sub(partStart).Milliseconds()
 	switch {
+	case errors.Is(context.Cause(stopCtx), errStopRequested):
+		res.Status = "stopped"
 	case runErr == nil && len(sch.waits) > 0:
 		waits, notes, err := s.pause(m, rs, sch, root, res)
 		if err == nil {
@@ -1134,7 +1172,7 @@ func (s *Service) execute(ctx context.Context, m *runMeta, rs *runState, root *s
 			// Once deregistered, a later Stop finds the run waiting.
 			s.deregister(m.runID, entry)
 			if errors.Is(context.Cause(stopCtx), errStopRequested) {
-				if _, _, err := s.endWaiting(context.WithoutCancel(ctx), m.runID, func(_, _, _ string) bool { return true }); err == nil {
+				if _, _, err := s.stopStored(context.WithoutCancel(ctx), m.runID, func(_, _, _ string) bool { return true }, false); err == nil {
 					res.Status = "stopped"
 					return res
 				} else if !errors.Is(err, identity.ErrNotFound) {
@@ -1145,8 +1183,12 @@ func (s *Service) execute(ctx context.Context, m *runMeta, rs *runState, root *s
 			res.Status, res.Waits = "waiting", waits
 			return res
 		}
-		s.log.Error("flows: saving a paused run", "run", m.runID, "err", err)
-		res.Status, res.Error, res.ErrorCode = "failed", "the run could not be saved to wait for a person", "wait_save_failed"
+		if errors.Is(err, errStopRequested) {
+			res.Status = "stopped"
+		} else {
+			s.log.Error("flows: saving a paused run", "run", m.runID, "err", err)
+			res.Status, res.Error, res.ErrorCode = "failed", "the run could not be saved to wait for a person", "wait_save_failed"
+		}
 	case runErr == nil:
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
 		res.Status, res.Error, res.ErrorCode = "failed", ErrTimeLimit.Error(), "time_limit"
@@ -1177,12 +1219,17 @@ func (s *Service) finish(runID string, res *RunResult) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err := s.db.W.ExecContext(ctx, `UPDATE flow_runs SET status = ?, outputs_json = ?, answer = ?, error = ?, error_node = ?,
+	var status string
+	err := s.db.W.QueryRowContext(ctx, `UPDATE flow_runs SET status = CASE WHEN stop_requested = 1 THEN 'stopped' ELSE ? END,
+		outputs_json = ?, answer = ?, error = CASE WHEN stop_requested = 1 THEN '' ELSE ? END,
+		error_node = CASE WHEN stop_requested = 1 THEN '' ELSE ? END,
 		tokens_in = ?, tokens_out = ?, cost_micros = ?, steps = ?, elapsed_ms = ?, finished_at = ?, lease_until = NULL
-		WHERE id = ? AND status IN ('running', 'waiting')`,
+		WHERE id = ? AND status IN ('running', 'waiting') RETURNING status`,
 		res.Status, string(out), res.Answer, res.Error, res.ErrorNode, res.Usage.InputTokens, res.Usage.OutputTokens, cost,
-		res.Steps, res.ElapsedMS, s.now().UnixMilli(), runID)
-	if err != nil {
+		res.Steps, res.ElapsedMS, s.now().UnixMilli(), runID).Scan(&status)
+	if err == nil && status == "stopped" {
+		res.Status, res.Error, res.ErrorNode, res.ErrorCode = status, "", "", ""
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		s.log.Warn("flows: saving run", "run", runID, "err", err)
 	}
 }

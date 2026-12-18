@@ -3,6 +3,7 @@ package studio
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -700,5 +701,117 @@ func TestBatchIsVisibleAndStoppableFromAnotherInstance(t *testing.T) {
 	p = waitBatch(t, e, v, b.ID, BatchStopped)
 	if p.Rows[0].Status != RowStopped {
 		t.Fatalf("row: %+v", p.Rows[0])
+	}
+}
+
+func TestPublishValidatesDraftUnderWriteLock(t *testing.T) {
+	e := setup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	a, _ := textGen(t, e, "first version", nil)
+	a.Config.Prompt = "valid new template"
+	a, err := e.svc.UpdateAssistant(ctx, e.orbit, e.owner, a.ID, a.Name, a.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Config.Prompt = ""
+	raw, err := json.Marshal(a.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := e.db.W.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Limit the writer pool so Publish has to wait behind the concurrent edit
+	// on PostgreSQL as well as SQLite.
+	limit := e.db.W.Stats().MaxOpenConnections
+	e.db.W.SetMaxOpenConns(1)
+	defer e.db.W.SetMaxOpenConns(limit)
+	before := e.db.W.Stats().WaitCount
+	result := make(chan error, 1)
+	go func() {
+		_, err := e.svc.Publish(ctx, e.orbit, e.owner, a.ID, "")
+		result <- err
+	}()
+	for e.db.W.Stats().WaitCount == before {
+		select {
+		case err := <-result:
+			t.Fatalf("publish returned before waiting on the writer: %v", err)
+		case <-ctx.Done():
+			t.Fatal("publish did not reach the write transaction")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE assistants SET config_json = ? WHERE id = ?`, string(raw), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err == nil || !strings.Contains(err.Error(), "write the prompt template first") {
+		t.Fatalf("publish should reject the edited draft: %v", err)
+	}
+	versions, err := e.svc.ListVersions(ctx, e.orbit, e.owner, a.ID)
+	if err != nil || len(versions) != 1 || !versions[0].Live {
+		t.Fatalf("live version changed: %v, %v", versions, err)
+	}
+}
+
+func TestBatchRetentionIncludesActiveRuns(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	a, visitor := textGen(t, e, "Slogan for {{product}}", []varspec.Spec{{Name: "product", Required: true}})
+	other := APIVisitor(secretOf(t, e, a), "tester")
+	rows := []map[string]string{{"product": "tea"}}
+	gate := make(chan struct{})
+	e.llm.mu.Lock()
+	e.llm.hold = gate
+	e.llm.mu.Unlock()
+	defer func() {
+		if gate != nil {
+			close(gate)
+		}
+	}()
+	batch, err := e.svc.StartBatch(ctx, visitor, "slow.csv", []string{"product"}, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.W.ExecContext(ctx, `UPDATE completion_batches SET created_at = 1 WHERE id = ?`, batch.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := range maxBatchesKept {
+		if _, err := e.db.W.ExecContext(ctx, `INSERT INTO completion_batches(id, orbit_id, assistant_id, end_user, source, file_name, status, total, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, newID(), e.orbit, a.ID, visitor.user, "api", "finished.csv", BatchDone, 1, i+2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newBatch, err := e.svc.StartBatch(ctx, other, "new.csv", []string{"product"}, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.svc.AppBatch(ctx, visitor, batch.ID, false)
+	if err != nil || p.Status != BatchRunning {
+		t.Fatalf("old active run was not retained: %+v %v", p, err)
+	}
+	list, err := e.svc.AppBatches(ctx, visitor)
+	if err != nil || len(list) != maxBatchesKept+1 || list[len(list)-1].ID != batch.ID {
+		t.Fatalf("active run missing from history: %+v %v", list, err)
+	}
+	close(gate)
+	gate = nil
+	waitBatch(t, e, visitor, batch.ID, BatchDone)
+	waitBatch(t, e, other, newBatch.ID, BatchDone)
+}
+
+func TestBatchTemplatePreservesCaseDistinctFields(t *testing.T) {
+	specs := []varspec.Spec{{Name: "topic", Required: true, Default: "lower"}, {Name: "Topic", Required: true, Default: "upper"}}
+	columns, rows, err := ParseBatchCSV(specs, []byte(BatchTemplateCSV(specs)))
+	if err != nil || len(columns) != 2 || len(rows) != 1 || rows[0]["topic"] != "lower" || rows[0]["Topic"] != "upper" {
+		t.Fatalf("cannot import own template: %v, %v, %v", columns, rows, err)
+	}
+	if _, _, err := ParseBatchCSV(specs, []byte("TOPIC\nexample\n")); err == nil || !strings.Contains(err.Error(), "exact capitalization") {
+		t.Fatalf("ambiguous header: %v", err)
 	}
 }

@@ -6,6 +6,7 @@ import { errorText } from "../errors";
 import { useI18n } from "../i18n";
 import { MAX_BATCH_ROWS, canResume, parseBatchCsv, templateCsv, unfinishedRows, type CsvResult } from "./textGenForm";
 import { useTextGenText, type TextGenText } from "./textGenStrings";
+import { pollBatch } from "./pollBatch";
 import type { BatchInfo, BatchProgress } from "./textGenApi";
 
 /** What the batch tab needs from the server. */
@@ -62,6 +63,7 @@ export function BatchRunner({ specs, client, limit = MAX_BATCH_ROWS }: { specs: 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
+  const selection = useRef(0);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -74,34 +76,34 @@ export function BatchRunner({ specs, client, limit = MAX_BATCH_ROWS }: { specs: 
 
   const refreshPast = useCallback(() => client.batches().then((r) => alive.current && setPast(r.data), () => undefined), [client]);
 
-  // Return to the newest batch when the tab opens.
+  // Return to the newest batch when the tab opens, unless the person selects one.
   useEffect(() => {
-    client.batches().then(
-      (r) => {
-        if (!alive.current) return;
-        setPast(r.data);
-        if (r.data[0]) client.batch(r.data[0].id).then((b) => alive.current && setBatch(b), () => undefined);
-      },
-      () => undefined,
-    );
+    const requested = ++selection.current;
+    let active = true;
+    async function load() {
+      const { data } = await client.batches();
+      if (!active || selection.current !== requested) return;
+      setPast(data);
+      if (!data[0]) return;
+      const newest = await client.batch(data[0].id);
+      if (active && selection.current === requested) setBatch(newest);
+    }
+    void load().catch(() => undefined);
+    return () => {
+      active = false;
+      selection.current++;
+    };
   }, [client]);
 
-  // Follow a running batch.
+  // A response from a previous selection must never replace the current one.
+  const batchId = batch?.id;
   useEffect(() => {
-    if (!batch || batch.status !== "running") return;
-    const id = batch.id;
-    const timer = window.setInterval(() => {
-      client.batch(id).then(
-        (b) => {
-          if (!alive.current) return;
-          setBatch(b);
-          if (b.status !== "running") void refreshPast();
-        },
-        () => undefined,
-      );
+    if (!batchId || !running) return;
+    return pollBatch(() => client.batch(batchId), (next) => {
+      setBatch((current) => current?.id === batchId && current.status === "running" ? next : current);
+      if (next.status !== "running") void refreshPast();
     }, POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [batch?.id, batch?.status, client, refreshPast]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [batchId, running, client, refreshPast]);
 
   async function pick(f: File | undefined) {
     if (!f) return;
@@ -114,10 +116,12 @@ export function BatchRunner({ specs, client, limit = MAX_BATCH_ROWS }: { specs: 
 
   async function start() {
     if (!file || !file.parsed.ok) return;
+    const requested = ++selection.current;
     setBusy(true);
     setError(null);
     try {
-      setBatch(await client.startBatch(file.name, file.text));
+      const started = await client.startBatch(file.name, file.text);
+      if (requested === selection.current) setBatch(started);
       setFile(null);
       void refreshPast();
     } catch (e) {
@@ -129,10 +133,12 @@ export function BatchRunner({ specs, client, limit = MAX_BATCH_ROWS }: { specs: 
 
   async function resume() {
     if (!batch || !client.resumeBatch) return;
+    const requested = ++selection.current;
     setBusy(true);
     setError(null);
     try {
-      setBatch(await client.resumeBatch(batch.id));
+      const resumed = await client.resumeBatch(batch.id);
+      if (requested === selection.current) setBatch(resumed);
       void refreshPast();
     } catch (e) {
       setError(batchErrorText(x, t, e));
@@ -152,10 +158,12 @@ export function BatchRunner({ specs, client, limit = MAX_BATCH_ROWS }: { specs: 
   }
 
   async function open(id: string) {
+    const requested = ++selection.current;
     try {
-      setBatch(await client.batch(id));
+      const opened = await client.batch(id);
+      if (requested === selection.current) setBatch(opened);
     } catch (e) {
-      setError(batchErrorText(x, t, e));
+      if (requested === selection.current) setError(batchErrorText(x, t, e));
     }
   }
 

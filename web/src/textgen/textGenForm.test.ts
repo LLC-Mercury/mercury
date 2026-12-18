@@ -127,3 +127,14 @@ test("run the rest is offered for a stopped or cut-off batch with rows left", ()
   assert.equal(canResume({ status: "running", ...rows("pending") }), false);
   assert.equal(canResume({ status: "done", ...rows("done") }), false);
 });
+
+test("a generated CSV matches fields that differ only by case", () => {
+  const names = [{ name: "topic", default: "lower" }, { name: "Topic", default: "upper" }];
+  assert.deepEqual(parseBatchCsv(names, templateCsv(names)), {
+    ok: true,
+    columns: ["topic", "Topic"],
+    rows: [{ topic: "lower", Topic: "upper" }],
+  });
+  assert.deepEqual(parseBatchCsv(names, "TOPIC\nexample"), { ok: false, reason: "ambiguous_column", column: "TOPIC" });
+  assert.deepEqual(parseBatchCsv(names, " \ntopic,Topic\na,b"), { ok: false, reason: "no_columns" });
+});

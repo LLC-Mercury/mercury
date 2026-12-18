@@ -162,16 +162,27 @@ func ParseBatchCSV(specs []varspec.Spec, data []byte) (columns []string, rows []
 	if err != nil {
 		return nil, nil, csvError("bad_csv", "cannot read the first line: "+csvErrText(err))
 	}
-	byName := map[string]string{}
+	exact := map[string]bool{}
+	folded := map[string][]string{}
 	for _, sp := range specs {
-		byName[strings.ToLower(sp.Name)] = sp.Name
+		exact[sp.Name] = true
+		key := strings.ToLower(sp.Name)
+		folded[key] = append(folded[key], sp.Name)
 	}
 	col := map[int]string{} // CSV column -> variable
 	have := map[string]bool{}
 	for i, h := range head {
-		name, ok := byName[strings.ToLower(strings.TrimSpace(h))]
-		if !ok {
-			continue
+		name := strings.TrimSpace(h)
+		if !exact[name] {
+			matches := folded[strings.ToLower(name)]
+			switch len(matches) {
+			case 0:
+				continue
+			case 1:
+				name = matches[0]
+			default:
+				return nil, nil, csvError("ambiguous_column", "use the exact capitalization for the column "+name)
+			}
 		}
 		if have[name] {
 			return nil, nil, csvError("duplicate_column", "the column "+name+" appears twice")
@@ -722,7 +733,9 @@ func (s *Service) settleBatch(ctx context.Context, b *Batch) error {
 
 func (s *Service) listBatches(ctx context.Context, sub *batchSubject) ([]Batch, error) {
 	rows, err := s.db.R.QueryContext(ctx, `SELECT `+batchColumns+` FROM completion_batches
-		WHERE assistant_id = ? AND end_user = ? ORDER BY created_at DESC, id DESC LIMIT ?`, sub.rt.assistantID, sub.endUser, maxBatchesKept)
+		WHERE assistant_id = ? AND end_user = ? AND (status = ? OR id IN (
+			SELECT id FROM completion_batches WHERE assistant_id = ? AND end_user = ? ORDER BY created_at DESC, id DESC LIMIT ?))
+		ORDER BY created_at DESC, id DESC`, sub.rt.assistantID, sub.endUser, BatchRunning, sub.rt.assistantID, sub.endUser, maxBatchesKept)
 	if err != nil {
 		return nil, err
 	}
@@ -750,11 +763,11 @@ func (s *Service) listBatches(ctx context.Context, sub *batchSubject) ([]Batch, 
 	return out, nil
 }
 
-// pruneBatches keeps the visitor's newest batches for the app.
+// pruneBatches keeps the visitor's newest batches and every active run.
 func (s *Service) pruneBatches(ctx context.Context, assistantID, endUser string) {
-	_, _ = s.db.W.ExecContext(ctx, `DELETE FROM completion_batches WHERE assistant_id = ? AND end_user = ? AND id NOT IN (
+	_, _ = s.db.W.ExecContext(ctx, `DELETE FROM completion_batches WHERE assistant_id = ? AND end_user = ? AND status <> ? AND id NOT IN (
 		SELECT id FROM completion_batches WHERE assistant_id = ? AND end_user = ? ORDER BY created_at DESC, id DESC LIMIT ?)`,
-		assistantID, endUser, assistantID, endUser, maxBatchesKept)
+		assistantID, endUser, BatchRunning, assistantID, endUser, maxBatchesKept)
 }
 
 // AppBatches lists the visitor's recent batches for the app, newest first.

@@ -1132,3 +1132,54 @@ func TestStartEmptyJSONIsAValue(t *testing.T) {
 		t.Error("a missing required JSON field should be refused")
 	}
 }
+
+func TestStopRunningFlowFromAnotherInstance(t *testing.T) {
+	owner, model, db := setup(t)
+	other := New(db, roles{"ed": identity.RoleEditor}, model, Options{})
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	defer close(release)
+	model.generate = func(llm.Request) (string, error) {
+		entered <- struct{}{}
+		<-release
+		return "completed", nil
+	}
+	model.honorCtx = true
+	graph := &Graph{
+		Nodes: []Node{
+			node("start", "start", startNode{}),
+			node("llm", "llm", llmNode{CredentialID: "c", Model: "m", Prompt: "hi", Output: "text"}),
+			node("end", "end", endNode{Outputs: []NamedValue{{Name: "text", Value: "{{llm.text}}"}}}),
+		},
+		Edges: []Edge{edge("start", "", "llm"), edge("llm", "", "end")},
+	}
+	id := create(t, owner, "flow", graph)
+	started, done := make(chan string, 1), make(chan *RunResult, 1)
+	go func() {
+		result, _ := owner.Run(ctx, "o1", "ed", id, RunInput{}, func(run, _ string) error { started <- run; return nil }, nil)
+		done <- result
+	}()
+	var run string
+	select {
+	case run = <-started:
+	case <-ctx.Done():
+		t.Fatal("run did not start")
+	}
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("model was not called")
+	}
+	if err := other.Stop(ctx, "o1", "ed", id, run); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-done:
+		if result == nil || result.Status != "stopped" || runStatus(t, db, run) != "stopped" {
+			t.Fatalf("run did not stop: %+v", result)
+		}
+	case <-ctx.Done():
+		t.Fatal("run did not stop")
+	}
+}

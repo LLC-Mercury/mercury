@@ -42,10 +42,12 @@ import sys
 import tempfile
 import threading
 
-try:  # POSIX only
-    import resource
-except ImportError:  # pragma: no cover - Windows
-    resource = None
+resource = None
+if os.name == "posix":
+    try:
+        import resource
+    except ImportError:
+        pass
 
 MAX_BODY = 8 << 20  # request body, bytes
 MAX_OUTPUT = 16 << 20  # the JSON a job may return, bytes

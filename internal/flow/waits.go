@@ -199,12 +199,22 @@ func (s *Service) pause(m *runMeta, rs *runState, sch *sched, root *scope, res *
 				Link: s.link(tok), ExpiresAt: time.UnixMilli(expires.UnixMilli()).UTC()}})
 		}
 		r, err := tx.ExecContext(ctx, `UPDATE flow_runs SET status = 'waiting', outputs_json = ?, tokens_in = ?, tokens_out = ?, cost_micros = ?,
-			steps = ?, elapsed_ms = ? WHERE id = ? AND status = 'running'`,
+			steps = ?, elapsed_ms = ? WHERE id = ? AND status = 'running' AND stop_requested = 0`,
 			string(out), res.Usage.InputTokens, res.Usage.OutputTokens, cost, res.Steps, res.ElapsedMS, m.runID)
 		if err != nil {
 			return err
 		}
-		if n, _ := r.RowsAffected(); n == 0 {
+		if n, err := r.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			var requested int
+			err = tx.QueryRowContext(ctx, `SELECT stop_requested FROM flow_runs WHERE id = ?`, m.runID).Scan(&requested)
+			if err != nil {
+				return notFound(err)
+			}
+			if requested != 0 {
+				return errStopRequested
+			}
 			return errors.New("the run is no longer running")
 		}
 		return nil
@@ -689,47 +699,35 @@ func (s *Service) Waits(ctx context.Context, orbitID, actor, flowID, status stri
 // waits for a person. match checks the run's orbit, flow and end user
 // against the caller.
 func (s *Service) stopRun(ctx context.Context, runID string, match func(orbitID, flowID, endUser string) bool) error {
-	// The cancel happens under the lock: a run that deregisters after
-	// pausing then either sees it or is found waiting by stopWaiting.
-	cancelActive := func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		a, ok := s.active[runID]
-		if ok && match(a.orbitID, a.flowID, a.endUser) {
-			a.cancel()
-			return true
-		}
-		return false
-	}
-	if cancelActive() {
+	s.mu.Lock()
+	a := s.active[runID]
+	if a != nil && match(a.orbitID, a.flowID, a.endUser) {
+		a.cancel()
+		s.mu.Unlock()
 		return nil
 	}
-	err := s.stopWaiting(ctx, runID, match)
-	if errors.Is(err, identity.ErrNotFound) && cancelActive() {
-		return nil // an answer resumed it meanwhile
+	s.mu.Unlock()
+
+	m, res, err := s.stopStored(ctx, runID, match, true)
+	if err == nil && res != nil {
+		s.ended(m, res)
 	}
 	return err
 }
 
-// stopWaiting stops a run that waits for a person: its waits are
-// cancelled and it gets the status "stopped". match checks the run's orbit,
-// flow and end user against the caller.
-func (s *Service) stopWaiting(ctx context.Context, runID string, match func(orbitID, flowID, endUser string) bool) error {
-	m, res, err := s.endWaiting(ctx, runID, match)
-	if err != nil {
-		return err
-	}
-	s.ended(m, res)
-	return nil
-}
-
-// endWaiting is stopWaiting without telling OnFinish.
-func (s *Service) endWaiting(ctx context.Context, runID string, match func(orbitID, flowID, endUser string) bool) (*runMeta, *RunResult, error) {
+// stopStored stops a waiting run or queues cancellation for the owner of a
+// running flow. Lock the shared row so pausing and resuming cannot race the decision.
+func (s *Service) stopStored(ctx context.Context, runID string, match func(orbitID, flowID, endUser string) bool, requestRunning bool) (*runMeta, *RunResult, error) {
 	m := &runMeta{runID: runID}
 	var endUser sql.NullString
 	var outputs string
+	var queued bool
 	res := &RunResult{RunID: runID, Status: "stopped", Outputs: map[string]any{}}
 	err := s.db.Tx(ctx, func(tx *sql.Tx) error {
+		queued = false
+		if _, err := tx.ExecContext(ctx, `UPDATE flow_runs SET stop_requested = stop_requested WHERE id = ?`, runID); err != nil {
+			return err
+		}
 		var status string
 		err := tx.QueryRowContext(ctx, `SELECT orbit_id, flow_id, end_user, source, status, outputs_json, tokens_in, tokens_out, steps, elapsed_ms
 			FROM flow_runs WHERE id = ?`, runID).
@@ -738,11 +736,18 @@ func (s *Service) endWaiting(ctx context.Context, runID string, match func(orbit
 			return notFound(err)
 		}
 		m.endUser = endUser.String
-		if status != "waiting" || !match(m.orbitID, m.flowID, m.endUser) {
+		if !match(m.orbitID, m.flowID, m.endUser) {
 			return identity.ErrNotFound
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE flow_runs SET status = 'stopped', finished_at = ? WHERE id = ? AND status = 'waiting'`,
-			s.now().UnixMilli(), runID); err != nil {
+		if status == "running" && requestRunning {
+			queued = true
+			_, err := tx.ExecContext(ctx, `UPDATE flow_runs SET stop_requested = 1 WHERE id = ?`, runID)
+			return err
+		}
+		if status != "waiting" {
+			return identity.ErrNotFound
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE flow_runs SET status = 'stopped', finished_at = ? WHERE id = ?`, s.now().UnixMilli(), runID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE flow_waits SET status = 'cancelled' WHERE run_id = ? AND status = 'waiting'`, runID); err != nil {
@@ -754,7 +759,7 @@ func (s *Service) endWaiting(ctx context.Context, runID string, match func(orbit
 		_, err = tx.ExecContext(ctx, `DELETE FROM flow_run_state WHERE run_id = ?`, runID)
 		return err
 	})
-	if err != nil {
+	if err != nil || queued {
 		return nil, nil, err
 	}
 	_ = json.Unmarshal([]byte(outputs), &res.Outputs)
